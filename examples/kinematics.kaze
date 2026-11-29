@@ -2,24 +2,23 @@
 #
 # Kaze v0.3: a point is a value, so a distance, a bearing and a scale factor
 # are computed inside the script instead of on the ground station.
-needs: log
-
+needs log
 action main():
     let home = vector(47.6, 8.5, 500)
     let waypoint = vector(47.6004, 8.5004, 520)
-    log "metres to the waypoint:"
-    log distance between home and waypoint
-    log "metres over the 20 m climb:"
-    log slant distance between home and waypoint
-    log "bearing to the waypoint, in degrees:"
-    log bearing from home to waypoint
-    let offset = waypoint - home
-    let doubled = offset * 2
-    log "the offset, doubled:"
-    log doubled
-    log "its length in coordinate units:"
-    log length of doubled
-    log "the doubled offset is north-east, so:"
-    log bearing of doubled
-    log "sin of 30 degrees:"
-    log sin(30 in radians)
+    log.info("metres to the waypoint:")
+    log.info(geo.distance(home, waypoint))
+    log.info("metres over the 20 m climb:")
+    log.info(geo.slant_distance(home, waypoint))
+    log.info("bearing to the waypoint, in degrees:")
+    log.info(geo.bearing_from(home, waypoint))
+    let offset = (waypoint - home)
+    let doubled = (offset * 2)
+    log.info("the offset, doubled:")
+    log.info(doubled)
+    log.info("its length in coordinate units:")
+    log.info(len(doubled))
+    log.info("the doubled offset is north-east, so:")
+    log.info(geo.bearing_of(doubled))
+    log.info("sin of 30 degrees:")
+    log.info(sin((30 in radians)))

@@ -22,15 +22,22 @@ much as this one; the worst sample is printed next to it.
 import glob
 import json
 import os
+import resource
 import statistics
 import subprocess
 import sys
 import time
 
 def run(cmd):
-    t0 = time.time()
+    # CPU time, not wall time. The workbook's latency gate is "under 50 ms per
+    # module", and the master suite runs this check alongside a dozen other
+    # gates: wall time inflates with load and made this gate fail only when it
+    # was run from the suite. CPU time is the work the verifier actually does.
+    t0 = resource.getrusage(resource.RUSAGE_CHILDREN)
     p = subprocess.run(cmd, capture_output=True, text=True)
-    return p, (time.time() - t0) * 1000.0
+    t1 = resource.getrusage(resource.RUSAGE_CHILDREN)
+    cpu = (t1.ru_utime - t0.ru_utime) + (t1.ru_stime - t0.ru_stime)
+    return p, cpu * 1000.0
 
 def main():
     if len(sys.argv) < 4:

@@ -1,0 +1,42 @@
+use "std/nn.kaze"
+use "std/optim.kaze"
+needs log
+# Plan 19 gate 19.7b: the same pure-.kaze training loop the CPU runs, so the
+# gate can execute this binary twice -- once with KAZE_GPU=1 and once without --
+# and compare the two losses. The layer is deliberately larger than
+# KAZE_GPU_MIN_ELEMS so both the Metal backward and the Metal AdamW are reached.
+action main() -> num:
+    let dim_in = 128
+    let dim_out = 64
+    let batch = 32
+    let x = param_randn([batch, dim_in], 0.0, 0.3, 1)
+    let w = param_kaiming([dim_in, dim_out], 2)
+    let b = param_zeros([dim_out])
+    let target = param_randn([batch, dim_out], 0.0, 0.1, 2)
+    let mw = param_zeros([dim_in, dim_out])
+    let vw = param_zeros([dim_in, dim_out])
+    let mb = param_zeros([dim_out])
+    let vb = param_zeros([dim_out])
+    let tape = tape_new()
+    let step = 0
+    let first = 0.0
+    let last = 0.0
+    while step < 60 bounded 100:
+        tape_clear(tape)
+        let tw = tape_watch(tape, w)
+        let tb = tape_watch(tape, b)
+        let y = linear(tape, x, tw, tb)
+        let diff = tape_sub(tape, y, target)
+        let loss = tape_mean(tape, tape_mul(tape, diff, diff))
+        if step == 0:
+            first = tensor_get(loss, 0)
+        last = tensor_get(loss, 0)
+        tape_backward(tape, loss)
+        adamw_default(w, tape_grad(tape, tw), mw, vw, 0.01, (step + 1))
+        adamw_default(b, tape_grad(tape, tb), mb, vb, 0.01, (step + 1))
+        step += 1
+        tensor_step()
+    log.info(("loss=" + last + " first=" + first))
+    if last < first:
+        return 0
+    return 1

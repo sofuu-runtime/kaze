@@ -48,8 +48,13 @@ if cmp -s "$OUT" "$NEW"; then
     echo "regen-dist: fixed point - dist/kaze.c already reproduces itself"
     rm -f "$NEW"
 else
+    # Keep the artifact we are replacing. dist/kaze.c is generated and not tracked,
+    # so without this a bad adopt leaves no way back to a compiler that works: it
+    # is the only seed that can regenerate anything.
+    cp "$OUT" "$OUT.prev" 2>/dev/null || true
     mv "$NEW" "$OUT"
     echo "regen-dist: dist/kaze.c regenerated from the self-hosted compiler"
+    echo "regen-dist: previous artifact kept at dist/kaze.c.prev"
 fi
 bytes=$(wc -c < "$OUT" | tr -d ' ')
 sha=$( (shasum -a 256 "$OUT" 2>/dev/null || sha256sum "$OUT") | awk '{print $1}')

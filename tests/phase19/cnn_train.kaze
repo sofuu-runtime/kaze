@@ -1,0 +1,63 @@
+use "std/nn.kaze"
+use "std/optim.kaze"
+needs log, memory
+# Plan 19 gate 19.3c: a CNN trained end to end in pure .kaze.
+# conv2d -> batch_norm -> maxpool2d -> linear -> cross-entropy, all taped.
+action main() -> num:
+    let x = param_randn([4, 1, 8, 8], 0.0, 0.5, 1)
+    let w1 = param_kaiming([4, 1, 3, 3], 2)
+    let b1 = param_zeros([4])
+    let g1 = param_zeros([4])
+    let be1 = param_zeros([4])
+    let w2 = param_kaiming([36, 2], 3)
+    let b2 = param_zeros([2])
+    let targets = param_tensor([0.0, 1.0, 0.0, 1.0], [4])
+    let m1 = param_zeros([4, 1, 3, 3])
+    let v1 = param_zeros([4, 1, 3, 3])
+    let mb1 = param_zeros([4])
+    let vb1 = param_zeros([4])
+    let mg = param_zeros([4])
+    let vg = param_zeros([4])
+    let mbe = param_zeros([4])
+    let vbe = param_zeros([4])
+    let m2 = param_zeros([36, 2])
+    let v2 = param_zeros([36, 2])
+    let mb2 = param_zeros([2])
+    let vb2 = param_zeros([2])
+    let tape = tape_new()
+    let step = 0
+    let first = 0.0
+    let last = 0.0
+    while step < 120 bounded 200:
+        tape_clear(tape)
+        let tw1 = tape_watch(tape, w1)
+        let tb1 = tape_watch(tape, b1)
+        let tg1 = tape_watch(tape, g1)
+        let tbe1 = tape_watch(tape, be1)
+        let tw2 = tape_watch(tape, w2)
+        let tb2 = tape_watch(tape, b2)
+        let c = conv2d(tape, x, tw1, tb1, 1, 0)
+        let flat = tape_reshape(tape, c, [144, 4])
+        let bn = tape_batch_norm(tape, flat, tg1, tbe1, 1, 0.00001)
+        let back = tape_reshape(tape, bn, [4, 6, 6, 4])
+        let chw = tape_transpose(tape, back, 1, 3)
+        let pool = tape_maxpool2d(tape, chw, 2, 2)
+        let flat2 = tape_reshape(tape, pool, [4, 36])
+        let logits = linear(tape, flat2, tw2, tb2)
+        let loss = cross_entropy(tape, logits, targets)
+        if step == 0:
+            first = tensor_get(loss, 0)
+        last = tensor_get(loss, 0)
+        tape_backward(tape, loss)
+        adamw_default(w1, tape_grad(tape, tw1), m1, v1, 0.02, (step + 1))
+        adamw_default(b1, tape_grad(tape, tb1), mb1, vb1, 0.02, (step + 1))
+        adamw_default(g1, tape_grad(tape, tg1), mg, vg, 0.02, (step + 1))
+        adamw_default(be1, tape_grad(tape, tbe1), mbe, vbe, 0.02, (step + 1))
+        adamw_default(w2, tape_grad(tape, tw2), m2, v2, 0.02, (step + 1))
+        adamw_default(b2, tape_grad(tape, tb2), mb2, vb2, 0.02, (step + 1))
+        step += 1
+        tensor_step()
+    log.info(("cnn first=" + first + " last=" + last))
+    if last < (first * 0.5):
+        return 0
+    return 1

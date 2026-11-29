@@ -4,6 +4,6 @@ action main() -> num:
     let out = []
     let i = 0
     while i < 20000 bounded 100000:
-        set out to out + [i % 10]
-        set i to i + 1
-    return length of out
+        out += [(i % 10)]
+        i += 1
+    return len(out)

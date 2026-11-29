@@ -1,0 +1,39 @@
+# jsonl_tokens_e2e.kaze -- gate 19.7.4b end-to-end check for the
+# JSONL text -> token batch reader.
+#
+#   ./bin/kaze run tests/phase19/jsonl_tokens_e2e.kaze -- --arg vocab=<vocab.gguf>
+#
+# Reads /tmp/p19_jsonl_tokens.jsonl (written by the gate) and streams it as
+# [B, S] token windows straight from JSONL: no Kaze string list is built and no
+# corpus is held in memory. Prints the shape of every batch and the first ids of
+# the first batch so a mismatch against the tokenizer harness is visible.
+use "std/data.kaze"
+needs log, memory
+action main() -> num:
+    let vocab = cli_text("vocab", "")
+    if len(vocab) == 0:
+        log.info("usage: kaze run jsonl_tokens_e2e.kaze -- --arg vocab=<vocab.gguf>")
+        return 2
+    let ds = jsonl_tokens_open("/tmp/p19_jsonl_tokens.jsonl", vocab, 2, 8, "text")
+    if ds == 0:
+        log.info(("open failed: " + error(ds)))
+        return 1
+    let batches = 0
+    let windows = 0
+    while next_batch(ds) bounded 64:
+        let x = batch_x(ds)
+        let y = batch_y(ds)
+        let xs = tensor_shape(x)
+        let ys = tensor_shape(y)
+        windows += rows(ds)
+        log.info(("batch " + batches + ": rows=" + rows(ds) + " x=[" + ((xs)[0] otherwise (0 - 1)) + ", " + ((xs)[1] otherwise (0 - 1)) + "] y=[" + ((ys)[0] otherwise (0 - 1)) + ", " + ((ys)[1] otherwise (0 - 1)) + "]"))
+        if batches == 0:
+            log.info(("x[0] ids: " + tensor_get(x, 0) + " " + tensor_get(x, 1) + " " + tensor_get(x, 2) + " " + tensor_get(x, 3) + " " + tensor_get(x, 4) + " " + tensor_get(x, 5) + " " + tensor_get(x, 6) + " " + tensor_get(x, 7)))
+            log.info(("y[0] ids: " + tensor_get(y, 0) + " " + tensor_get(y, 1) + " " + tensor_get(y, 2) + " " + tensor_get(y, 3) + " " + tensor_get(y, 4) + " " + tensor_get(y, 5) + " " + tensor_get(y, 6) + " " + tensor_get(y, 7)))
+            log.info(("x[1] ids: " + tensor_get(x, 8) + " " + tensor_get(x, 9) + " " + tensor_get(x, 10) + " " + tensor_get(x, 11) + " " + tensor_get(x, 12) + " " + tensor_get(x, 13) + " " + tensor_get(x, 14) + " " + tensor_get(x, 15)))
+        batches += 1
+    log.info(("batches=" + batches + " windows=" + windows + " error=\"" + error(ds) + "\""))
+    close(ds)
+    if batches == 0:
+        return 1
+    return 0

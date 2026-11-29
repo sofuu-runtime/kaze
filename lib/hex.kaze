@@ -50,44 +50,44 @@ action hex_fail(err, at) -> HexResult:
 # caller that passes a byte value answers itself; hex_encode_byte adds the range
 # check that makes "" impossible for a byte.
 action hex_digit(v) -> text:
-    if v < 0 or v > 15:
+    if (v < 0) or (v > 15):
         return ""
     if v < 10:
-        return character(48 + v)
-    return character(87 + v)
+        return character((48 + v))
+    return character((87 + v))
 
 # Two lowercase hex digits for a whole number in 0..255, else "". A fractional or
 # out-of-range value is refused rather than rounded or masked, and the modulo is
 # against the literal 1, which the checker proves non-zero.
 action hex_encode_byte(byte_val) -> text:
-    if byte_val < 0 or byte_val > 255:
+    if (byte_val < 0) or (byte_val > 255):
         return ""
     if (byte_val % 1) != 0:
         return ""
-    let v = byte_val & 255
-    return hex_digit(v >> 4) + hex_digit(v & 15)
+    let v = (byte_val & 255)
+    return (hex_digit((v >> 4)) + hex_digit((v & 15)))
 
 # The hex form of one byte value, or -1 when it is not a hex digit. ASCII codes:
 # '0'..'9' = 48..57, 'A'..'F' = 65..70, 'a'..'f' = 97..102.
-action hex_value(byte_val) -> number:
-    if byte_val >= 48 and byte_val <= 57:
-        return byte_val - 48
-    if byte_val >= 65 and byte_val <= 70:
-        return byte_val - 55
-    if byte_val >= 97 and byte_val <= 102:
-        return byte_val - 87
-    return 0 - 1
+action hex_value(byte_val) -> num:
+    if (byte_val >= 48) and (byte_val <= 57):
+        return (byte_val - 48)
+    if (byte_val >= 65) and (byte_val <= 70):
+        return (byte_val - 55)
+    if (byte_val >= 97) and (byte_val <= 102):
+        return (byte_val - 87)
+    return (0 - 1)
 
 # The hex form of each byte of a text, treating the text as its UTF-8 bytes.
 action hex_encode(bytes) -> text:
     let out = ""
     let i = 0
-    let n = length of bytes
+    let n = len(bytes)
     while i < n bounded 1000000:
         let v = byte_at(bytes, i)
-        set out to out + hex_digit((v >> 4) & 15)
-        set out to out + hex_digit(v & 15)
-        set i to i + 1
+        out += hex_digit(((v >> 4) & 15))
+        out += hex_digit((v & 15))
+        i += 1
     return out
 
 # The hex form of a list of byte values. Each element is used as its low eight
@@ -96,12 +96,12 @@ action hex_encode(bytes) -> text:
 action hex_encode_bytes(bytes) -> text:
     let out = ""
     let i = 0
-    let n = length of bytes
+    let n = len(bytes)
     while i < n bounded 1000000:
-        let v = byte_at(bytes, i) & 255
-        set out to out + hex_digit(v >> 4)
-        set out to out + hex_digit(v & 15)
-        set i to i + 1
+        let v = (byte_at(bytes, i) & 255)
+        out += hex_digit((v >> 4))
+        out += hex_digit((v & 15))
+        i += 1
     return out
 
 # Decode hexadecimal into a byte list. Odd length is E_HEX_LENGTH at the end of
@@ -109,7 +109,7 @@ action hex_encode_bytes(bytes) -> text:
 # and "0x" prefixes are refused, not skipped: this decoder takes exactly the
 # canonical spelling that hex_encode emits.
 action hex_decode(hex_str) -> HexResult:
-    let n = length of hex_str
+    let n = len(hex_str)
     if (n % 2) != 0:
         return hex_fail("E_HEX_LENGTH", n)
     let out = []
@@ -118,11 +118,11 @@ action hex_decode(hex_str) -> HexResult:
         let hi = hex_value(byte_at(hex_str, i))
         if hi < 0:
             return hex_fail("E_HEX_CHARACTER", i)
-        let lo = hex_value(byte_at(hex_str, i + 1))
+        let lo = hex_value(byte_at(hex_str, (i + 1)))
         if lo < 0:
-            return hex_fail("E_HEX_CHARACTER", i + 1)
-        set out to out + [hi * 16 + lo]
-        set i to i + 2
+            return hex_fail("E_HEX_CHARACTER", (i + 1))
+        out += [((hi * 16) + lo)]
+        i += 2
     return hex_ok(out)
 
 # The byte list as text when every byte is printable ASCII (0x20..0x7e).
@@ -133,11 +133,11 @@ action hex_decode(hex_str) -> HexResult:
 action hex_text_of_bytes(bytes) -> text:
     let out = ""
     let i = 0
-    let n = length of bytes
+    let n = len(bytes)
     while i < n bounded 1000000:
-        let v = byte_at(bytes, i) & 255
-        if v < 32 or v > 126:
+        let v = (byte_at(bytes, i) & 255)
+        if (v < 32) or (v > 126):
             return ""
-        set out to out + character(v)
-        set i to i + 1
+        out += character(v)
+        i += 1
     return out

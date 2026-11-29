@@ -9,7 +9,7 @@ action unused(t: Tally) -> Tally:
     return t
 
 action helper(x: num) -> num:
-    return x + 1
+    return (x + 1)
 
 action main() -> num:
     return helper(41)

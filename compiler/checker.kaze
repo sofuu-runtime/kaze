@@ -26,7 +26,6 @@
 # everything else: type inference, unit algebra, host-record field fallbacks,
 # capability argument counts, contract satisfiability and interval propagation.
 use "./ast.kaze"
-
 record Diagnostic:
     code: str
     line: num
@@ -42,89 +41,80 @@ action diag_in(code, line, msg, file):
     return Diagnostic(code: code, line: line, msg: msg, file: file)
 
 action render_diag(d: Diagnostic):
-    if d.file != "":
-        return d.file + ":" + d.line + ": " + d.code + ": " + d.msg
-    return d.code + " at line " + d.line + ": " + d.msg
+    if (d).file != "":
+        return ((d).file + ":" + (d).line + ": " + (d).code + ": " + (d).msg)
+    return ((d).code + " at line " + (d).line + ": " + (d).msg)
 
 # ── small text and list helpers ─────────────────────────────────────────
 
 action list_has(items, want):
     let i = 0
-    let len = length of items
+    let len = len(items)
     let found = 0
-    while i < len and found == 0 bounded 1000000:
-        let cur = items[i] otherwise ""
+    while (i < len) and (found == 0) bounded 1000000:
+        let cur = ((items)[i] otherwise "")
         if cur == want:
-            set found to 1
-        set i to i + 1
+            found = 1
+        i += 1
     return found
-
-action drop_last(items):
-    let out = []
-    let len = length of items
-    let i = 0
-    while i < len - 1 bounded 1000000:
-        set out to out + [items[i] otherwise ""]
-        set i to i + 1
-    return out
 
 # The part of a name before the first dot, or the whole name.
 action head_words(name):
-    let len = length of name
+    let len = len(name)
     let i = 0
     let out = ""
     let done = 0
-    while i < len and done == 0 bounded 1000:
-        let c = name[i] otherwise "x"
+    while (i < len) and (done == 0) bounded 1000:
+        let c = ((name)[i] otherwise "x")
         if c == ".":
-            set done to 1
-        otherwise:
-            set out to out + c
-        set i to i + 1
+            done = 1
+        else:
+            out += c
+        i += 1
     return out
 
 # The part of a name after the first dot.
 action tail_words(name):
-    let len = length of name
+    let len = len(name)
     let i = 0
     let out = ""
     let seen = 0
     while i < len bounded 1000:
-        let c = name[i] otherwise "x"
+        let c = ((name)[i] otherwise "x")
         if seen == 1:
-            set out to out + c
-        if c == "." and seen == 0:
-            set seen to 1
-        set i to i + 1
+            out += c
+        if (c == ".") and (seen == 0):
+            seen = 1
+        i += 1
     return out
 
 action has_dot(name):
-    let len = length of name
+    let len = len(name)
     let i = 0
     let found = 0
     while i < len bounded 1000:
-        if (name[i] otherwise "x") == ".":
-            set found to 1
-        set i to i + 1
+        if ((name)[i] otherwise "x") == ".":
+            found = 1
+        i += 1
     return found
 
 action is_upper(word):
-    let len = length of word
+    let len = len(word)
     if len == 0:
         return 0
-    let c = word[0] otherwise "?"
-    if c >= "A" and c <= "Z":
+    let c = ((word)[0] otherwise "?")
+    if (c >= "A") and (c <= "Z"):
         return 1
     return 0
 
 # A declaration may start with a lowercase letter or an underscore. Kaze keeps
 # camelCase for JS/TS readers, so internal capitals are allowed.
 action starts_lower_word(word):
-    let len = length of word
+    let len = len(word)
     if len == 0:
         return 1
-    let c = word[0] otherwise "?"
-    if c >= "a" and c <= "z":
+    let c = ((word)[0] otherwise "?")
+    if (c >= "a") and (c <= "z"):
         return 1
     if c == "_":
         return 1
@@ -142,13 +132,13 @@ action cap_name_known(w):
     # policy can meaningfully inspect one call at a time; the declaration is the gate.
     if w == "regs":
         return 1
-    if w == "drone" or w == "rover" or w == "sensor" or w == "device" or w == "memory" or w == "policy" or w == "log" or w == "alert" or w == "ai" or w == "tool":
+    if (w == "drone") or (w == "rover") or (w == "sensor") or (w == "device") or (w == "memory") or (w == "policy") or (w == "log") or (w == "alert") or (w == "ai") or (w == "tool"):
         return 1
-    if w == "tools" or w == "agent" or w == "model" or w == "llm":
+    if (w == "tools") or (w == "agent") or (w == "model") or (w == "llm"):
         return 1
-    if w == "lidar" or w == "camera" or w == "thermostat" or w == "probe":
+    if (w == "lidar") or (w == "camera") or (w == "thermostat") or (w == "probe"):
         return 1
-    if w == "fan" or w == "mister" or w == "pump" or w == "relay" or w == "valve" or w == "motor" or w == "light":
+    if (w == "fan") or (w == "mister") or (w == "pump") or (w == "relay") or (w == "valve") or (w == "motor") or (w == "light"):
         return 1
     return 0
 
@@ -158,31 +148,17 @@ action cap_name_known(w):
 # product engine. Keeping it as data rather than an if-chain is what makes the drift
 # claim checkable at all.
 action cap_verbs() -> list:
-    return [
-        "drone.arm", "drone.land", "drone.rtl", "drone.hold", "drone.stop",
-        "drone.takeoff", "drone.goto", "drone.telemetry",
-        "rover.forward", "rover.backward", "rover.turn_left", "rover.turn_right",
-        "rover.stop", "rover.telemetry",
-        "sensor.temperature", "sensor.humidity", "sensor.distance",
-        "sensor.front_distance", "sensor.read", "sensor.telemetry",
-        "device.set_relay", "device.pulse", "device.read_gpio", "device.set_duty",
-        "memory.save", "memory.recall",
-        "policy.detects", "policy.detect", "policy.allow", "policy.reject",
-        "log.info", "log.warn", "log.error", "log.debug",
-        "alert.send",
-        "ai.prompt", "ai.complete", "ai.classify",
-        "tool.call", "tool.run"
-    ]
+    return ["drone.arm", "drone.land", "drone.rtl", "drone.hold", "drone.stop", "drone.takeoff", "drone.goto", "drone.telemetry", "rover.forward", "rover.backward", "rover.turn_left", "rover.turn_right", "rover.stop", "rover.telemetry", "sensor.temperature", "sensor.humidity", "sensor.distance", "sensor.front_distance", "sensor.read", "sensor.telemetry", "device.set_relay", "device.pulse", "device.read_gpio", "device.set_duty", "memory.save", "memory.recall", "policy.detects", "policy.detect", "policy.allow", "policy.reject", "log.info", "log.warn", "log.error", "log.debug", "alert.send", "ai.prompt", "ai.complete", "ai.classify", "tool.call", "tool.run"]
 
 action op_known(family, op):
-    return list_has(cap_verbs(), family + "." + op)
+    return list_has(cap_verbs(), (family + "." + op))
 
 # Register access: the builtins that touch hardware. They are pure names as far as
 # resolution goes, but a program may not call one without declaring 'needs: regs'.
 action mmio_builtin(name):
-    if name == "mmio_read8" or name == "mmio_read16" or name == "mmio_read32":
+    if (name == "mmio_read8") or (name == "mmio_read16") or (name == "mmio_read32"):
         return 1
-    if name == "mmio_write8" or name == "mmio_write16" or name == "mmio_write32":
+    if (name == "mmio_write8") or (name == "mmio_write16") or (name == "mmio_write32"):
         return 1
     if name == "mmio_fence":
         return 1
@@ -191,19 +167,19 @@ action mmio_builtin(name):
 action pure_builtin(name):
     if mmio_builtin(name) == 1:
         return 1
-    if name == "code" or name == "character" or name == "byte_at":
+    if (name == "code") or (name == "character") or (name == "byte_at"):
         return 1
-    if name == "clock_monotonic_ns" or name == "clock_utc_seconds":
+    if (name == "clock_monotonic_ns") or (name == "clock_utc_seconds"):
         return 1
-    if name == "sin" or name == "cos" or name == "tan" or name == "sqrt" or name == "atan2":
+    if (name == "sin") or (name == "cos") or (name == "tan") or (name == "sqrt") or (name == "atan2"):
         return 1
-    if name == "abs" or name == "min" or name == "max" or name == "floor" or name == "ceil" or name == "round":
+    if (name == "abs") or (name == "min") or (name == "max") or (name == "floor") or (name == "ceil") or (name == "round"):
         return 1
-    if name == "vector" or name == "link_lost" or name == "length":
+    if (name == "vector") or (name == "link_lost") or (name == "length"):
         return 1
     if name == "channel":
         return 1
-    if name == "parallel_map" or name == "parallel_filter":
+    if (name == "parallel_map") or (name == "parallel_filter"):
         return 1
     # Phase 3 of the libraries/tooling plan: an explicit, host-granted HTTP
     # fetch. The builtin is standalone-only; the embedded engine has its own
@@ -212,30 +188,34 @@ action pure_builtin(name):
         return 1
     # Phase 12 tensor builtins. The names are namespaced (tensor_add, tensor_sum)
     # so a program routine may still be called add or sum.
-    if name == "tensor" or name == "zeros":
+    if (name == "tensor") or (name == "zeros"):
         return 1
-    if name == "matmul" or name == "matmul_t" or name == "add_bias":
+    if (name == "matmul") or (name == "matmul_t") or (name == "add_bias"):
         return 1
-    if name == "tensor_add" or name == "tensor_sub" or name == "tensor_mul" or name == "tensor_div":
+    if (name == "tensor_add") or (name == "tensor_sub") or (name == "tensor_mul") or (name == "tensor_div"):
         return 1
-    if name == "transpose" or name == "reshape":
+    if (name == "transpose") or (name == "reshape"):
         return 1
-    if name == "softmax" or name == "rms_norm" or name == "layer_norm":
+    if (name == "softmax") or (name == "rms_norm") or (name == "layer_norm"):
         return 1
-    if name == "gelu" or name == "silu" or name == "relu":
+    if (name == "gelu") or (name == "silu") or (name == "relu"):
         return 1
-    if name == "tensor_sum" or name == "tensor_mean":
+    if (name == "tensor_sum") or (name == "tensor_mean"):
         return 1
-    if name == "argmax" or name == "tensor_get" or name == "tensor_shape":
+    if (name == "argmax") or (name == "tensor_get") or (name == "tensor_shape"):
         return 1
-    if name == "model_open" or name == "model_forward":
+    # tensor_step() releases the derived tensors of one training step. It is a
+    # statement, and it answers 0 like every other value-free builtin.
+    if name == "tensor_step":
+        return 1
+    if (name == "model_open") or (name == "model_forward"):
         return 1
     if name == "cli_text":
         return 1
     # Compiler host intrinsics: the filesystem is not a language capability, it
     # is how a source file names its dependencies. A program that never imports
     # anything never calls these.
-    if name == "source_read" or name == "source_exists" or name == "source_path":
+    if (name == "source_read") or (name == "source_exists") or (name == "source_path"):
         return 1
     if name == "env_text":
         return 1
@@ -251,70 +231,70 @@ action pure_builtin(name):
 
 action key_of(e: AstNode):
     recursion bounded 64
-    if e.kind == "IDENT":
-        return e.name
-    if e.kind == "FIELD":
+    if (e).kind == "IDENT":
+        return (e).name
+    if (e).kind == "FIELD":
         let base = key_of(child_at(e, 0))
         if base == "":
             return ""
-        return base + "." + e.name
+        return (base + "." + (e).name)
     return ""
 
 # The collection a bound compares against: "length of xs" directly, or a local
 # that a let bound to "length of xs" ("let len = length of src", then "i < len").
 action bound_coll_key(bound: AstNode, facts):
-    if bound.kind == "LEN":
+    if (bound).kind == "LEN":
         return key_of(child_at(bound, 0))
-    if bound.kind == "IDENT":
-        return alias_target(facts, bound.name)
+    if (bound).kind == "IDENT":
+        return alias_target(facts, (bound).name)
     return ""
 
 action alias_target(facts, name):
-    let prefix = "alias:" + name + ":"
+    let prefix = ("alias:" + name + ":")
     let i = 0
-    let len = length of facts
+    let len = len(facts)
     let out = ""
     while i < len bounded 100000:
-        let f = facts[i] otherwise ""
+        let f = ((facts)[i] otherwise "")
         if starts_with(f, prefix) == 1:
-            set out to tail_from(f, prefix)
-        set i to i + 1
+            out = tail_from(f, prefix)
+        i += 1
     return out
 
 action fact_lt(idx: AstNode, bound: AstNode, facts):
     let out = []
     let ik = key_of(idx)
     let ck = bound_coll_key(bound, facts)
-    if ik != "" and ck != "":
-        set out to out + ["lt:" + ik + ":" + ck]
+    if (ik != "") and (ck != ""):
+        out += [("lt:" + ik + ":" + ck)]
     return out
 
 action facts_from_cond(cond: AstNode, facts):
     recursion bounded 200
     let out = []
-    if cond.kind == "BIN":
-        if cond.name == "and":
-            set out to out + facts_from_cond(child_at(cond, 0), facts)
-            set out to out + facts_from_cond(child_at(cond, 1), facts)
-        if cond.name == "<":
-            set out to out + fact_lt(child_at(cond, 0), child_at(cond, 1), facts)
-        if cond.name == ">":
-            set out to out + fact_lt(child_at(cond, 1), child_at(cond, 0), facts)
+    if (cond).kind == "BIN":
+        if (cond).name == "and":
+            out += facts_from_cond(child_at(cond, 0), facts)
+            out += facts_from_cond(child_at(cond, 1), facts)
+        if (cond).name == "<":
+            out += fact_lt(child_at(cond, 0), child_at(cond, 1), facts)
+        if (cond).name == ">":
+            out += fact_lt(child_at(cond, 1), child_at(cond, 0), facts)
     return out
 
 action is_constant(e: AstNode):
-    if e.kind == "NUM":
+    if (e).kind == "NUM":
         return 1
     return 0
 
 action constant_value(e: AstNode):
-    return text_to_num(e.val_str)
+    return text_to_num((e).val_str)
 
 # A non-zero literal divisor is provably safe: 4, 4.0, but not 0.
 action nonzero_literal(e: AstNode):
-    if e.kind != "NUM":
+    if (e).kind != "NUM":
         return 0
-    let v = text_to_num(e.val_str)
+    let v = text_to_num((e).val_str)
     if v > 0:
         return 1
     if v < 0:
@@ -325,19 +305,19 @@ action nonzero_literal(e: AstNode):
 
 action is_boolean_expr(e: AstNode):
     recursion bounded 200
-    if e.kind == "BOOL":
+    if (e).kind == "BOOL":
         return 1
-    if e.kind == "BIN":
-        if e.name == "==" or e.name == "!=" or e.name == "<" or e.name == "<=" or e.name == ">" or e.name == ">=":
+    if (e).kind == "BIN":
+        if ((e).name == "==") or ((e).name == "!=") or ((e).name == "<") or ((e).name == "<=") or ((e).name == ">") or ((e).name == ">="):
             return 1
-        if e.name == "and" or e.name == "or" or e.name == "not":
+        if ((e).name == "and") or ((e).name == "or") or ((e).name == "not"):
             return 1
-    if e.kind == "BETWEEN":
+    if (e).kind == "BETWEEN":
         return 1
-    if e.kind == "CALL":
-        if has_dot(e.name) == 1 and head_words(e.name) == "policy":
+    if (e).kind == "CALL":
+        if (has_dot((e).name) == 1) and (head_words((e).name) == "policy"):
             return 1
-        if e.name == "link_lost":
+        if (e).name == "link_lost":
             return 1
     return 0
 
@@ -354,24 +334,24 @@ action name_allowed(name, names):
 
 action routine_named(items, name):
     let i = 0
-    let len = length of items
+    let len = len(items)
     let found = none_node()
     while i < len bounded 1000000:
         let it = node_at(items, i)
-        if it.name == name:
-            set found to it
-        set i to i + 1
+        if (it).name == name:
+            found = it
+        i += 1
     return found
 
 action record_named(items, name):
     let i = 0
-    let len = length of items
+    let len = len(items)
     let found = 0
     while i < len bounded 1000000:
         let it = node_at(items, i)
-        if it.name == name and it.kind == "RECORD":
-            set found to 1
-        set i to i + 1
+        if ((it).name == name) and ((it).kind == "RECORD"):
+            found = 1
+        i += 1
     return found
 
 # ── promised result length ─────────────────────────────────────────────
@@ -382,54 +362,54 @@ action record_named(items, name):
 action promised_length(item: AstNode):
     let contracts = child_at(item, 1)
     let i = 0
-    let len = length of contracts.children
+    let len = len((contracts).children)
     let out = 0
     while i < len bounded 1000:
         let c = child_at(contracts, i)
-        if c.kind == "CONTRACT" and c.name == "ensures":
+        if ((c).kind == "CONTRACT") and ((c).name == "ensures"):
             let e = child_at(c, 0)
-            if e.kind == "BIN" and e.name == "==":
+            if ((e).kind == "BIN") and ((e).name == "=="):
                 let left = child_at(e, 0)
                 let right = child_at(e, 1)
-                if left.kind == "LEN" and right.kind == "NUM":
-                    set out to text_to_num(right.val_str)
-        set i to i + 1
+                if ((left).kind == "LEN") and ((right).kind == "NUM"):
+                    out = text_to_num((right).val_str)
+        i += 1
     return out
 
 # ── string prefix helpers for the length facts ─────────────────────────
 
 action starts_with(s, prefix):
-    let plen = length of prefix
-    if (length of s) < plen:
+    let plen = len(prefix)
+    if len(s) < plen:
         return 0
     let i = 0
     let ok = 1
     while i < plen bounded 1000:
-        if (s[i] otherwise "x") != (prefix[i] otherwise "y"):
-            set ok to 0
-        set i to i + 1
+        if ((s)[i] otherwise "x") != ((prefix)[i] otherwise "y"):
+            ok = 0
+        i += 1
     return ok
 
 action tail_from(s, prefix):
-    let plen = length of prefix
-    let len = length of s
+    let plen = len(prefix)
+    let len = len(s)
     let i = plen
     let out = ""
     while i < len bounded 1000:
-        set out to out + (s[i] otherwise "")
-        set i to i + 1
+        out += ((s)[i] otherwise "")
+        i += 1
     return out
 
 action find_len_fact(facts, ck):
     let i = 0
-    let len = length of facts
+    let len = len(facts)
     let out = 0
-    let prefix = "len:" + ck + ":"
+    let prefix = ("len:" + ck + ":")
     while i < len bounded 100000:
-        let f = facts[i] otherwise ""
+        let f = ((facts)[i] otherwise "")
         if starts_with(f, prefix) == 1:
-            set out to text_to_num(tail_from(f, prefix))
-        set i to i + 1
+            out = text_to_num(tail_from(f, prefix))
+        i += 1
     return out
 
 # ── the expression walk ────────────────────────────────────────────────
@@ -440,32 +420,32 @@ action find_len_fact(facts, ck):
 # anything else is 'unknown' and stays quiet, because a false positive here would
 # reject a correct program.
 
-action dimension_of_unit(u: string) -> string:
-    if u == "m" or u == "km" or u == "cm" or u == "mm":
+action dimension_of_unit(u: text) -> text:
+    if (u == "m") or (u == "km") or (u == "cm") or (u == "mm"):
         return "length"
-    if u == "meters" or u == "kilometers" or u == "centimeters" or u == "millimeters":
+    if (u == "meters") or (u == "kilometers") or (u == "centimeters") or (u == "millimeters"):
         return "length"
-    if u == "s" or u == "seconds" or u == "ms" or u == "milliseconds" or u == "h" or u == "hours" or u == "min" or u == "minutes":
+    if (u == "s") or (u == "seconds") or (u == "ms") or (u == "milliseconds") or (u == "h") or (u == "hours") or (u == "min") or (u == "minutes"):
         return "time"
-    if u == "kg" or u == "kilograms" or u == "g" or u == "grams":
+    if (u == "kg") or (u == "kilograms") or (u == "g") or (u == "grams"):
         return "mass"
-    if u == "C" or u == "Celsius" or u == "K" or u == "Kelvin":
+    if (u == "C") or (u == "Celsius") or (u == "K") or (u == "Kelvin"):
         return "temperature"
-    if u == "Pa" or u == "Pascal" or u == "mbar" or u == "hPa" or u == "hectopascals":
+    if (u == "Pa") or (u == "Pascal") or (u == "mbar") or (u == "hPa") or (u == "hectopascals"):
         return "pressure"
-    if u == "A" or u == "ampere":
+    if (u == "A") or (u == "ampere"):
         return "current"
-    if u == "degrees" or u == "radians":
+    if (u == "degrees") or (u == "radians"):
         return "angle"
     if u == "%":
         return "percent"
     return ""
 
-action unit_dimension(e: AstNode) -> string:
+action unit_dimension(e: AstNode) -> text:
     recursion bounded 256
-    if e.kind == "NUM" or e.kind == "IN_UNIT":
-        return dimension_of_unit(unit_word(e.name))
-    if e.kind == "BIN" and (e.name == "+" or e.name == "-"):
+    if ((e).kind == "NUM") or ((e).kind == "IN_UNIT"):
+        return dimension_of_unit(unit_word((e).name))
+    if ((e).kind == "BIN") and (((e).name == "+") or ((e).name == "-")):
         let l = unit_dimension(child_at(e, 0))
         let r = unit_dimension(child_at(e, 1))
         if l == r:
@@ -474,16 +454,16 @@ action unit_dimension(e: AstNode) -> string:
         return ""
     return ""
 
-action unit_mismatch(e: AstNode) -> string:
+action unit_mismatch(e: AstNode) -> text:
     recursion bounded 256
-    if e.kind == "BIN" and (e.name == "+" or e.name == "-"):
+    if ((e).kind == "BIN") and (((e).name == "+") or ((e).name == "-")):
         let l = unit_dimension(child_at(e, 0))
         let r = unit_dimension(child_at(e, 1))
-        if (length of l) > 0 and (length of r) > 0 and l != r:
-            return "cannot add or subtract " + l + " and " + r
-    if e.kind == "BIN":
+        if (len(l) > 0) and (len(r) > 0) and (l != r):
+            return ("cannot add or subtract " + l + " and " + r)
+    if (e).kind == "BIN":
         let l = unit_mismatch(child_at(e, 0))
-        if (length of l) > 0:
+        if len(l) > 0:
             return l
         return unit_mismatch(child_at(e, 1))
     return ""
@@ -493,67 +473,58 @@ action unit_mismatch(e: AstNode) -> string:
 # child, and a field read nested one level deeper than the fallback still needs its own
 # (this is what caught `(reading.value + 1) otherwise 0` being wrongly accepted).
 action check_expr(e: AstNode, names, facts, items, needs, open, diags):
-    recursion bounded 256   # the walker recurses through this wrapper
+    recursion bounded 256 # the walker recurses through this wrapper
     return check_expr_g(e, names, facts, items, needs, open, diags, 0)
 
 action check_expr_g(e: AstNode, names, facts, items, needs, open, diags, guard):
     recursion bounded 200
-    let k = e.kind
-    if k == "NUM" or k == "STR" or k == "BOOL":
+    let k = (e).kind
+    if (k == "NUM") or (k == "STR") or (k == "BOOL"):
         return diags
-
     if k == "IDENT":
-        if name_allowed(e.name, names) == 1:
+        if name_allowed((e).name, names) == 1:
             return diags
-        let r = routine_named(items, e.name)
-        if r.kind != "NONE":
+        let r = routine_named(items, (e).name)
+        if (r).kind != "NONE":
             return diags
-        set diags to diags + [diag("E_KAZE_UNKNOWN_NAME", e.line, "'" + e.name + "' is not a parameter, a let binding or a known value")]
+        diags += [diag("E_KAZE_UNKNOWN_NAME", (e).line, ("'" + (e).name + "' is not a parameter, a let binding or a known value"))]
         return diags
-
     if k == "UNKNOWN":
-        set diags to diags + [diag("E_KAZE_PARSE", e.line, "the parser could not read this expression")]
+        diags += [diag("E_KAZE_PARSE", (e).line, "the parser could not read this expression")]
         return diags
-
     # A hole is a deliberate gap. It is not an error to *have* one, but a
     # program with one is not finished, so check reports it and the build
     # refuses until it is filled or `kaze check --holes --json` is asked for
     # the structured synthesis context.
     if k == "HOLE":
-        let what = e.name
-        if what == "" or what == "_":
-            set what to "a value"
-        set diags to diags + [diag("E_KAZE_HOLE", e.line, "unfinished hole: expected " + what + "; run 'kaze check --holes --json' for its context")]
+        let what = (e).name
+        if (what == "") or (what == "_"):
+            what = "a value"
+        diags += [diag("E_KAZE_HOLE", (e).line, ("unfinished hole: expected " + what + "; run 'kaze check --holes --json' for its context"))]
         return diags
-
     if k == "FIELD":
         let out = check_expr(child_at(e, 0), names, facts, items, needs, open, diags)
         let base = child_at(e, 0)
         # Closed-world only: in a file with imports a record type may be declared elsewhere,
         # and this checker cannot see it. The reference resolves imports, so it has no such
         # blind spot; refusing here would be a false positive.
-        if guard == 0 and base.kind == "IDENT" and list_has(facts, "param:" + base.name) == 1 and list_has(facts, "recparam:" + base.name) == 0 and (open == 0 or list_has(facts, "untyped:" + base.name)):
-            set out to out + [diag("E_KAZE_MISSING_FALLBACK", e.line, "'" + base.name + "." + e.name + "' reads a field of '" + base.name + "', which came from outside this routine and may not have it; write '<read> otherwise <fallback>' or declare '" + base.name + "' with a record type")]
+        if (guard == 0) and ((base).kind == "IDENT") and (list_has(facts, ("param:" + (base).name)) == 1) and (list_has(facts, ("recparam:" + (base).name)) == 0) and ((open == 0) or list_has(facts, ("untyped:" + (base).name))):
+            out += [diag("E_KAZE_MISSING_FALLBACK", (e).line, ("'" + (base).name + "." + (e).name + "' reads a field of '" + (base).name + "', which came from outside this routine and may not have it; write '<read> otherwise <fallback>' or declare '" + (base).name + "' with a record type"))]
         return out
-
-    if k == "LEN" or k == "IN_UNIT":
+    if (k == "LEN") or (k == "IN_UNIT"):
         return check_expr(child_at(e, 0), names, facts, items, needs, open, diags)
-
     if k == "BETWEEN":
         let out = check_expr(child_at(e, 0), names, facts, items, needs, open, diags)
-        set out to check_expr(child_at(e, 1), names, facts, items, needs, open, out)
-        set out to check_expr(child_at(e, 2), names, facts, items, needs, open, out)
+        out = check_expr(child_at(e, 1), names, facts, items, needs, open, out)
+        out = check_expr(child_at(e, 2), names, facts, items, needs, open, out)
         return out
-
     if k == "LIST":
         let out = diags
-        for each item in e.children:
-            set out to check_expr(item, names, facts, items, needs, open, out)
+        for item in (e).children:
+            out = check_expr(item, names, facts, items, needs, open, out)
         return out
-
     if k == "INDEX":
         return check_index(e, names, facts, items, needs, open, diags)
-
     if k == "BIN":
         # A long left-deep chain (this compiler's own string building has chains
         # of hundreds of "+") must not cost one frame per operator. Walk the left
@@ -562,53 +533,49 @@ action check_expr_g(e: AstNode, names, facts, items, needs, open, diags, guard):
         let ops = []
         let cur = e
         let guard = 0
-        while cur.kind == "BIN" and guard < 100000 bounded 100000:
-            set rights to rights + [child_at(cur, 1)]
-            set ops to ops + [cur.name]
-            set cur to child_at(cur, 0)
-            set guard to guard + 1
+        while ((cur).kind == "BIN") and (guard < 100000) bounded 100000:
+            rights += [child_at(cur, 1)]
+            ops += [(cur).name]
+            cur = child_at(cur, 0)
+            guard += 1
         let out = check_expr(cur, names, facts, items, needs, open, diags)
         let umsg = unit_mismatch(e)
-        if (length of umsg) > 0:
-            set out to out + [diag("E_KAZE_UNIT_MISMATCH", e.line, umsg)]
-        let i = (length of rights) - 1
+        if len(umsg) > 0:
+            out += [diag("E_KAZE_UNIT_MISMATCH", (e).line, umsg)]
+        let i = (len(rights) - 1)
         while i >= 0 bounded 100000:
             let right = node_at(rights, i)
-            let op = ops[i] otherwise ""
-            set out to check_expr(right, names, facts, items, needs, open, out)
-            if op == "/" or op == "%":
+            let op = ((ops)[i] otherwise "")
+            out = check_expr(right, names, facts, items, needs, open, out)
+            if (op == "/") or (op == "%"):
                 if nonzero_literal(right) == 0:
-                    set out to out + [diag("E_KAZE_MISSING_FALLBACK", right.line, "this '" + op + "' can divide by zero and has no fallback; write '<value> " + op + " <divisor> otherwise <fallback>'")]
-            set i to i - 1
+                    out += [diag("E_KAZE_MISSING_FALLBACK", (right).line, ("this '" + op + "' can divide by zero and has no fallback; write '<value> " + op + " <divisor> otherwise <fallback>'"))]
+            i -= 1
         return out
-
     if k == "FALLBACK":
         let inner = child_at(e, 0)
         let fb = child_at(e, 1)
         # The fallback covers the fallible head; its operands are still checked.
-        if inner.kind == "INDEX":
+        if (inner).kind == "INDEX":
             let out = check_expr(child_at(inner, 0), names, facts, items, needs, open, diags)
-            set out to check_expr(child_at(inner, 1), names, facts, items, needs, open, out)
+            out = check_expr(child_at(inner, 1), names, facts, items, needs, open, out)
             return check_expr(fb, names, facts, items, needs, open, out)
-        if inner.kind == "BIN" and (inner.name == "/" or inner.name == "%"):
+        if ((inner).kind == "BIN") and (((inner).name == "/") or ((inner).name == "%")):
             let out = check_expr(child_at(inner, 0), names, facts, items, needs, open, diags)
-            set out to check_expr(child_at(inner, 1), names, facts, items, needs, open, out)
+            out = check_expr(child_at(inner, 1), names, facts, items, needs, open, out)
             return check_expr(fb, names, facts, items, needs, open, out)
         let out = check_expr_g(inner, names, facts, items, needs, open, diags, 1)
         return check_expr(fb, names, facts, items, needs, open, out)
-
     if k == "CALL":
         return check_call(e, names, facts, items, needs, open, diags, guard)
-
     # receive from <channel> fails when the ring buffer is empty, so it is a
     # fallible read: the checker asks for the same otherwise fallback a dynamic
     # index or a device read needs.
     if k == "RECEIVE":
         let out = check_expr(child_at(e, 0), names, facts, items, needs, open, diags)
         if guard == 0:
-            set out to out + [diag("E_KAZE_MISSING_FALLBACK", e.line, "this 'receive from' fails when the channel is empty and has no fallback; write 'receive from <channel> otherwise <fallback>'")]
+            out += [diag("E_KAZE_MISSING_FALLBACK", (e).line, "this 'receive from' fails when the channel is empty and has no fallback; write 'receive from <channel> otherwise <fallback>'")]
         return out
-
     return diags
 
 action check_index(e: AstNode, names, facts, items, needs, open, diags):
@@ -616,58 +583,58 @@ action check_index(e: AstNode, names, facts, items, needs, open, diags):
     let coll = child_at(e, 0)
     let idx = child_at(e, 1)
     let out = check_expr(coll, names, facts, items, needs, open, diags)
-    set out to check_expr(idx, names, facts, items, needs, open, out)
+    out = check_expr(idx, names, facts, items, needs, open, out)
     let ck = key_of(coll)
     if is_constant(idx) == 1:
         # A literal collection is checked against its own length.
-        if coll.kind == "LIST":
-            let n = length of coll.children
+        if (coll).kind == "LIST":
+            let n = len((coll).children)
             let k = constant_value(idx)
-            if k >= 0 and k < n:
+            if (k >= 0) and (k < n):
                 return out
-            set out to out + [diag("E_KAZE_BOUNDS", e.line, "this index is outside the value it reads; a constant position past the end is refused")]
+            out += [diag("E_KAZE_BOUNDS", (e).line, "this index is outside the value it reads; a constant position past the end is refused")]
             return out
-        if coll.kind == "STR":
+        if (coll).kind == "STR":
             # A constant index into a text literal is proved against its length, the same
             # way a list literal is. Without this, `"kaze"[2]` was refused for want of a
             # fallback even though the position is plainly inside (a false positive, and
             # the corpus comparison against the reference caught it).
-            let n = length of coll.val_str
+            let n = len((coll).val_str)
             let k = constant_value(idx)
-            if k >= 0 and k < n:
+            if (k >= 0) and (k < n):
                 return out
-            set out to out + [diag("E_KAZE_BOUNDS", e.line, "this index is outside the value it reads; a constant position past the end is refused")]
+            out += [diag("E_KAZE_BOUNDS", (e).line, "this index is outside the value it reads; a constant position past the end is refused")]
             return out
         if ck != "":
-            if list_has(facts, "lt:" + idx.val_str + ":" + ck) == 1:
+            if list_has(facts, ("lt:" + (idx).val_str + ":" + ck)) == 1:
                 return out
             let promised = find_len_fact(facts, ck)
             let k = constant_value(idx)
             if promised > 0:
-                if k >= 0 and k < promised:
+                if (k >= 0) and (k < promised):
                     return out
-                set out to out + [diag("E_KAZE_BOUNDS", e.line, "this index is outside the value it reads; a constant position past the end is refused")]
+                out += [diag("E_KAZE_BOUNDS", (e).line, "this index is outside the value it reads; a constant position past the end is refused")]
                 return out
-        set out to out + [diag("E_KAZE_MISSING_FALLBACK", e.line, "this index is not proved to be inside the value; guard it (if i < length of xs:) or write '<value>[<i>] otherwise <fallback>'")]
+        out += [diag("E_KAZE_MISSING_FALLBACK", (e).line, "this index is not proved to be inside the value; guard it (if i < length of xs:) or write '<value>[<i>] otherwise <fallback>'")]
         return out
     if ck == "":
-        set out to out + [diag("E_KAZE_MISSING_FALLBACK", e.line, "this index is not proved to be inside the value; guard it (if i < length of xs:) or write '<value>[<i>] otherwise <fallback>'")]
+        out += [diag("E_KAZE_MISSING_FALLBACK", (e).line, "this index is not proved to be inside the value; guard it (if i < length of xs:) or write '<value>[<i>] otherwise <fallback>'")]
         return out
     let ik = key_of(idx)
-    if ik != "" and list_has(facts, "lt:" + ik + ":" + ck) == 1:
+    if (ik != "") and (list_has(facts, ("lt:" + ik + ":" + ck)) == 1):
         return out
-    set out to out + [diag("E_KAZE_MISSING_FALLBACK", e.line, "this index is not proved to be inside the value; guard it (if i < length of xs:) or write '<value>[<i>] otherwise <fallback>'")]
+    out += [diag("E_KAZE_MISSING_FALLBACK", (e).line, "this index is not proved to be inside the value; guard it (if i < length of xs:) or write '<value>[<i>] otherwise <fallback>'")]
     return out
 
 # Which capability reads must carry a fallback, ported from the reference engine
 # (src/strict.rs::needs_fallback). Sensor reads always return a number the script acts on;
 # device and memory only on their read verbs; everything else - log, alert, policy,
 # drone effectors - is an effect or a decision and needs none.
-action needs_fallback_cap(family: string, op: string) -> num:
+action needs_fallback_cap(family: text, op: text) -> num:
     if family == "sensor":
         return 1
     if family == "device":
-        if op == "read_gpio" or op == "read":
+        if (op == "read_gpio") or (op == "read"):
             return 1
         return 0
     if family == "memory":
@@ -678,14 +645,13 @@ action needs_fallback_cap(family: string, op: string) -> num:
 
 action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
     recursion bounded 200
-    let name = e.name
+    let name = (e).name
     let out = diags
-    for each a in e.children:
-        if a.kind == "NAMED_ARG":
-            set out to check_expr(child_at(a, 0), names, facts, items, needs, open, out)
-        otherwise:
-            set out to check_expr(a, names, facts, items, needs, open, out)
-
+    for a in (e).children:
+        if (a).kind == "NAMED_ARG":
+            out = check_expr(child_at(a, 0), names, facts, items, needs, open, out)
+        else:
+            out = check_expr(a, names, facts, items, needs, open, out)
     if has_dot(name) == 1:
         let head = head_words(name)
         let op = tail_words(name)
@@ -694,176 +660,171 @@ action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
         if head == "geo":
             # The reference resolves geo through the device family, so its reads need a
             # fallback too; returning here used to skip that check.
-            if guarded == 0 and list_has(facts, "in_try") == 0 and needs_fallback_cap("device", op) == 1:
-                set out to out + [diag("E_KAZE_MISSING_FALLBACK", e.line, "this reads geo." + op + " and needs a fallback; write '<read> otherwise <fallback>'")]
+            if (guarded == 0) and (list_has(facts, "in_try") == 0) and (needs_fallback_cap("device", op) == 1):
+                out += [diag("E_KAZE_MISSING_FALLBACK", (e).line, ("this reads geo." + op + " and needs a fallback; write '<read> otherwise <fallback>'"))]
             return out
         let family = family_of_word(head)
         if list_has(needs, family) == 0:
-            set out to out + [diag("E_CAP_UNDECLARED", e.line, "'" + family + "' is used but this file does not declare it; add it to the needs: line")]
+            out += [diag("E_CAP_UNDECLARED", (e).line, ("'" + family + "' is used but this file does not declare it; add it to the needs: line"))]
         if op_known(family, op) == 0:
-            set out to out + [diag("E_KAZE_CAP_OP", e.line, "'" + family + "." + op + "' is not an operation Kaze knows")]
-        if guarded == 0 and list_has(facts, "in_try") == 0 and list_has(needs, family) == 1 and needs_fallback_cap(family, op) == 1:
-            set out to out + [diag("E_KAZE_MISSING_FALLBACK", e.line, "this reads " + family + "." + op + " and needs a fallback; write '<read> otherwise <fallback>'")]
+            out += [diag("E_KAZE_CAP_OP", (e).line, ("'" + family + "." + op + "' is not an operation Kaze knows"))]
+        if (guarded == 0) and (list_has(facts, "in_try") == 0) and (list_has(needs, family) == 1) and (needs_fallback_cap(family, op) == 1):
+            out += [diag("E_KAZE_MISSING_FALLBACK", (e).line, ("this reads " + family + "." + op + " and needs a fallback; write '<read> otherwise <fallback>'"))]
         return out
-
     if is_upper(name) == 1:
         # An uppercase routine is a casing error reported at its declaration.
         # Do not also call it an unknown record at every call site: the first
         # diagnostic is the one that names the fix.
-        if open == 0 and record_named(items, name) == 0 and routine_named(items, name).kind == "NONE":
-            set out to out + [diag("E_KAZE_UNKNOWN_NAME", e.line, "record '" + name + "' is not defined in this file")]
+        if (open == 0) and (record_named(items, name) == 0) and ((routine_named(items, name)).kind == "NONE"):
+            out += [diag("E_KAZE_UNKNOWN_NAME", (e).line, ("record '" + name + "' is not defined in this file"))]
         return out
-
     if mmio_builtin(name) == 1:
         # Fail closed: a register access without the declaration is a compile error, not a
         # runtime surprise on a board nobody provisioned.
         if list_has(needs, "regs") == 0:
-            set out to out + [diag("E_KAZE_MISSING_CAPABILITY", e.line, "'" + name + "' touches hardware registers; declare 'needs: regs' at the top of the program")]
+            out += [diag("E_KAZE_MISSING_CAPABILITY", (e).line, ("'" + name + "' touches hardware registers; declare 'needs: regs' at the top of the program"))]
         return out
-    if name == "parallel_map" or name == "parallel_filter":
-        let p_args = e.children
-        if (length of p_args) < 2:
-            set out to out + [diag("E_KAZE_CALL_ARGS", e.line, "'" + name + "' expects 2 arguments: collection and pure worker routine")]
+    if (name == "parallel_map") or (name == "parallel_filter"):
+        let p_args = (e).children
+        if len(p_args) < 2:
+            out += [diag("E_KAZE_CALL_ARGS", (e).line, ("'" + name + "' expects 2 arguments: collection and pure worker routine"))]
             return out
         let fn_arg = child_at(e, 1)
         let fn_name = ""
-        if fn_arg.kind == "STR":
-            set fn_name = fn_arg.val_str
-        if fn_arg.kind == "IDENT":
-            set fn_name = fn_arg.name
+        if (fn_arg).kind == "STR":
+            fn_name = (fn_arg).val_str
+        if (fn_arg).kind == "IDENT":
+            fn_name = (fn_arg).name
         if fn_name != "":
             let r = routine_named(items, fn_name)
-            if r.kind != "NONE":
+            if (r).kind != "NONE":
                 let rn = routine_needs(r)
-                if (length of rn) > 0:
-                    set out to out + [diag("E_KAZE_IMPURE_PARALLEL", e.line, "'" + name + "' worker routine '" + fn_name + "' is impure; parallel operations require pure actions (needs: [])")]
-            otherwise:
-                if open == 0:
-                    set out to out + [diag("E_KAZE_UNKNOWN_NAME", e.line, "'" + fn_name + "' is not a routine in this file")]
+                if len(rn) > 0:
+                    out += [diag("E_KAZE_IMPURE_PARALLEL", (e).line, ("'" + name + "' worker routine '" + fn_name + "' is impure; parallel operations require pure actions (needs: [])"))]
+            elif open == 0:
+                out += [diag("E_KAZE_UNKNOWN_NAME", (e).line, ("'" + fn_name + "' is not a routine in this file"))]
         return out
     if pure_builtin(name) == 1:
         return out
-
     let callee = routine_named(items, name)
-    if callee.kind != "NONE":
+    if (callee).kind != "NONE":
         return out
     if open == 1:
         return out
-    set out to out + [diag("E_KAZE_UNKNOWN_NAME", e.line, "'" + name + "' is not a routine in this file")]
+    out += [diag("E_KAZE_UNKNOWN_NAME", (e).line, ("'" + name + "' is not a routine in this file"))]
     return out
 
 # ── statements ─────────────────────────────────────────────────────────
 
 action check_stmt(s: AstNode, names, facts, items, needs, open, diags):
     recursion bounded 200
-    let k = s.kind
+    let k = (s).kind
     if k == "LET":
         let out = check_expr(child_at(s, 0), names, facts, items, needs, open, diags)
-        if starts_lower_word(s.name) == 0:
-            set out to out + [diag("E_KAZE_CASING", s.line, "binding '" + s.name + "' must start with a lowercase letter or underscore")]
+        if starts_lower_word((s).name) == 0:
+            out += [diag("E_KAZE_CASING", (s).line, ("binding '" + (s).name + "' must start with a lowercase letter or underscore"))]
         return out
     if k == "SET":
         let out = check_expr(child_at(s, 0), names, facts, items, needs, open, diags)
-        if list_has(names, s.name) == 0:
-            set out to out + [diag("E_KAZE_UNKNOWN_NAME", s.line, "'" + s.name + "' is set but never bound; use 'let " + s.name + " = ...' first")]
+        if list_has(names, (s).name) == 0:
+            out += [diag("E_KAZE_UNKNOWN_NAME", (s).line, ("'" + (s).name + "' is set but never bound; use 'let " + (s).name + " = ...' first"))]
         return out
     if k == "RETURN":
-        if (length of s.children) > 0:
+        if len((s).children) > 0:
             return check_expr(child_at(s, 0), names, facts, items, needs, open, diags)
         return diags
     if k == "EXPR":
         return check_expr(child_at(s, 0), names, facts, items, needs, open, diags)
     if k == "GUARD":
         let out = check_expr(child_at(s, 0), names, facts, items, needs, open, diags)
-        if (length of s.children) > 1:
+        if len((s).children) > 1:
             let exit_stmt = child_at(s, 1)
-            if exit_stmt.kind == "RETURN" and (length of exit_stmt.children) > 0:
-                set out to check_expr(child_at(exit_stmt, 0), names, facts, items, needs, open, out)
+            if ((exit_stmt).kind == "RETURN") and (len((exit_stmt).children) > 0):
+                out = check_expr(child_at(exit_stmt, 0), names, facts, items, needs, open, out)
         return out
-    if k == "BREAK" or k == "CONTINUE":
+    if (k == "BREAK") or (k == "CONTINUE"):
         return diags
     if k == "REPEAT":
         let out = check_expr(child_at(s, 0), names, facts, items, needs, open, diags)
-        set out to check_stmts(kids_of(child_at(s, 1)), names, facts + ["in_loop"], items, needs, open, out)
+        out = check_stmts(kids_of(child_at(s, 1)), names, (facts + ["in_loop"]), items, needs, open, out)
         return out
     if k == "IF":
         let cond = child_at(s, 0)
-        let inner_facts = facts + facts_from_cond(cond, facts)
+        let inner_facts = (facts + facts_from_cond(cond, facts))
         let out = check_expr(cond, names, facts, items, needs, open, diags)
-        set out to check_stmts(kids_of(child_at(s, 1)), names, inner_facts, items, needs, open, out)
-        set out to check_stmts(kids_of(child_at(s, 2)), names, facts, items, needs, open, out)
+        out = check_stmts(kids_of(child_at(s, 1)), names, inner_facts, items, needs, open, out)
+        out = check_stmts(kids_of(child_at(s, 2)), names, facts, items, needs, open, out)
         return out
     if k == "WHILE":
         let cond = child_at(s, 0)
         let bound = child_at(s, 2)
         let out = check_expr(cond, names, facts, items, needs, open, diags)
-        if bound.val_str == "" or bound.val_str == "?":
-            set out to out + [diag("E_KAZE_LOOP_UNBOUNDED", s.line, "this while loop declares no fuel ceiling; write a bounded form")]
-        otherwise:
-            if text_to_num(bound.val_str) < 1:
-                set out to out + [diag("E_KAZE_LOOP_UNBOUNDED", s.line, "this while loop needs a whole number of iterations from 1 up")]
-        let inner_facts = facts + facts_from_cond(cond, facts)
-        set out to check_stmts(kids_of(child_at(s, 1)), names, inner_facts, items, needs, open, out)
+        if ((bound).val_str == "") or ((bound).val_str == "?"):
+            out += [diag("E_KAZE_LOOP_UNBOUNDED", (s).line, "this while loop declares no fuel ceiling; write a bounded form")]
+        elif text_to_num((bound).val_str) < 1:
+            out += [diag("E_KAZE_LOOP_UNBOUNDED", (s).line, "this while loop needs a whole number of iterations from 1 up")]
+        let inner_facts = (facts + facts_from_cond(cond, facts))
+        out = check_stmts(kids_of(child_at(s, 1)), names, inner_facts, items, needs, open, out)
         return out
     if k == "FOR_EACH":
         let out = check_expr(child_at(s, 0), names, facts, items, needs, open, diags)
-        set out to check_stmts(kids_of(child_at(s, 1)), names + [s.name], facts, items, needs, open, out)
+        out = check_stmts(kids_of(child_at(s, 1)), (names + [(s).name]), facts, items, needs, open, out)
         return out
     if k == "PARALLEL_FOR":
         let out = check_expr(child_at(s, 0), names, facts, items, needs, open, diags)
-        set out to check_stmts(kids_of(child_at(s, 1)), names + [s.name], facts, items, needs, open, out)
+        out = check_stmts(kids_of(child_at(s, 1)), (names + [(s).name]), facts, items, needs, open, out)
         let calls = calls_in_stmts(kids_of(child_at(s, 1)), [])
-        for each call_name in calls:
+        for call_name in calls:
             if mmio_builtin(call_name) == 1:
-                set out to out + [diag("E_KAZE_IMPURE_PARALLEL", s.line, "parallel loop body calls '" + call_name + "' which touches hardware; parallel operations require pure actions (needs: [])")]
-            otherwise:
+                out += [diag("E_KAZE_IMPURE_PARALLEL", (s).line, ("parallel loop body calls '" + call_name + "' which touches hardware; parallel operations require pure actions (needs: [])"))]
+            else:
                 let r = routine_named(items, call_name)
-                if r.kind != "NONE":
+                if (r).kind != "NONE":
                     let rn = routine_needs(r)
-                    if (length of rn) > 0:
-                        set out to out + [diag("E_KAZE_IMPURE_PARALLEL", s.line, "parallel loop body calls impure routine '" + call_name + "'; parallel operations require pure actions (needs: [])")]
+                    if len(rn) > 0:
+                        out += [diag("E_KAZE_IMPURE_PARALLEL", (s).line, ("parallel loop body calls impure routine '" + call_name + "'; parallel operations require pure actions (needs: [])"))]
         return out
     if k == "TRY":
         # `in_try` exempts capability reads (recoverable) and nothing else: a missing field'
         # or a bad index is fatal in the reference, so those rules keep firing here.'
-        let try_facts = facts + ["in_try"]
+        let try_facts = (facts + ["in_try"])
         let out = check_stmts(kids_of(child_at(s, 0)), names, try_facts, items, needs, open, diags)
         let inner = names
-        if s.name != "":
-            set inner to names + [s.name]
-        set out to check_stmts(kids_of(child_at(s, 1)), inner, facts, items, needs, open, out)
+        if (s).name != "":
+            inner = (names + [(s).name])
+        out = check_stmts(kids_of(child_at(s, 1)), inner, facts, items, needs, open, out)
         return out
     return diags
 
 action check_stmts(stmts, names, facts, items, needs, open, diags):
     recursion bounded 200
     let i = 0
-    let len = length of stmts
+    let len = len(stmts)
     let cur_names = names
     let cur_facts = facts
     let out = diags
     while i < len bounded 1000000:
         let s = node_at(stmts, i)
-        set out to check_stmt(s, cur_names, cur_facts, items, needs, open, out)
-        if s.kind == "LET":
-            set cur_names to cur_names + [s.name]
+        out = check_stmt(s, cur_names, cur_facts, items, needs, open, out)
+        if (s).kind == "LET":
+            cur_names += [(s).name]
             let v = child_at(s, 0)
-            if v.kind == "LIST":
-                set cur_facts to cur_facts + ["len:" + s.name + ":" + (length of v.children)]
-            if v.kind == "CALL":
-                let callee = routine_named(items, v.name)
+            if (v).kind == "LIST":
+                cur_facts += [("len:" + (s).name + ":" + len((v).children))]
+            if (v).kind == "CALL":
+                let callee = routine_named(items, (v).name)
                 let n = promised_length(callee)
                 if n > 0:
-                    set cur_facts to cur_facts + ["len:" + s.name + ":" + n]
-        if s.kind == "LET":
+                    cur_facts += [("len:" + (s).name + ":" + n)]
+        if (s).kind == "LET":
             let v2 = child_at(s, 0)
-            if v2.kind == "LEN":
+            if (v2).kind == "LEN":
                 let ck2 = key_of(child_at(v2, 0))
                 if ck2 != "":
-                    set cur_facts to cur_facts + ["alias:" + s.name + ":" + ck2]
-        if s.kind == "GUARD":
-            set cur_facts to cur_facts + facts_from_cond(child_at(s, 0), cur_facts)
-        set i to i + 1
+                    cur_facts += [("alias:" + (s).name + ":" + ck2)]
+        if (s).kind == "GUARD":
+            cur_facts += facts_from_cond(child_at(s, 0), cur_facts)
+        i += 1
     return out
 
 # ── recursion cycles ───────────────────────────────────────────────────
@@ -871,40 +832,40 @@ action check_stmts(stmts, names, facts, items, needs, open, diags):
 action calls_in_expr(e: AstNode, out):
     recursion bounded 200
     let acc = out
-    if e.kind == "CALL":
-        if has_dot(e.name) == 0:
-            set acc to acc + [e.name]
-    for each c in e.children:
-        set acc to calls_in_expr(c, acc)
+    if (e).kind == "CALL":
+        if has_dot((e).name) == 0:
+            acc += [(e).name]
+    for c in (e).children:
+        acc = calls_in_expr(c, acc)
     return acc
 
 action calls_in_stmt_blocks(s: AstNode, out):
     recursion bounded 200
     let acc = out
-    if s.kind == "IF":
-        set acc to calls_in_stmts(kids_of(child_at(s, 1)), acc)
-        set acc to calls_in_stmts(kids_of(child_at(s, 2)), acc)
-    if s.kind == "WHILE":
-        set acc to calls_in_stmts(kids_of(child_at(s, 1)), acc)
-    if s.kind == "FOR_EACH":
-        set acc to calls_in_stmts(kids_of(child_at(s, 1)), acc)
-    if s.kind == "PARALLEL_FOR":
-        set acc to calls_in_stmts(kids_of(child_at(s, 1)), acc)
-    if s.kind == "TRY":
-        set acc to calls_in_stmts(kids_of(child_at(s, 0)), acc)
-        set acc to calls_in_stmts(kids_of(child_at(s, 1)), acc)
+    if (s).kind == "IF":
+        acc = calls_in_stmts(kids_of(child_at(s, 1)), acc)
+        acc = calls_in_stmts(kids_of(child_at(s, 2)), acc)
+    if (s).kind == "WHILE":
+        acc = calls_in_stmts(kids_of(child_at(s, 1)), acc)
+    if (s).kind == "FOR_EACH":
+        acc = calls_in_stmts(kids_of(child_at(s, 1)), acc)
+    if (s).kind == "PARALLEL_FOR":
+        acc = calls_in_stmts(kids_of(child_at(s, 1)), acc)
+    if (s).kind == "TRY":
+        acc = calls_in_stmts(kids_of(child_at(s, 0)), acc)
+        acc = calls_in_stmts(kids_of(child_at(s, 1)), acc)
     return acc
 
 action calls_in_stmts(stmts, out):
     recursion bounded 200
     let acc = out
     let i = 0
-    let len = length of stmts
+    let len = len(stmts)
     while i < len bounded 1000000:
         let s = node_at(stmts, i)
-        set acc to calls_in_expr(s, acc)
-        set acc to calls_in_stmt_blocks(s, acc)
-        set i to i + 1
+        acc = calls_in_expr(s, acc)
+        acc = calls_in_stmt_blocks(s, acc)
+        i += 1
     return acc
 
 # The call graph, built once and kept as two parallel number lists (edge source
@@ -914,40 +875,40 @@ action calls_in_stmts(stmts, out):
 # the whole check integer work.
 action routine_names(items):
     let out = []
-    for each item in items:
-        set out to out + [item.name]
+    for item in items:
+        out += [(item).name]
     return out
 
 action index_of(names, name):
     let i = 0
-    let len = length of names
+    let len = len(names)
     while i < len bounded 1000000:
-        if (names[i] otherwise "") == name:
+        if ((names)[i] otherwise "") == name:
             return i
-        set i to i + 1
-    return -1
+        i += 1
+    return (0 - 1)
 
 action call_edges(items, names):
     let froms = []
     let tos = []
-    for each item in items:
-        let from = index_of(names, item.name)
+    for item in items:
+        let from = index_of(names, (item).name)
         let callees = calls_in_stmts(kids_of(child_at(item, 2)), [])
-        for each c in callees:
+        for c in callees:
             let to = index_of(names, c)
             if to >= 0:
-                set froms to froms + [from]
-                set tos to tos + [to]
+                froms += [from]
+                tos += [to]
     return [froms, tos]
 
 action neighbours(froms, tos, idx):
     let out = []
     let i = 0
-    let len = length of froms
+    let len = len(froms)
     while i < len bounded 1000000:
-        if (froms[i] otherwise -1) == idx:
-            set out to out + [tos[i] otherwise -1]
-        set i to i + 1
+        if ((froms)[i] otherwise (0 - 1)) == idx:
+            out += [((tos)[i] otherwise (0 - 1))]
+        i += 1
     return out
 
 # Does one routine reach another through the call graph? A cycle back to the
@@ -957,74 +918,78 @@ action reaches(start_idx, target_idx, froms, tos):
     let visited = []
     let found = 0
     let fuel = 0
-    while (length of stack) > 0 and found == 0 and fuel < 100000 bounded 100000:
-        set fuel to fuel + 1
-        let cur = stack[(length of stack) - 1] otherwise -1
-        set stack to drop_last(stack)
+    # The stack is only ever appended to and read from its end, so it is walked
+    # with an index: the list grows in place and no step copies it. Popping by
+    # rebuilding the list (drop_last) cost a copy per node, which was 19 MB and
+    # 690,000 allocations on this compiler's own monolith.
+    let top = len(stack) - 1
+    while (top >= 0) and (found == 0) and (fuel < 100000) bounded 100000:
+        fuel += 1
+        let cur = ((stack)[top] otherwise (0 - 1))
+        top -= 1
         if cur == target_idx:
-            set found to 1
-        otherwise:
-            if list_has(visited, cur) == 0:
-                set visited to visited + [cur]
-                for each c in neighbours(froms, tos, cur):
-                    # Push only what is neither visited nor already waiting.
-                    # Without this check a dense call graph pushes the same
-                    # callee over and over, and the stack list (copied on every
-                    # push) grows exponentially: that was gigabytes on this
-                    # compiler's own monolith.
-                    if list_has(visited, c) == 0 and list_has(stack, c) == 0:
-                        set stack to stack + [c]
+            found = 1
+        elif list_has(visited, cur) == 0:
+            visited += [cur]
+            for c in neighbours(froms, tos, cur):
+                # Push only what is neither visited nor already waiting.
+                # Without this check a dense call graph pushes the same
+                # callee over and over, and the stack list (copied on every
+                # push) grows exponentially: that was gigabytes on this
+                # compiler's own monolith.
+                if (list_has(visited, c) == 0) and (list_has(stack, c) == 0):
+                    stack += [c]
     return found
 
 action recursion_bound_of(item: AstNode):
     let contracts = child_at(item, 1)
     let i = 0
-    let len = length of contracts.children
+    let len = len((contracts).children)
     let out = 0
     while i < len bounded 1000:
         let c = child_at(contracts, i)
-        if c.kind == "RECURSION_BOUND":
-            set out to text_to_num(c.val_str)
-        set i to i + 1
+        if (c).kind == "RECURSION_BOUND":
+            out = text_to_num((c).val_str)
+        i += 1
     return out
 
 # ── filters must not fall off the end ──────────────────────────────────
 
 action ends_with_verdict(stmts):
     recursion bounded 64
-    let len = length of stmts
+    let len = len(stmts)
     if len == 0:
         return 0
-    let last = node_at(stmts, len - 1)
-    if last.kind == "RETURN":
+    let last = node_at(stmts, (len - 1))
+    if (last).kind == "RETURN":
         return 1
-    if last.kind == "EXPR":
+    if (last).kind == "EXPR":
         let e = child_at(last, 0)
-        if e.kind == "CALL":
-            let head = head_words(e.name)
-            let op = tail_words(e.name)
-            if head == "policy" and (op == "allow" or op == "reject"):
+        if (e).kind == "CALL":
+            let head = head_words((e).name)
+            let op = tail_words((e).name)
+            if (head == "policy") and ((op == "allow") or (op == "reject")):
                 return 1
-    if last.kind == "IF":
+    if (last).kind == "IF":
         let then_ok = ends_with_verdict(kids_of(child_at(last, 1)))
         let else_ok = ends_with_verdict(kids_of(child_at(last, 2)))
-        if then_ok == 1 and else_ok == 1:
+        if (then_ok == 1) and (else_ok == 1):
             return 1
     return 0
 
 # Names the emitter generates for its own bookkeeping (a resume label's guard,
 # a frame slot, a return binding) all start with _kz_. A program that used that
 # prefix could collide with one, so the prefix is reserved.
-action reserved_name(w: string) -> num:
-    if (length of w) < 4:
+action reserved_name(w: text) -> num:
+    if len(w) < 4:
         return 0
     if w == "_kz_":
         return 1
     let i = 0
     let prefix = ""
     while i < 4 bounded 8:
-        set prefix to prefix + (w[i] otherwise " ")
-        set i to i + 1
+        prefix += ((w)[i] otherwise " ")
+        i += 1
     if prefix == "_kz_":
         return 1
     return 0
@@ -1034,16 +999,16 @@ action reserved_diags(n: AstNode, out, depth) -> list:
     let acc = out
     if depth < 60:
         let nm = ""
-        if n.kind == "LET" or n.kind == "SET" or n.kind == "FOR_EACH" or n.kind == "PARALLEL_FOR":
-            set nm to n.name
-        if n.kind == "SPAWN":
-            set nm to n.val_str
-        if n.kind == "PARAM":
-            set nm to n.name
-        if nm != "" and reserved_name(nm) == 1:
-            set acc to acc + [diag("E_KAZE_RESERVED", n.line, "'" + nm + "' starts with _kz_, which the compiler reserves for its own bookkeeping")]
-        for each c in n.children:
-            set acc to reserved_diags(c, acc, depth + 1)
+        if ((n).kind == "LET") or ((n).kind == "SET") or ((n).kind == "FOR_EACH") or ((n).kind == "PARALLEL_FOR"):
+            nm = (n).name
+        if (n).kind == "SPAWN":
+            nm = (n).val_str
+        if (n).kind == "PARAM":
+            nm = (n).name
+        if (nm != "") and (reserved_name(nm) == 1):
+            acc += [diag("E_KAZE_RESERVED", (n).line, ("'" + nm + "' starts with _kz_, which the compiler reserves for its own bookkeeping"))]
+        for c in (n).children:
+            acc = reserved_diags(c, acc, (depth + 1))
     return acc
 
 # ── phase 13: deterministic concurrency ────────────────────────────────
@@ -1067,21 +1032,21 @@ action name_is_capability(name) -> num:
 
 action call_names_of(nodes) -> list:
     let out = []
-    for each n in nodes:
-        set out to out + [n.name]
+    for n in nodes:
+        out += [(n).name]
     return out
 
 action calls_reach_capability(call_names, items, depth) -> num:
     recursion bounded 12
     if depth > 8:
         return 0
-    for each nm in call_names:
+    for nm in call_names:
         if name_is_capability(nm) == 1:
             return 1
         let callee = routine_named(items, nm)
-        if callee.kind != "NONE" and callee.kind != "RECORD":
+        if ((callee).kind != "NONE") and ((callee).kind != "RECORD"):
             let inner = call_names_of(collect_kind(child_at(callee, 2), "CALL", [], 0))
-            if calls_reach_capability(inner, items, depth + 1) == 1:
+            if calls_reach_capability(inner, items, (depth + 1)) == 1:
                 return 1
     return 0
 
@@ -1090,20 +1055,20 @@ action collect_kind(n: AstNode, want, out, depth) -> list:
     recursion bounded 64
     let acc = out
     if depth < 60:
-        if n.kind == want:
-            set acc to acc + [n]
-        for each c in n.children:
-            set acc to collect_kind(c, want, acc, depth + 1)
+        if (n).kind == want:
+            acc += [n]
+        for c in (n).children:
+            acc = collect_kind(c, want, acc, (depth + 1))
     return acc
 
 action fiber_declared(items, name) -> num:
     let it = routine_named(items, name)
-    if it.kind == "FIBER":
+    if (it).kind == "FIBER":
         return 1
     return 0
 
 action body_of(item: AstNode) -> AstNode:
-    if item.kind == "WHEN" or item.kind == "EVERY":
+    if ((item).kind == "WHEN") or ((item).kind == "EVERY"):
         return child_at(item, 1)
     return child_at(item, 2)
 
@@ -1115,35 +1080,32 @@ action concurrency_diags_item(item: AstNode, items) -> list:
     let spawns = collect_kind(body, "SPAWN", [], 0)
     # every call in the body, dotted capability calls included
     let calls = call_names_of(collect_kind(body, "CALL", [], 0))
-
     # (a) a yield suspends the fiber that owns it; nothing else can suspend.
-    if item.kind != "FIBER":
-        for each y in yields:
-            set out to out + [diag("E_KAZE_YIELD", y.line, "'yield' is only legal inside a fiber body; a routine an action calls cannot suspend")]
-    otherwise:
+    if (item).kind != "FIBER":
+        for y in yields:
+            out += [diag("E_KAZE_YIELD", (y).line, "'yield' is only legal inside a fiber body; a routine an action calls cannot suspend")]
+    else:
         # a fiber may not declare capabilities, and may not reach one
-        if (length of routine_needs(item)) > 0:
-            set out to out + [diag("E_KAZE_FIBER_EFFECT", item.line, "fiber '" + item.name + "' declares 'needs:'; a fiber is pure by construction, so hardware calls stay in the root task")]
+        if len(routine_needs(item)) > 0:
+            out += [diag("E_KAZE_FIBER_EFFECT", (item).line, ("fiber '" + (item).name + "' declares 'needs:'; a fiber is pure by construction, so hardware calls stay in the root task"))]
         if calls_reach_capability(calls, items, 0) == 1:
-            set out to out + [diag("E_KAZE_FIBER_EFFECT", item.line, "fiber '" + item.name + "' reaches a capability call; spawn a pure routine instead so no two tasks can race for a device")]
-
+            out += [diag("E_KAZE_FIBER_EFFECT", (item).line, ("fiber '" + (item).name + "' reaches a capability call; spawn a pure routine instead so no two tasks can race for a device"))]
     # (b) a fiber is a task, not a callable routine
-    for each nm in calls:
+    for nm in calls:
         if fiber_declared(items, nm) == 1:
-            set out to out + [diag("E_KAZE_FIBER_CALL", item.line, "'" + nm + "' is a fiber; write 'spawn " + nm + "(...) as <task>' instead of calling it")]
-
+            out += [diag("E_KAZE_FIBER_CALL", (item).line, ("'" + nm + "' is a fiber; write 'spawn " + nm + "(...) as <task>' instead of calling it"))]
     # a spawn target must be a fiber declared in this file
-    for each sp in spawns:
-        if fiber_declared(items, sp.name) == 0:
-            set out to out + [diag("E_KAZE_FIBER_TARGET", sp.line, "'" + sp.name + "' is not a fiber declared in this file; declare it with 'fiber " + sp.name + "(...)'")]
+    for sp in spawns:
+        if fiber_declared(items, (sp).name) == 0:
+            out += [diag("E_KAZE_FIBER_TARGET", (sp).line, ("'" + (sp).name + "' is not a fiber declared in this file; declare it with 'fiber " + (sp).name + "(...)'"))]
     return out
 
 action concurrency_diags(items) -> list:
     recursion bounded 64
     let out = []
-    for each item in items:
-        if item.kind == "FIBER" or item.kind == "ACTION" or item.kind == "CHECK" or item.kind == "FILTER" or item.kind == "WHEN" or item.kind == "EVERY":
-            set out to out + concurrency_diags_item(item, items)
+    for item in items:
+        if ((item).kind == "FIBER") or ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "WHEN") or ((item).kind == "EVERY"):
+            out += concurrency_diags_item(item, items)
     return out
 
 # ── items ──────────────────────────────────────────────────────────────
@@ -1151,53 +1113,53 @@ action concurrency_diags(items) -> list:
 action param_names(item: AstNode):
     let params = child_at(item, 0)
     let out = []
-    for each p in params.children:
-        set out to out + [p.name]
+    for p in (params).children:
+        out += [(p).name]
     return out
 
 action routine_needs(item: AstNode):
     let contracts = child_at(item, 1)
     let out = []
     let i = 0
-    let len = length of contracts.children
+    let len = len((contracts).children)
     while i < len bounded 1000:
         let c = child_at(contracts, i)
-        if c.kind == "ROUTINE_NEED":
-            set out to out + [family_of_word(c.name)]
-        set i to i + 1
+        if (c).kind == "ROUTINE_NEED":
+            out += [family_of_word((c).name)]
+        i += 1
     return out
 
 action requires_facts(item: AstNode):
     let contracts = child_at(item, 1)
     let out = []
     let i = 0
-    let len = length of contracts.children
+    let len = len((contracts).children)
     while i < len bounded 1000:
         let c = child_at(contracts, i)
-        if c.kind == "CONTRACT" and c.name == "requires":
-            set out to out + facts_from_cond(child_at(c, 0), out)
-        set i to i + 1
+        if ((c).kind == "CONTRACT") and ((c).name == "requires"):
+            out += facts_from_cond(child_at(c, 0), out)
+        i += 1
     return out
 
 action contract_diags(item: AstNode):
     let contracts = child_at(item, 1)
     let out = []
     let i = 0
-    let len = length of contracts.children
+    let len = len((contracts).children)
     while i < len bounded 1000:
         let c = child_at(contracts, i)
-        if c.kind == "CONTRACT":
+        if (c).kind == "CONTRACT":
             if is_boolean_expr(child_at(c, 0)) == 0:
-                set out to out + [diag("E_KAZE_CONTRACT_NOT_BOOL", c.line, "this '" + c.name + "' clause is not true-or-false; a contract must compare or combine conditions")]
-        if c.kind == "RECURSION_BOUND":
-            let n = text_to_num(c.val_str)
-            if n < 1 or n > 256:
-                set out to out + [diag("E_KAZE_PARSE", c.line, "'recursion bounded' needs a whole number of frames from 1 to 256")]
-        if c.kind == "FUEL":
-            let f = text_to_num(c.val_str)
-            if f < 1 or f > 10000000:
-                set out to out + [diag("E_KAZE_PARSE", c.line, "'fuel' needs a whole number of scheduler steps from 1 to 10000000")]
-        set i to i + 1
+                out += [diag("E_KAZE_CONTRACT_NOT_BOOL", (c).line, ("this '" + (c).name + "' clause is not true-or-false; a contract must compare or combine conditions"))]
+        if (c).kind == "RECURSION_BOUND":
+            let n = text_to_num((c).val_str)
+            if (n < 1) or (n > 256):
+                out += [diag("E_KAZE_PARSE", (c).line, "'recursion bounded' needs a whole number of frames from 1 to 256")]
+        if (c).kind == "FUEL":
+            let f = text_to_num((c).val_str)
+            if (f < 1) or (f > 10000000):
+                out += [diag("E_KAZE_PARSE", (c).line, "'fuel' needs a whole number of scheduler steps from 1 to 10000000")]
+        i += 1
     return out
 
 # A field read on a parameter that came from outside this routine may name a field the
@@ -1207,24 +1169,24 @@ action contract_diags(item: AstNode):
 # Exactly the words the reference's TypeRef::parse resolves before it considers a name a
 # record (src/ast.rs). A record declared with one of these names is never a record type,
 # so a parameter annotated with it counts as coming from outside.
-action is_builtin_type_word(w: string) -> num:
-    if w == "int" or w == "num" or w == "number" or w == "float" or w == "double":
+action is_builtin_type_word(w: text) -> num:
+    if (w == "int") or (w == "num") or (w == "number") or (w == "float") or (w == "double"):
         return 1
-    if w == "str" or w == "string" or w == "text" or w == "bool" or w == "percent":
+    if (w == "str") or (w == "string") or (w == "text") or (w == "bool") or (w == "percent"):
         return 1
-    if w == "length" or w == "meters" or w == "kilometers" or w == "centimeters" or w == "millimeters":
+    if (w == "length") or (w == "meters") or (w == "kilometers") or (w == "centimeters") or (w == "millimeters"):
         return 1
-    if w == "time" or w == "seconds" or w == "milliseconds" or w == "hours" or w == "minutes" or w == "s" or w == "ms" or w == "h" or w == "min":
+    if (w == "time") or (w == "seconds") or (w == "milliseconds") or (w == "hours") or (w == "minutes") or (w == "s") or (w == "ms") or (w == "h") or (w == "min"):
         return 1
-    if w == "mass" or w == "kilograms" or w == "grams" or w == "kg" or w == "g":
+    if (w == "mass") or (w == "kilograms") or (w == "grams") or (w == "kg") or (w == "g"):
         return 1
-    if w == "angle" or w == "degrees" or w == "radians":
+    if (w == "angle") or (w == "degrees") or (w == "radians"):
         return 1
-    if w == "temperature" or w == "Celsius" or w == "celsius" or w == "Kelvin" or w == "kelvin" or w == "C" or w == "K":
+    if (w == "temperature") or (w == "Celsius") or (w == "celsius") or (w == "Kelvin") or (w == "kelvin") or (w == "C") or (w == "K"):
         return 1
-    if w == "pressure" or w == "Pascal" or w == "pascal" or w == "Pa" or w == "hPa" or w == "mbar" or w == "hectopascals":
+    if (w == "pressure") or (w == "Pascal") or (w == "pascal") or (w == "Pa") or (w == "hPa") or (w == "mbar") or (w == "hectopascals"):
         return 1
-    if w == "current" or w == "ampere" or w == "A":
+    if (w == "current") or (w == "ampere") or (w == "A"):
         return 1
     return 0
 
@@ -1237,40 +1199,39 @@ action param_facts(item: AstNode, items) -> list:
     #                   and builtin type words win over a record of the same name)
     let out = []
     let params = child_at(item, 0)
-    for each p in params.children:
-        set out to out + ["param:" + p.name]
-        if p.val_str == "":
-            set out to out + ["untyped:" + p.name]
-        otherwise:
-            if record_named(items, p.val_str) == 1 and is_builtin_type_word(p.val_str) == 0:
-                set out to out + ["recparam:" + p.name]
+    for p in (params).children:
+        out += [("param:" + (p).name)]
+        if (p).val_str == "":
+            out += [("untyped:" + (p).name)]
+        elif (record_named(items, (p).val_str) == 1) and (is_builtin_type_word((p).val_str) == 0):
+            out += [("recparam:" + (p).name)]
     return out
 
 action check_item(item: AstNode, module_needs, items, names_all, froms, tos, open):
     let out = contract_diags(item)
-    let needs = module_needs + routine_needs(item)
+    let needs = (module_needs + routine_needs(item))
     let names = param_names(item)
-    let facts = requires_facts(item) + param_facts(item, items)
+    let facts = (requires_facts(item) + param_facts(item, items))
     let body = child_at(item, 2)
-    set out to check_stmts(body.children, names, facts, items, needs, open, out)
-    if item.kind == "FILTER":
-        if ends_with_verdict(body.children) == 0:
-            set out to out + [diag("E_KAZE_FILTER_FALLTHROUGH", item.line, "this filter can fall off the end without an allow or a reject verdict")]
+    out = check_stmts((body).children, names, facts, items, needs, open, out)
+    if (item).kind == "FILTER":
+        if ends_with_verdict((body).children) == 0:
+            out += [diag("E_KAZE_FILTER_FALLTHROUGH", (item).line, "this filter can fall off the end without an allow or a reject verdict")]
     if recursion_bound_of(item) == 0:
-        if reaches(index_of(names_all, item.name), index_of(names_all, item.name), froms, tos) == 1:
-            set out to out + [diag("E_KAZE_RECURSION_UNBOUNDED", item.line, "'" + item.name + "' reaches itself and declares no ceiling; add a bounded recursion declaration at the top of its body")]
+        if reaches(index_of(names_all, (item).name), index_of(names_all, (item).name), froms, tos) == 1:
+            out += [diag("E_KAZE_RECURSION_UNBOUNDED", (item).line, ("'" + (item).name + "' reaches itself and declares no ceiling; add a bounded recursion declaration at the top of its body"))]
     return out
 
 action need_names(needs_node: AstNode):
     let out = []
-    for each n in needs_node.children:
-        set out to out + [n.name]
+    for n in (needs_node).children:
+        out += [(n).name]
     return out
 
 action declared_families(need_list):
     let out = []
-    for each n in need_list:
-        set out to out + [family_of_word(n)]
+    for n in need_list:
+        out += [family_of_word(n)]
     return out
 
 # ── Phase 12: tensor shape algebra ─────────────────────────────────────
@@ -1289,51 +1250,51 @@ action declared_families(need_list):
 # that text here keeps the AST, the machine syntax and the human syntax on one
 # representation.
 
-action ts_char(s: string, i: num) -> string:
-    if i >= 0 and i < (length of s):
-        return (s[i] otherwise "")
+action ts_char(s: text, i: num) -> text:
+    if (i >= 0) and (i < len(s)):
+        return ((s)[i] otherwise "")
     return ""
 
-action ts_find(s: string, want: string, from: num) -> num:
+action ts_find(s: text, want: text, from: num) -> num:
     let i = from
-    let n = length of s
-    let found = 0 - 1
+    let n = len(s)
+    let found = (0 - 1)
     while i < n bounded 100000:
         if ts_char(s, i) == want:
-            set found to i
-            set i to n
-        otherwise:
-            set i to i + 1
+            found = i
+            i = n
+        else:
+            i += 1
     return found
 
-action ts_starts(s: string, pre: string) -> num:
-    if (length of pre) > (length of s):
+action ts_starts(s: text, pre: text) -> num:
+    if len(pre) > len(s):
         return 0
     let i = 0
     let ok = 1
-    while i < (length of pre) bounded 10000:
+    while i < len(pre) bounded 10000:
         if ts_char(s, i) != ts_char(pre, i):
-            set ok to 0
-            set i to length of pre
-        otherwise:
-            set i to i + 1
+            ok = 0
+            i = len(pre)
+        else:
+            i += 1
     return ok
 
-action is_num_text(s: string) -> num:
-    if (length of s) == 0:
+action is_num_text(s: text) -> num:
+    if len(s) == 0:
         return 0
     let i = 0
     let ok = 1
-    while i < (length of s) bounded 10000:
+    while i < len(s) bounded 10000:
         let c = ts_char(s, i)
-        if c == "0" or c == "1" or c == "2" or c == "3" or c == "4" or c == "5" or c == "6" or c == "7" or c == "8" or c == "9":
-            set i to i + 1
-        otherwise:
-            set ok to 0
-            set i to length of s
+        if (c == "0") or (c == "1") or (c == "2") or (c == "3") or (c == "4") or (c == "5") or (c == "6") or (c == "7") or (c == "8") or (c == "9"):
+            i += 1
+        else:
+            ok = 0
+            i = len(s)
     return ok
 
-action num_text_of(i: num) -> string:
+action num_text_of(i: num) -> text:
     # Small non-negative integers only (ranks, literal dims, error text). Kaze
     # numbers are floats, so //-style truncation is done by repeated subtraction.
     if i <= 0:
@@ -1345,114 +1306,113 @@ action num_text_of(i: num) -> string:
         let q = 0
         let rem = n
         while rem >= 10 bounded 1000:
-            set rem to rem - 10
-            set q to q + 1
+            rem -= 10
+            q += 1
         let ch = ts_char("0123456789", rem)
-        set out to ch + out
-        set n to q
-        set guard to guard + 1
+        out = (ch + out)
+        n = q
+        guard += 1
     return out
 
 # Parses "tensor<f32,[2,3]>" / "tensor<f16,[B,D]>" into ["tensor","2","3"].
 # Anything that is not a tensor annotation yields [].
-action tensor_spec_of_type(ty: string) -> list:
+action tensor_spec_of_type(ty: text) -> list:
     if ts_starts(ty, "tensor<") == 0:
         return []
-    let n = length of ty
+    let n = len(ty)
     let comma = ts_find(ty, ",", 7)
     if comma < 0:
         return []
-    let p = comma + 1
+    let p = (comma + 1)
     if ts_char(ty, p) != "[":
         return []
-    set p to p + 1
+    p += 1
     let dims = []
     let cur = ""
     let done = 0
     while done == 0 bounded 10000:
         let c = ts_char(ty, p)
-        if c == "" or c == "]":
+        if (c == "") or (c == "]"):
             if cur != "":
-                set dims to dims + [cur]
-            set done to 1
-        otherwise:
-            if c == ",":
-                if cur != "":
-                    set dims to dims + [cur]
-                set cur to ""
-            otherwise:
-                set cur to cur + c
-        set p to p + 1
-    if (length of dims) == 0:
+                dims += [cur]
+            done = 1
+        elif c == ",":
+            if cur != "":
+                dims += [cur]
+            cur = ""
+        else:
+            cur += c
+        p += 1
+    if len(dims) == 0:
         return []
-    return ["tensor"] + dims
+    return (["tensor"] + dims)
 
 action rank_of(spec: list) -> num:
-    if (length of spec) == 0:
+    if len(spec) == 0:
         return 0
-    if (spec[0] otherwise "") != "tensor":
+    if ((spec)[0] otherwise "") != "tensor":
         return 0
-    return (length of spec) - 1
+    return (len(spec) - 1)
 
-action dim_of(spec: list, i: num) -> string:
-    if i >= 0 and i < rank_of(spec):
-        return (spec[i + 1] otherwise "")
+action dim_of(spec: list, i: num) -> text:
+    if (i >= 0) and (i < rank_of(spec)):
+        return ((spec)[(i + 1)] otherwise "")
     return ""
 
 action spec_equal(a: list, b: list) -> num:
-    if (length of a) != (length of b):
+    if len(a) != len(b):
         return 0
     let i = 0
     let ok = 1
-    while i < (length of a) bounded 10000:
-        if (a[i] otherwise "") != (b[i] otherwise ""):
-            set ok to 0
-            set i to length of a
-        otherwise:
-            set i to i + 1
+    while i < len(a) bounded 10000:
+        if ((a)[i] otherwise "") != ((b)[i] otherwise ""):
+            ok = 0
+            i = len(a)
+        else:
+            i += 1
     return ok
 
-action render_spec(spec: list) -> string:
-    if (length of spec) == 0:
+action render_spec(spec: list) -> text:
+    if len(spec) == 0:
         return "nothing"
-    if (spec[0] otherwise "") != "tensor":
-        return (spec[0] otherwise "")
+    if ((spec)[0] otherwise "") != "tensor":
+        return ((spec)[0] otherwise "")
     let out = "["
     let i = 0
     while i < rank_of(spec) bounded 1000:
         if i > 0:
-            set out to out + ","
-        set out to out + dim_of(spec, i)
-        set i to i + 1
-    return out + "]"
+            out += ","
+        out += dim_of(spec, i)
+        i += 1
+    return (out + "]")
 
-action resolve_dim(dim: string, binds: list) -> string:
+action resolve_dim(dim: text, binds: list) -> text:
     let cur = dim
     let guard = 0
     while guard < 128 bounded 128:
         let next = ""
-        for each b in binds:
-            if (b[0] otherwise "") == cur:
-                set next to (b[1] otherwise "")
-        if next == "" or next == cur:
+        for b in binds:
+            if ((b)[0] otherwise "") == cur:
+                next = ((b)[1] otherwise "")
+        if (next == "") or (next == cur):
             return cur
-        set cur to next
-        set guard to guard + 1
+        cur = next
+        guard += 1
     return cur
 
 # Unify one dimension. Returns [ok, binds]; ok is "1" or "0".
-action bind_dim(x: string, y: string, binds: list) -> list:
+action bind_dim(x: text, y: text, binds: list) -> list:
     let rx = resolve_dim(x, binds)
     let ry = resolve_dim(y, binds)
     if rx == ry:
         return ["1", binds]
-    if is_num_text(rx) == 1 and is_num_text(ry) == 1:
+    if (is_num_text(rx) == 1) and (is_num_text(ry) == 1):
         return ["0", binds]
     if is_num_text(rx) == 1:
-        return ["1", binds + [[ry, rx]]]
+        return ["1", (binds + [[ry, rx]])]
     if is_num_text(ry) == 1:
-        return ["1", binds + [[rx, ry]]]
-    return ["1", binds + [[ry, rx]]]
+        return ["1", (binds + [[rx, ry]])]
+    return ["1", (binds + [[ry, rx]])]
 
 # Unify two shapes dimension by dimension. Returns [ok, binds].
 action unify_shape(a: list, b: list, binds: list) -> list:
@@ -1463,46 +1423,46 @@ action unify_shape(a: list, b: list, binds: list) -> list:
     let ok = 1
     while i < rank_of(a) bounded 1000:
         let r = bind_dim(dim_of(a, i), dim_of(b, i), cur)
-        if (r[0] otherwise "") == "0":
-            set ok to 0
-            set i to rank_of(a)
-        otherwise:
-            set cur to (r[1] otherwise "")
-            set i to i + 1
+        if ((r)[0] otherwise "") == "0":
+            ok = 0
+            i = rank_of(a)
+        else:
+            cur = ((r)[1] otherwise "")
+            i += 1
     return [num_text_of(ok), cur]
 
-action env_get(env: list, name: string) -> list:
-    let i = (length of env) - 1
+action env_get(env: list, name: text) -> list:
+    let i = (len(env) - 1)
     while i >= 0 bounded 10000:
-        let e = (env[i] otherwise "")
-        if (e[0] otherwise "") == name:
-            return (e[1] otherwise "")
-        set i to i - 1
+        let e = ((env)[i] otherwise "")
+        if ((e)[0] otherwise "") == name:
+            return ((e)[1] otherwise "")
+        i -= 1
     return ["?"]
 
-action env_set(env: list, name: string, spec: list) -> list:
-    return env + [[name, spec]]
+action env_set(env: list, name: text, spec: list) -> list:
+    return (env + [[name, spec]])
 
 action unify_specs(a: list, b: list, binds: list) -> list:
     # Only tensor shapes are this pass's contract. A number used where text sits
     # is not a shape error, and treating it as one made every string-building
     # fallback in the standard library a false positive.
-    if (length of a) == 0 or (length of b) == 0:
+    if (len(a) == 0) or (len(b) == 0):
         return ["1", binds]
-    if (a[0] otherwise "") == "?" or (b[0] otherwise "") == "?":
+    if (((a)[0] otherwise "") == "?") or (((b)[0] otherwise "") == "?"):
         return ["1", binds]
-    if (a[0] otherwise "") == "tensor" and (b[0] otherwise "") == "tensor":
+    if (((a)[0] otherwise "") == "tensor") and (((b)[0] otherwise "") == "tensor"):
         return unify_shape(a, b, binds)
     return ["1", binds]
 
 action specs_compatible(a: list, b: list) -> num:
-    if (length of a) == 0 or (length of b) == 0:
+    if (len(a) == 0) or (len(b) == 0):
         return 1
-    if (a[0] otherwise "") == "?" or (b[0] otherwise "") == "?":
+    if (((a)[0] otherwise "") == "?") or (((b)[0] otherwise "") == "?"):
         return 1
-    if (a[0] otherwise "") != (b[0] otherwise ""):
+    if ((a)[0] otherwise "") != ((b)[0] otherwise ""):
         return 0
-    if (a[0] otherwise "") != "tensor":
+    if ((a)[0] otherwise "") != "tensor":
         return 1
     if rank_of(a) != rank_of(b):
         return 0
@@ -1511,32 +1471,32 @@ action specs_compatible(a: list, b: list) -> num:
     while i < rank_of(a) bounded 1000:
         let x = dim_of(a, i)
         let y = dim_of(b, i)
-        if is_num_text(x) == 1 and is_num_text(y) == 1 and x != y:
-            set ok to 0
-            set i to rank_of(a)
-        otherwise:
-            set i to i + 1
+        if (is_num_text(x) == 1) and (is_num_text(y) == 1) and (x != y):
+            ok = 0
+            i = rank_of(a)
+        else:
+            i += 1
     return ok
 
-action shape_error(diags: list, line: num, msg: string) -> list:
-    return diags + [diag("E_KAZE_SHAPE_MISMATCH", line, msg)]
+action shape_error(diags: list, line: num, msg: text) -> list:
+    return (diags + [diag("E_KAZE_SHAPE_MISMATCH", line, msg)])
 
 action dims_product(spec: list) -> num:
     if rank_of(spec) == 0:
-        return 0 - 1
+        return (0 - 1)
     let p = 1
     let i = 0
     let known = 1
     while i < rank_of(spec) bounded 1000:
         let d = dim_of(spec, i)
         if is_num_text(d) == 1:
-            set p to p * text_to_num(d)
-            set i to i + 1
-        otherwise:
-            set known to 0
-            set i to rank_of(spec)
+            p *= text_to_num(d)
+            i += 1
+        else:
+            known = 0
+            i = rank_of(spec)
     if known == 0:
-        return 0 - 1
+        return (0 - 1)
     return p
 
 action spec_with_last_one(spec: list) -> list:
@@ -1545,11 +1505,11 @@ action spec_with_last_one(spec: list) -> list:
     let out = ["tensor"]
     let i = 0
     while i < rank_of(spec) bounded 1000:
-        if i + 1 == rank_of(spec):
-            set out to out + ["1"]
-        otherwise:
-            set out to out + [dim_of(spec, i)]
-        set i to i + 1
+        if (i + 1) == rank_of(spec):
+            out += ["1"]
+        else:
+            out += [dim_of(spec, i)]
+        i += 1
     return out
 
 action spec_swap_last2(spec: list) -> list:
@@ -1563,41 +1523,41 @@ action spec_matmul_result(a: list, b: list, transpose_right: num) -> list:
     # dimension itself.
     let out = ["tensor"]
     let i = 0
-    while i < rank_of(a) - 1 bounded 1000:
-        set out to out + [dim_of(a, i)]
-        set i to i + 1
+    while i < (rank_of(a) - 1) bounded 1000:
+        out += [dim_of(a, i)]
+        i += 1
     if transpose_right == 1:
-        set i to 0
-        while i < rank_of(b) - 1 bounded 1000:
-            set out to out + [dim_of(b, i)]
-            set i to i + 1
-    otherwise:
-        set i to 1
+        i = 0
+        while i < (rank_of(b) - 1) bounded 1000:
+            out += [dim_of(b, i)]
+            i += 1
+    else:
+        i = 1
         while i < rank_of(b) bounded 1000:
-            set out to out + [dim_of(b, i)]
-            set i to i + 1
+            out += [dim_of(b, i)]
+            i += 1
     return out
 
 action spec_of_list_dims(e: AstNode) -> list:
     # A shape literal such as [2, 3] gives a tensor shape; anything else is
     # unknown and is not guessed.
-    if e.kind != "LIST":
+    if (e).kind != "LIST":
         return []
     let dims = ["tensor"]
-    for each c in e.children:
-        if c.kind == "NUM":
-            set dims to dims + [c.val_str]
-        otherwise:
+    for c in (e).children:
+        if (c).kind == "NUM":
+            dims += [(c).val_str]
+        else:
             return []
-    if (length of dims) < 2:
+    if len(dims) < 2:
         return []
     return dims
 
 action infer_expr(e: AstNode, env: list, binds: list, items: list, diags: list) -> list:
     recursion bounded 200
-    let k = e.kind
+    let k = (e).kind
     if k == "IDENT":
-        return [env_get(env, e.name), binds, diags]
+        return [env_get(env, (e).name), binds, diags]
     if k == "NUM":
         return [["num"], binds, diags]
     if k == "STR":
@@ -1606,280 +1566,261 @@ action infer_expr(e: AstNode, env: list, binds: list, items: list, diags: list) 
         return [["bool"], binds, diags]
     if k == "LIST":
         return [["list"], binds, diags]
-    if k == "LEN" or k == "LEN_LIT":
+    if (k == "LEN") or (k == "LEN_LIT"):
         return [["num"], binds, diags]
-    if k == "BIN" or k == "INDEX" or k == "IN_UNIT":
+    if (k == "BIN") or (k == "INDEX") or (k == "IN_UNIT"):
         return [["num"], binds, diags]
     if k == "FIELD":
         return [["?"], binds, diags]
     if k == "FALLBACK":
         let ri = infer_expr(child_at(e, 0), env, binds, items, diags)
-        let rf = infer_expr(child_at(e, 1), env, (ri[1] otherwise ""), items, (ri[2] otherwise ""))
-        let u = unify_specs((ri[0] otherwise ""), (rf[0] otherwise ""), (rf[1] otherwise ""))
-        let out = (rf[2] otherwise "")
-        if (u[0] otherwise "") == "0":
-            set out to shape_error(out, e.line, "the two sides of otherwise have different shapes: " + render_spec((ri[0] otherwise "")) + " and " + render_spec((rf[0] otherwise "")))
-        return [(ri[0] otherwise ""), (u[1] otherwise ""), out]
+        let rf = infer_expr(child_at(e, 1), env, ((ri)[1] otherwise ""), items, ((ri)[2] otherwise ""))
+        let u = unify_specs(((ri)[0] otherwise ""), ((rf)[0] otherwise ""), ((rf)[1] otherwise ""))
+        let out = ((rf)[2] otherwise "")
+        if ((u)[0] otherwise "") == "0":
+            out = shape_error(out, (e).line, ("the two sides of otherwise have different shapes: " + render_spec(((ri)[0] otherwise "")) + " and " + render_spec(((rf)[0] otherwise ""))))
+        return [((ri)[0] otherwise ""), ((u)[1] otherwise ""), out]
     if k == "CALL":
         return infer_call(e, env, binds, items, diags)
     return [["?"], binds, diags]
 
 action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) -> list:
     recursion bounded 200
-    let name = e.name
-    let cnt = length of e.children
-
+    let name = (e).name
+    let cnt = len((e).children)
     if name == "tensor":
         if cnt < 2:
             return [["?"], binds, diags]
         let vals = child_at(e, 0)
         let spec = spec_of_list_dims(child_at(e, 1))
         let out = diags
-        if (length of spec) == 0:
-            set out to shape_error(out, e.line, "tensor(...) needs a literal shape list such as [2, 3]")
+        if len(spec) == 0:
+            out = shape_error(out, (e).line, "tensor(...) needs a literal shape list such as [2, 3]")
             return [["?"], binds, out]
-        if vals.kind == "LIST":
+        if (vals).kind == "LIST":
             let want = dims_product(spec)
-            if want >= 0 and (length of vals.children) != want:
-                set out to shape_error(out, e.line, "tensor(...) shape " + render_spec(spec) + " needs " + num_text_of(want) + " values, the list has " + num_text_of(length of vals.children))
+            if (want >= 0) and (len((vals).children) != want):
+                out = shape_error(out, (e).line, ("tensor(...) shape " + render_spec(spec) + " needs " + num_text_of(want) + " values, the list has " + num_text_of(len((vals).children))))
                 return [["?"], binds, out]
         return [spec, binds, out]
-
     if name == "zeros":
         let spec = spec_of_list_dims(child_at(e, 0))
-        if (length of spec) == 0:
-            return [["?"], binds, shape_error(diags, e.line, "zeros(...) needs a literal shape list such as [2, 3]")]
+        if len(spec) == 0:
+            return [["?"], binds, shape_error(diags, (e).line, "zeros(...) needs a literal shape list such as [2, 3]")]
         return [spec, binds, diags]
-
-    if name == "matmul" or name == "matmul_t":
+    if (name == "matmul") or (name == "matmul_t"):
         let ra = infer_expr(child_at(e, 0), env, binds, items, diags)
-        let rb = infer_expr(child_at(e, 1), env, (ra[1] otherwise ""), items, (ra[2] otherwise ""))
-        let a = (ra[0] otherwise "")
-        let b = (rb[0] otherwise "")
-        let out = (rb[2] otherwise "")
-        if rank_of(a) < 2 or rank_of(b) < 2:
-            set out to shape_error(out, e.line, name + " needs two matrices; got " + render_spec(a) + " and " + render_spec(b))
-            return [["?"], (rb[1] otherwise ""), out]
-        let xdim = dim_of(a, rank_of(a) - 1)
+        let rb = infer_expr(child_at(e, 1), env, ((ra)[1] otherwise ""), items, ((ra)[2] otherwise ""))
+        let a = ((ra)[0] otherwise "")
+        let b = ((rb)[0] otherwise "")
+        let out = ((rb)[2] otherwise "")
+        if (rank_of(a) < 2) or (rank_of(b) < 2):
+            out = shape_error(out, (e).line, (name + " needs two matrices; got " + render_spec(a) + " and " + render_spec(b)))
+            return [["?"], ((rb)[1] otherwise ""), out]
+        let xdim = dim_of(a, (rank_of(a) - 1))
         let ydim = dim_of(b, 0)
         if name == "matmul_t":
-            set ydim to dim_of(b, rank_of(b) - 1)
-        let u = bind_dim(xdim, ydim, (rb[1] otherwise ""))
-        if (u[0] otherwise "") == "0":
-            set out to shape_error(out, e.line, name + " inner dimensions do not match: " + render_spec(a) + " and " + render_spec(b))
-            return [["?"], (rb[1] otherwise ""), out]
+            ydim = dim_of(b, (rank_of(b) - 1))
+        let u = bind_dim(xdim, ydim, ((rb)[1] otherwise ""))
+        if ((u)[0] otherwise "") == "0":
+            out = shape_error(out, (e).line, (name + " inner dimensions do not match: " + render_spec(a) + " and " + render_spec(b)))
+            return [["?"], ((rb)[1] otherwise ""), out]
         let tx = 0
         if name == "matmul_t":
-            set tx to 1
-        return [spec_matmul_result(a, b, tx), (u[1] otherwise ""), out]
-
-    if name == "tensor_add" or name == "tensor_sub" or name == "tensor_mul" or name == "tensor_div":
+            tx = 1
+        return [spec_matmul_result(a, b, tx), ((u)[1] otherwise ""), out]
+    if (name == "tensor_add") or (name == "tensor_sub") or (name == "tensor_mul") or (name == "tensor_div"):
         let ra = infer_expr(child_at(e, 0), env, binds, items, diags)
-        let rb = infer_expr(child_at(e, 1), env, (ra[1] otherwise ""), items, (ra[2] otherwise ""))
-        let a = (ra[0] otherwise "")
-        let b = (rb[0] otherwise "")
-        let out = (rb[2] otherwise "")
-        if rank_of(a) > 0 and rank_of(b) > 0:
-            let u = unify_shape(a, b, (rb[1] otherwise ""))
-            if (u[0] otherwise "") == "0":
-                set out to shape_error(out, e.line, name + " needs equal shapes; got " + render_spec(a) + " and " + render_spec(b))
-                return [["?"], (rb[1] otherwise ""), out]
-            return [a, (u[1] otherwise ""), out]
+        let rb = infer_expr(child_at(e, 1), env, ((ra)[1] otherwise ""), items, ((ra)[2] otherwise ""))
+        let a = ((ra)[0] otherwise "")
+        let b = ((rb)[0] otherwise "")
+        let out = ((rb)[2] otherwise "")
+        if (rank_of(a) > 0) and (rank_of(b) > 0):
+            let u = unify_shape(a, b, ((rb)[1] otherwise ""))
+            if ((u)[0] otherwise "") == "0":
+                out = shape_error(out, (e).line, (name + " needs equal shapes; got " + render_spec(a) + " and " + render_spec(b)))
+                return [["?"], ((rb)[1] otherwise ""), out]
+            return [a, ((u)[1] otherwise ""), out]
         if rank_of(a) > 0:
-            return [a, (rb[1] otherwise ""), out]
+            return [a, ((rb)[1] otherwise ""), out]
         if rank_of(b) > 0:
-            return [b, (rb[1] otherwise ""), out]
-        if (a[0] otherwise "") == "num" and (b[0] otherwise "") == "num":
-            return [["num"], (rb[1] otherwise ""), out]
-        return [["?"], (rb[1] otherwise ""), out]
-
+            return [b, ((rb)[1] otherwise ""), out]
+        if (((a)[0] otherwise "") == "num") and (((b)[0] otherwise "") == "num"):
+            return [["num"], ((rb)[1] otherwise ""), out]
+        return [["?"], ((rb)[1] otherwise ""), out]
     if name == "add_bias":
         let rx = infer_expr(child_at(e, 0), env, binds, items, diags)
-        let rb = infer_expr(child_at(e, 1), env, (rx[1] otherwise ""), items, (rx[2] otherwise ""))
-        let x = (rx[0] otherwise "")
-        let b = (rb[0] otherwise "")
-        let out = (rb[2] otherwise "")
-        if rank_of(x) < 1 or rank_of(b) != 1:
-            set out to shape_error(out, e.line, "add_bias needs a tensor and a rank-1 bias; got " + render_spec(x) + " and " + render_spec(b))
-            return [["?"], (rb[1] otherwise ""), out]
-        let u = bind_dim(dim_of(x, rank_of(x) - 1), dim_of(b, 0), (rb[1] otherwise ""))
-        if (u[0] otherwise "") == "0":
-            set out to shape_error(out, e.line, "add_bias bias width does not match the last dimension: " + render_spec(x) + " and " + render_spec(b))
-            return [["?"], (rb[1] otherwise ""), out]
-        return [x, (u[1] otherwise ""), out]
-
+        let rb = infer_expr(child_at(e, 1), env, ((rx)[1] otherwise ""), items, ((rx)[2] otherwise ""))
+        let x = ((rx)[0] otherwise "")
+        let b = ((rb)[0] otherwise "")
+        let out = ((rb)[2] otherwise "")
+        if (rank_of(x) < 1) or (rank_of(b) != 1):
+            out = shape_error(out, (e).line, ("add_bias needs a tensor and a rank-1 bias; got " + render_spec(x) + " and " + render_spec(b)))
+            return [["?"], ((rb)[1] otherwise ""), out]
+        let u = bind_dim(dim_of(x, (rank_of(x) - 1)), dim_of(b, 0), ((rb)[1] otherwise ""))
+        if ((u)[0] otherwise "") == "0":
+            out = shape_error(out, (e).line, ("add_bias bias width does not match the last dimension: " + render_spec(x) + " and " + render_spec(b)))
+            return [["?"], ((rb)[1] otherwise ""), out]
+        return [x, ((u)[1] otherwise ""), out]
     if name == "transpose":
         let rx = infer_expr(child_at(e, 0), env, binds, items, diags)
-        if rank_of((rx[0] otherwise "")) != 2:
-            return [["?"], (rx[1] otherwise ""), shape_error((rx[2] otherwise ""), e.line, "transpose here needs a rank-2 tensor; got " + render_spec((rx[0] otherwise "")))]
-        return [spec_swap_last2((rx[0] otherwise "")), (rx[1] otherwise ""), (rx[2] otherwise "")]
-
+        if rank_of(((rx)[0] otherwise "")) != 2:
+            return [["?"], ((rx)[1] otherwise ""), shape_error(((rx)[2] otherwise ""), (e).line, ("transpose here needs a rank-2 tensor; got " + render_spec(((rx)[0] otherwise ""))))]
+        return [spec_swap_last2(((rx)[0] otherwise "")), ((rx)[1] otherwise ""), ((rx)[2] otherwise "")]
     if name == "reshape":
         let rx = infer_expr(child_at(e, 0), env, binds, items, diags)
         let spec = spec_of_list_dims(child_at(e, 1))
-        let out = (rx[2] otherwise "")
-        if (length of spec) == 0:
-            return [["?"], (rx[1] otherwise ""), shape_error(out, e.line, "reshape needs a literal target shape such as [2, 3]")]
-        let from_n = dims_product((rx[0] otherwise ""))
+        let out = ((rx)[2] otherwise "")
+        if len(spec) == 0:
+            return [["?"], ((rx)[1] otherwise ""), shape_error(out, (e).line, "reshape needs a literal target shape such as [2, 3]")]
+        let from_n = dims_product(((rx)[0] otherwise ""))
         let to_n = dims_product(spec)
-        if from_n >= 0 and to_n >= 0 and from_n != to_n:
-            set out to shape_error(out, e.line, "reshape changes the element count: " + render_spec((rx[0] otherwise "")) + " -> " + render_spec(spec))
-            return [["?"], (rx[1] otherwise ""), out]
-        return [spec, (rx[1] otherwise ""), out]
-
-    if name == "softmax" or name == "gelu" or name == "silu" or name == "relu":
+        if (from_n >= 0) and (to_n >= 0) and (from_n != to_n):
+            out = shape_error(out, (e).line, ("reshape changes the element count: " + render_spec(((rx)[0] otherwise "")) + " -> " + render_spec(spec)))
+            return [["?"], ((rx)[1] otherwise ""), out]
+        return [spec, ((rx)[1] otherwise ""), out]
+    if (name == "softmax") or (name == "gelu") or (name == "silu") or (name == "relu"):
         let rx = infer_expr(child_at(e, 0), env, binds, items, diags)
-        return [(rx[0] otherwise ""), (rx[1] otherwise ""), (rx[2] otherwise "")]
-
+        return [((rx)[0] otherwise ""), ((rx)[1] otherwise ""), ((rx)[2] otherwise "")]
     if name == "rms_norm":
         let rx = infer_expr(child_at(e, 0), env, binds, items, diags)
-        let rw = infer_expr(child_at(e, 1), env, (rx[1] otherwise ""), items, (rx[2] otherwise ""))
-        let out = (rw[2] otherwise "")
-        if rank_of((rx[0] otherwise "")) < 1 or rank_of((rw[0] otherwise "")) != 1:
-            set out to shape_error(out, e.line, "rms_norm needs a tensor and a rank-1 weight")
-            return [["?"], (rw[1] otherwise ""), out]
-        let u = bind_dim(dim_of((rx[0] otherwise ""), rank_of((rx[0] otherwise "")) - 1), dim_of((rw[0] otherwise ""), 0), (rw[1] otherwise ""))
-        if (u[0] otherwise "") == "0":
-            set out to shape_error(out, e.line, "rms_norm weight width does not match the last dimension")
-            return [["?"], (rw[1] otherwise ""), out]
-        return [(rx[0] otherwise ""), (u[1] otherwise ""), out]
-
+        let rw = infer_expr(child_at(e, 1), env, ((rx)[1] otherwise ""), items, ((rx)[2] otherwise ""))
+        let out = ((rw)[2] otherwise "")
+        if (rank_of(((rx)[0] otherwise "")) < 1) or (rank_of(((rw)[0] otherwise "")) != 1):
+            out = shape_error(out, (e).line, "rms_norm needs a tensor and a rank-1 weight")
+            return [["?"], ((rw)[1] otherwise ""), out]
+        let u = bind_dim(dim_of(((rx)[0] otherwise ""), (rank_of(((rx)[0] otherwise "")) - 1)), dim_of(((rw)[0] otherwise ""), 0), ((rw)[1] otherwise ""))
+        if ((u)[0] otherwise "") == "0":
+            out = shape_error(out, (e).line, "rms_norm weight width does not match the last dimension")
+            return [["?"], ((rw)[1] otherwise ""), out]
+        return [((rx)[0] otherwise ""), ((u)[1] otherwise ""), out]
     if name == "layer_norm":
         let rx = infer_expr(child_at(e, 0), env, binds, items, diags)
-        let rw = infer_expr(child_at(e, 1), env, (rx[1] otherwise ""), items, (rx[2] otherwise ""))
-        let out = (rw[2] otherwise "")
-        if rank_of((rx[0] otherwise "")) < 1 or rank_of((rw[0] otherwise "")) != 1:
-            set out to shape_error(out, e.line, "layer_norm needs a tensor and a rank-1 weight")
-            return [["?"], (rw[1] otherwise ""), out]
-        let u = bind_dim(dim_of((rx[0] otherwise ""), rank_of((rx[0] otherwise "")) - 1), dim_of((rw[0] otherwise ""), 0), (rw[1] otherwise ""))
-        if (u[0] otherwise "") == "0":
-            set out to shape_error(out, e.line, "layer_norm weight width does not match the last dimension")
-            return [["?"], (rw[1] otherwise ""), out]
+        let rw = infer_expr(child_at(e, 1), env, ((rx)[1] otherwise ""), items, ((rx)[2] otherwise ""))
+        let out = ((rw)[2] otherwise "")
+        if (rank_of(((rx)[0] otherwise "")) < 1) or (rank_of(((rw)[0] otherwise "")) != 1):
+            out = shape_error(out, (e).line, "layer_norm needs a tensor and a rank-1 weight")
+            return [["?"], ((rw)[1] otherwise ""), out]
+        let u = bind_dim(dim_of(((rx)[0] otherwise ""), (rank_of(((rx)[0] otherwise "")) - 1)), dim_of(((rw)[0] otherwise ""), 0), ((rw)[1] otherwise ""))
+        if ((u)[0] otherwise "") == "0":
+            out = shape_error(out, (e).line, "layer_norm weight width does not match the last dimension")
+            return [["?"], ((rw)[1] otherwise ""), out]
         let outb = out
         if cnt > 2:
-            let rbb = infer_expr(child_at(e, 2), env, (u[1] otherwise ""), items, outb)
-            set out to (rbb[2] otherwise "")
-            if rank_of((rbb[0] otherwise "")) == 1:
-                let u2 = bind_dim(dim_of((rx[0] otherwise ""), rank_of((rx[0] otherwise "")) - 1), dim_of((rbb[0] otherwise ""), 0), (rbb[1] otherwise ""))
-                if (u2[0] otherwise "") == "0":
-                    set out to shape_error(out, e.line, "layer_norm bias width does not match the last dimension")
-        return [(rx[0] otherwise ""), (u[1] otherwise ""), out]
-
-    if name == "tensor_sum" or name == "tensor_mean":
+            let rbb = infer_expr(child_at(e, 2), env, ((u)[1] otherwise ""), items, outb)
+            out = ((rbb)[2] otherwise "")
+            if rank_of(((rbb)[0] otherwise "")) == 1:
+                let u2 = bind_dim(dim_of(((rx)[0] otherwise ""), (rank_of(((rx)[0] otherwise "")) - 1)), dim_of(((rbb)[0] otherwise ""), 0), ((rbb)[1] otherwise ""))
+                if ((u2)[0] otherwise "") == "0":
+                    out = shape_error(out, (e).line, "layer_norm bias width does not match the last dimension")
+        return [((rx)[0] otherwise ""), ((u)[1] otherwise ""), out]
+    if (name == "tensor_sum") or (name == "tensor_mean"):
         let rx = infer_expr(child_at(e, 0), env, binds, items, diags)
-        return [spec_with_last_one((rx[0] otherwise "")), (rx[1] otherwise ""), (rx[2] otherwise "")]
-
-    if name == "argmax" or name == "tensor_argmax":
+        return [spec_with_last_one(((rx)[0] otherwise "")), ((rx)[1] otherwise ""), ((rx)[2] otherwise "")]
+    if (name == "argmax") or (name == "tensor_argmax"):
         let rx = infer_expr(child_at(e, 0), env, binds, items, diags)
-        return [["num"], (rx[1] otherwise ""), (rx[2] otherwise "")]
-
+        return [["num"], ((rx)[1] otherwise ""), ((rx)[2] otherwise "")]
     if name == "tensor_get":
         let rx = infer_expr(child_at(e, 0), env, binds, items, diags)
-        return [["num"], (rx[1] otherwise ""), (rx[2] otherwise "")]
-
+        return [["num"], ((rx)[1] otherwise ""), ((rx)[2] otherwise "")]
     if name == "tensor_shape":
         let rx = infer_expr(child_at(e, 0), env, binds, items, diags)
-        return [["list"], (rx[1] otherwise ""), (rx[2] otherwise "")]
-
+        return [["list"], ((rx)[1] otherwise ""), ((rx)[2] otherwise "")]
     if name == "cli_text":
         return [["text"], binds, diags]
-
     if name == "model_open":
         return [["model"], binds, diags]
-
     if name == "model_forward":
         let rm = infer_expr(child_at(e, 0), env, binds, items, diags)
-        let out = (rm[2] otherwise "")
-        let rms = (rm[0] otherwise [])
-        if (rms[0] otherwise "") != "model" and (rms[0] otherwise "") != "?":
-            set out to shape_error(out, e.line, "model_forward needs the value model_open returned")
+        let out = ((rm)[2] otherwise "")
+        let rms = ((rm)[0] otherwise [])
+        if (((rms)[0] otherwise "") != "model") and (((rms)[0] otherwise "") != "?"):
+            out = shape_error(out, (e).line, "model_forward needs the value model_open returned")
         if cnt < 2:
-            return [["?"], (rm[1] otherwise ""), shape_error(out, e.line, "model_forward needs a token list")]
-        let rt = infer_expr(child_at(e, 1), env, (rm[1] otherwise ""), items, out)
-        return [["tensor", "1", "V"], (rt[1] otherwise ""), (rt[2] otherwise "")]
-
+            return [["?"], ((rm)[1] otherwise ""), shape_error(out, (e).line, "model_forward needs a token list")]
+        let rt = infer_expr(child_at(e, 1), env, ((rm)[1] otherwise ""), items, out)
+        return [["tensor", "1", "V"], ((rt)[1] otherwise ""), ((rt)[2] otherwise "")]
     let callee = routine_named(items, name)
-    if callee.kind != "NONE" and cnt == (length of child_at(callee, 0).children):
+    if ((callee).kind != "NONE") and (cnt == len((child_at(callee, 0)).children)):
         let params = child_at(callee, 0)
         let cur = binds
         let out = diags
         let i = 0
         while i < cnt bounded 1000:
             let ra = infer_expr(child_at(e, i), env, cur, items, out)
-            let ps = tensor_spec_of_type(child_at(params, i).val_str)
-            set out to (ra[2] otherwise "")
-            if (length of ps) > 0 and rank_of((ra[0] otherwise "")) > 0:
-                let u = unify_shape((ra[0] otherwise ""), ps, (ra[1] otherwise ""))
-                if (u[0] otherwise "") == "0":
-                    set out to shape_error(out, e.line, "argument " + num_text_of(i + 1) + " of " + name + " has shape " + render_spec((ra[0] otherwise "")) + ", the parameter declares " + render_spec(ps))
-                otherwise:
-                    set cur to (u[1] otherwise "")
-            otherwise:
-                set cur to (ra[1] otherwise "")
-            set i to i + 1
-        let rs = tensor_spec_of_type(callee.val_str)
-        if (length of rs) > 0:
+            let ps = tensor_spec_of_type((child_at(params, i)).val_str)
+            out = ((ra)[2] otherwise "")
+            if (len(ps) > 0) and (rank_of(((ra)[0] otherwise "")) > 0):
+                let u = unify_shape(((ra)[0] otherwise ""), ps, ((ra)[1] otherwise ""))
+                if ((u)[0] otherwise "") == "0":
+                    out = shape_error(out, (e).line, ("argument " + num_text_of((i + 1)) + " of " + name + " has shape " + render_spec(((ra)[0] otherwise "")) + ", the parameter declares " + render_spec(ps)))
+                else:
+                    cur = ((u)[1] otherwise "")
+            else:
+                cur = ((ra)[1] otherwise "")
+            i += 1
+        let rs = tensor_spec_of_type((callee).val_str)
+        if len(rs) > 0:
             return [rs, cur, out]
         return [["?"], cur, out]
-
     if pure_builtin(name) == 1:
         return [["num"], binds, diags]
     return [["?"], binds, diags]
 
 action tensor_stmt(s: AstNode, env: list, result_spec: list, items: list, binds: list, diags: list) -> list:
     recursion bounded 200
-    let k = s.kind
+    let k = (s).kind
     if k == "LET":
         let r = infer_expr(child_at(s, 0), env, binds, items, diags)
-        return [env_set(env, s.name, (r[0] otherwise "")), (r[1] otherwise ""), (r[2] otherwise "")]
+        return [env_set(env, (s).name, ((r)[0] otherwise "")), ((r)[1] otherwise ""), ((r)[2] otherwise "")]
     if k == "SET":
         let r = infer_expr(child_at(s, 0), env, binds, items, diags)
-        let old = env_get(env, s.name)
-        let u = unify_specs(old, (r[0] otherwise ""), (r[1] otherwise ""))
-        let out = (r[2] otherwise "")
-        if (u[0] otherwise "") == "0":
-            set out to shape_error(out, s.line, "'" + s.name + "' has shape " + render_spec(old) + " but this assignment gives " + render_spec((r[0] otherwise "")))
-        return [env, (u[1] otherwise ""), out]
+        let old = env_get(env, (s).name)
+        let u = unify_specs(old, ((r)[0] otherwise ""), ((r)[1] otherwise ""))
+        let out = ((r)[2] otherwise "")
+        if ((u)[0] otherwise "") == "0":
+            out = shape_error(out, (s).line, ("'" + (s).name + "' has shape " + render_spec(old) + " but this assignment gives " + render_spec(((r)[0] otherwise ""))))
+        return [env, ((u)[1] otherwise ""), out]
     if k == "RETURN":
-        if (length of s.children) == 0:
+        if len((s).children) == 0:
             return [env, binds, diags]
         let r = infer_expr(child_at(s, 0), env, binds, items, diags)
-        let u = unify_specs(result_spec, (r[0] otherwise ""), (r[1] otherwise ""))
-        let out = (r[2] otherwise "")
-        if (u[0] otherwise "") == "0":
-            set out to shape_error(out, s.line, "this routine declares shape " + render_spec(result_spec) + " but returns " + render_spec((r[0] otherwise "")))
-        return [env, (u[1] otherwise ""), out]
-    if k == "EXPR" or k == "GUARD":
+        let u = unify_specs(result_spec, ((r)[0] otherwise ""), ((r)[1] otherwise ""))
+        let out = ((r)[2] otherwise "")
+        if ((u)[0] otherwise "") == "0":
+            out = shape_error(out, (s).line, ("this routine declares shape " + render_spec(result_spec) + " but returns " + render_spec(((r)[0] otherwise ""))))
+        return [env, ((u)[1] otherwise ""), out]
+    if (k == "EXPR") or (k == "GUARD"):
         let r = infer_expr(child_at(s, 0), env, binds, items, diags)
-        return [env, (r[1] otherwise ""), (r[2] otherwise "")]
+        return [env, ((r)[1] otherwise ""), ((r)[2] otherwise "")]
     if k == "IF":
         let r = infer_expr(child_at(s, 0), env, binds, items, diags)
-        let t = tensor_stmts(kids_of(child_at(s, 1)), (r[0] otherwise ""), result_spec, items, (r[1] otherwise ""), (r[2] otherwise ""))
-        let e = tensor_stmts(kids_of(child_at(s, 2)), (t[0] otherwise ""), result_spec, items, (t[1] otherwise ""), (t[2] otherwise ""))
-        return [(e[0] otherwise ""), (e[1] otherwise ""), (e[2] otherwise "")]
+        let t = tensor_stmts(kids_of(child_at(s, 1)), ((r)[0] otherwise ""), result_spec, items, ((r)[1] otherwise ""), ((r)[2] otherwise ""))
+        let e = tensor_stmts(kids_of(child_at(s, 2)), ((t)[0] otherwise ""), result_spec, items, ((t)[1] otherwise ""), ((t)[2] otherwise ""))
+        return [((e)[0] otherwise ""), ((e)[1] otherwise ""), ((e)[2] otherwise "")]
     if k == "WHILE":
         let r = infer_expr(child_at(s, 0), env, binds, items, diags)
-        let b = tensor_stmts(kids_of(child_at(s, 1)), (r[0] otherwise ""), result_spec, items, (r[1] otherwise ""), (r[2] otherwise ""))
-        return [(b[0] otherwise ""), (b[1] otherwise ""), (b[2] otherwise "")]
-    if k == "FOR_EACH" or k == "PARALLEL_FOR":
+        let b = tensor_stmts(kids_of(child_at(s, 1)), ((r)[0] otherwise ""), result_spec, items, ((r)[1] otherwise ""), ((r)[2] otherwise ""))
+        return [((b)[0] otherwise ""), ((b)[1] otherwise ""), ((b)[2] otherwise "")]
+    if (k == "FOR_EACH") or (k == "PARALLEL_FOR"):
         let r = infer_expr(child_at(s, 0), env, binds, items, diags)
-        let inner = env_set((r[0] otherwise ""), s.name, ["num"])
-        let b = tensor_stmts(kids_of(child_at(s, 1)), inner, result_spec, items, (r[1] otherwise ""), (r[2] otherwise ""))
-        return [env, (b[1] otherwise ""), (b[2] otherwise "")]
+        let inner = env_set(((r)[0] otherwise ""), (s).name, ["num"])
+        let b = tensor_stmts(kids_of(child_at(s, 1)), inner, result_spec, items, ((r)[1] otherwise ""), ((r)[2] otherwise ""))
+        return [env, ((b)[1] otherwise ""), ((b)[2] otherwise "")]
     if k == "TRY":
         let inner = env
-        if s.name != "":
-            set inner to env_set(env, s.name, ["?"])
+        if (s).name != "":
+            inner = env_set(env, (s).name, ["?"])
         let b = tensor_stmts(kids_of(child_at(s, 0)), inner, result_spec, items, binds, diags)
-        let e = tensor_stmts(kids_of(child_at(s, 1)), (b[0] otherwise ""), result_spec, items, (b[1] otherwise ""), (b[2] otherwise ""))
-        return [env, (e[1] otherwise ""), (e[2] otherwise "")]
-    if k == "SPAWN" or k == "JOIN" or k == "SEND" or k == "RECEIVE" or k == "RETURN_VALUE":
+        let e = tensor_stmts(kids_of(child_at(s, 1)), ((b)[0] otherwise ""), result_spec, items, ((b)[1] otherwise ""), ((b)[2] otherwise ""))
+        return [env, ((e)[1] otherwise ""), ((e)[2] otherwise "")]
+    if (k == "SPAWN") or (k == "JOIN") or (k == "SEND") or (k == "RECEIVE") or (k == "RETURN_VALUE"):
         let cur = binds
         let out = diags
-        for each c in s.children:
+        for c in (s).children:
             let r = infer_expr(c, env, cur, items, out)
-            set cur to (r[1] otherwise "")
-            set out to (r[2] otherwise "")
+            cur = ((r)[1] otherwise "")
+            out = ((r)[2] otherwise "")
         return [env, cur, out]
     return [env, binds, diags]
 
@@ -1888,54 +1829,105 @@ action tensor_stmts(stmts, env: list, result_spec: list, items: list, binds: lis
     let cur_env = env
     let cur_binds = binds
     let out = diags
-    for each s in stmts:
+    for s in stmts:
         let r = tensor_stmt(s, cur_env, result_spec, items, cur_binds, out)
-        set cur_env to (r[0] otherwise "")
-        set cur_binds to (r[1] otherwise "")
-        set out to (r[2] otherwise "")
+        cur_env = ((r)[0] otherwise "")
+        cur_binds = ((r)[1] otherwise "")
+        out = ((r)[2] otherwise "")
     return [cur_env, cur_binds, out]
 
 action tensor_item_diags(item: AstNode, items: list) -> list:
     recursion bounded 200
-    if item.kind != "ACTION" and item.kind != "CHECK" and item.kind != "FILTER" and item.kind != "FIBER":
+    if ((item).kind != "ACTION") and ((item).kind != "CHECK") and ((item).kind != "FILTER") and ((item).kind != "FIBER"):
         return []
     let params = child_at(item, 0)
     let env = []
-    for each p in params.children:
-        let spec = tensor_spec_of_type(p.val_str)
-        if (length of spec) > 0:
-            set env to env_set(env, p.name, spec)
-    let result_spec = tensor_spec_of_type(item.val_str)
+    for p in (params).children:
+        let spec = tensor_spec_of_type((p).val_str)
+        if len(spec) > 0:
+            env = env_set(env, (p).name, spec)
+    let result_spec = tensor_spec_of_type((item).val_str)
     let body = child_at(item, 2)
-    let r = tensor_stmts(body.children, env, result_spec, items, [], [])
-    return (r[2] otherwise "")
+    let r = tensor_stmts((body).children, env, result_spec, items, [], [])
+    return ((r)[2] otherwise "")
+
+action tensor_builtin_name(nm) -> num:
+    if (nm == "zeros") or (nm == "tensor") or (nm == "matmul") or (nm == "matmul_t") or (nm == "add_bias"):
+        return 1
+    if (nm == "tensor_add") or (nm == "tensor_sub") or (nm == "tensor_mul") or (nm == "tensor_div"):
+        return 1
+    if (nm == "transpose") or (nm == "reshape") or (nm == "concat"):
+        return 1
+    if (nm == "softmax") or (nm == "rms_norm") or (nm == "layer_norm"):
+        return 1
+    if (nm == "gelu") or (nm == "silu") or (nm == "relu"):
+        return 1
+    if (nm == "tensor_sum") or (nm == "tensor_mean") or (nm == "argmax"):
+        return 1
+    if (nm == "tensor_get") or (nm == "tensor_shape"):
+        return 1
+    return 0
+
+# Every call name in the program, in one worklist walk. Two shapes were worse:
+# collecting the call nodes and converting them afterwards copied a growing
+# accumulator once per item (75 MB), and threading a list through a recursive
+# walk does the same because an accumulator that is passed as an argument is not
+# provably append-only, so every step copies (478 MB). A worklist keeps both the
+# stack and the names as plain append-only locals, which the planner grows in
+# place, and it cannot recurse into the C stack either.
+action collect_call_names(items: list) -> list:
+    let out = []
+    let stack = []
+    for item in items:
+        stack += [item]
+    let top = len(stack) - 1
+    while top >= 0 bounded 10000000:
+        let n = ((stack)[top] otherwise none_node())
+        top -= 1
+        if (n).kind == "CALL":
+            if has_dot((n).name) == 0:
+                out += [(n).name]
+        for c in (n).children:
+            stack += [c]
+    return out
 
 action tensor_diags(items: list, need_list: list) -> list:
     recursion bounded 64
     let out = []
-    for each item in items:
-        set out to out + tensor_item_diags(item, items)
+    # Names, not call nodes: collecting the nodes and converting them afterwards
+    # copied the growing accumulator once per item (2,617 copies averaging 28 KB,
+    # 75 MB, a quarter of 'check'), and the names are all this pass needs.
+    # They also decide whether the shape algebra has anything to say: a tensor
+    # value enters a program only through a tensor builtin or a tensor signature,
+    # so when no call names one the per-routine walk below proves nothing.
+    let names = collect_call_names(items)
+    let touches = 0
+    for nm in names:
+        if tensor_builtin_name(nm) == 1:
+            touches = 1
+    let entry = 0
+    for item in items:
+        if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER"):
+            if len(tensor_spec_of_type((item).val_str)) > 0:
+                entry = 1
+    if (touches == 1) or (entry == 1):
+        for item in items:
+            out += tensor_item_diags(item, items)
     # Host-resource rule: opening a model file reads the host filesystem, so the
     # file must declare the memory family. A missing declaration is the same
     # class of refusal as a missing capability anywhere else.
-    let calls = []
-    for each item in items:
-        set calls to calls + collect_kind(item, "CALL", [], 0)
-    let names = call_names_of(calls)
     let needs_mem = 0
-    for each nm in names:
-        if nm == "model_open" or nm == "model_forward":
-            set needs_mem to 1
+    for nm in names:
+        if (nm == "model_open") or (nm == "model_forward"):
+            needs_mem = 1
     if needs_mem == 1:
         let declared = 0
-        for each n in need_list:
+        for n in need_list:
             if family_of_word(n) == "memory":
-                set declared to 1
+                declared = 1
         if declared == 0:
-            set out to out + [diag("E_CAP_UNDECLARED", 1, "model_open reads the host filesystem but this file does not declare it; add 'memory' to the needs: line")]
+            out += [diag("E_CAP_UNDECLARED", 1, "model_open reads the host filesystem but this file does not declare it; add 'memory' to the needs: line")]
     return out
-
-
 
 action check_program(prog: AstNode):
     recursion bounded 200
@@ -1944,71 +1936,71 @@ action check_program(prog: AstNode):
     let need_list = need_names(program_needs(prog))
     let open = 0
     let use_node = program_uses(prog)
-    if (length of use_node.children) > 0:
-        set open to 1
+    if len((use_node).children) > 0:
+        open = 1
     # A module alias is a reader-facing name, so it follows the same lowercase
     # rule as routines, parameters and fields.
-    for each u in use_node.children:
+    for u in (use_node).children:
         let alias = use_alias(u)
-        if alias != "" and starts_lower_word(alias) == 0:
-            set out to out + [diag("E_KAZE_CASING", u.line, "module alias '" + alias + "' must start with a lowercase letter or underscore")]
+        if (alias != "") and (starts_lower_word(alias) == 0):
+            out += [diag("E_KAZE_CASING", (u).line, ("module alias '" + alias + "' must start with a lowercase letter or underscore"))]
     # 1. needs: entries must name a family or a known instance.
     let i = 0
-    while i < (length of need_list) bounded 100000:
-        let n = need_list[i] otherwise ""
+    while i < len(need_list) bounded 100000:
+        let n = ((need_list)[i] otherwise "")
         if cap_name_known(n) == 0:
-            set out to out + [diag("E_KAZE_CAP_UNKNOWN", 1, "'" + n + "' does not name a capability family or an instance")]
-        set i to i + 1
+            out += [diag("E_KAZE_CAP_UNKNOWN", 1, ("'" + n + "' does not name a capability family or an instance"))]
+        i += 1
     # 2. every routine and hook. The call graph is built once here: rebuilding it
     # per routine made the recursion check quadratic in the module.
     let declared = declared_families(need_list)
     let names_all = routine_names(items)
     let graph = call_edges(items, names_all)
-    let froms = graph[0] otherwise []
-    let tos = graph[1] otherwise []
-    set i to 0
-    while i < (length of items) bounded 1000000:
+    let froms = ((graph)[0] otherwise [])
+    let tos = ((graph)[1] otherwise [])
+    i = 0
+    while i < len(items) bounded 1000000:
         let item = node_at(items, i)
-        if item.kind == "ACTION" or item.kind == "CHECK" or item.kind == "FILTER" or item.kind == "FIBER" or item.kind == "TEST":
-            set out to out + check_item(item, declared, items, names_all, froms, tos, open)
-        if item.kind == "RECORD":
-            if is_upper(item.name) == 0:
-                set out to out + [diag("E_KAZE_CASING", item.line, "record '" + item.name + "' must start with a capital letter (PascalCase)")]
-            for each f in item.children:
-                if starts_lower_word(f.name) == 0:
-                    set out to out + [diag("E_KAZE_CASING", f.line, "field '" + f.name + "' must start with a lowercase letter or underscore")]
-        if item.kind == "ACTION" or item.kind == "CHECK" or item.kind == "FILTER" or item.kind == "FIBER":
-            if starts_lower_word(item.name) == 0:
-                set out to out + [diag("E_KAZE_CASING", item.line, item_keyword(item) + " '" + item.name + "' must start with a lowercase letter or underscore")]
-            for each p in (child_at(item, 0)).children:
-                if starts_lower_word(p.name) == 0:
-                    set out to out + [diag("E_KAZE_CASING", p.line, "parameter '" + p.name + "' must start with a lowercase letter or underscore")]
-        if item.kind == "RECORD" and (length of item.children) == 0:
+        if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER") or ((item).kind == "TEST"):
+            out += check_item(item, declared, items, names_all, froms, tos, open)
+        if (item).kind == "RECORD":
+            if is_upper((item).name) == 0:
+                out += [diag("E_KAZE_CASING", (item).line, ("record '" + (item).name + "' must start with a capital letter (PascalCase)"))]
+            for f in (item).children:
+                if starts_lower_word((f).name) == 0:
+                    out += [diag("E_KAZE_CASING", (f).line, ("field '" + (f).name + "' must start with a lowercase letter or underscore"))]
+        if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER"):
+            if starts_lower_word((item).name) == 0:
+                out += [diag("E_KAZE_CASING", (item).line, (item_keyword(item) + " '" + (item).name + "' must start with a lowercase letter or underscore"))]
+            for p in (child_at(item, 0)).children:
+                if starts_lower_word((p).name) == 0:
+                    out += [diag("E_KAZE_CASING", (p).line, ("parameter '" + (p).name + "' must start with a lowercase letter or underscore"))]
+        if ((item).kind == "RECORD") and (len((item).children) == 0):
             # A record written on one line ('record P: a: number') parses as a record with
             # no fields, and every field read of it then yields nil without a word. Refuse
             # it here instead: the indented form is the only form the reader accepts.
-            set out to out + [diag("E_KAZE_RECORD_NO_FIELDS", item.line, "record '" + item.name + "' declares no fields; indent each 'name: type' line under it")]
-        if item.kind == "UNKNOWN_ITEM":
-            let msg = item.val_str
-            if (length of msg) == 0:
-                set msg to "the machine reader does not know the form '" + item.name + "'"
-            set out to out + [diag("E_KAZE_PARSE", item.line, msg)]
-        if item.kind == "WHEN" or item.kind == "EVERY":
+            out += [diag("E_KAZE_RECORD_NO_FIELDS", (item).line, ("record '" + (item).name + "' declares no fields; indent each 'name: type' line under it"))]
+        if (item).kind == "UNKNOWN_ITEM":
+            let msg = (item).val_str
+            if len(msg) == 0:
+                msg = ("the machine reader does not know the form '" + (item).name + "'")
+            out += [diag("E_KAZE_PARSE", (item).line, msg)]
+        if ((item).kind == "WHEN") or ((item).kind == "EVERY"):
             let body = child_at(item, 1)
-            set out to check_stmts(body.children, [], [], items, declared, open, out)
-        set i to i + 1
+            out = check_stmts((body).children, [], [], items, declared, open, out)
+        i += 1
     # 2b. A callable may not reuse a builtin's name. The emitter resolves builder
     #     names before program routines, so a routine called 'code' would leave every
     #     code(...) call compiled to the builtin and silently return the wrong value.
-    for each item in items:
-        if item.kind == "ACTION" or item.kind == "CHECK" or item.kind == "FILTER" or item.kind == "FIBER":
-            if pure_builtin(item.name) == 1:
-                set out to out + [diag("E_KAZE_RESERVED_NAME", item.line, "'" + item.name + "' is a builtin; a routine may not reuse the name")]
+    for item in items:
+        if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER"):
+            if pure_builtin((item).name) == 1:
+                out += [diag("E_KAZE_RESERVED_NAME", (item).line, ("'" + (item).name + "' is a builtin; a routine may not reuse the name"))]
     # 3. the phase 13 rules: yield placement, fiber calls, fiber effects.
-    set out to out + concurrency_diags(items)
+    out += concurrency_diags(items)
     # 3b. the phase 12 tensor shape algebra.
-    set out to out + tensor_diags(items, need_list)
+    out += tensor_diags(items, need_list)
     # 4. the _kz_ prefix is the compiler's, in every body and every parameter list.
-    for each item in items:
-        set out to out + reserved_diags(item, [], 0)
+    for item in items:
+        out += reserved_diags(item, [], 0)
     return out

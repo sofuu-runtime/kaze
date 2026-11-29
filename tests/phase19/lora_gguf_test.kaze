@@ -1,0 +1,54 @@
+use "std/lora.kaze"
+use "std/nn.kaze"
+use "std/optim.kaze"
+needs log, memory
+# LoRA on a real quantized GGUF weight: blk.0.ffn_down.weight [960, 2560] is
+# dequantized to F32, frozen, and the adapters learn a rank-2 residual.
+action main() -> num:
+    # Portable fixture: KAZE_TEST_GGUF overrides the default local model, so this
+    # gate runs anywhere a Q8_0 GGUF exists instead of only on this machine.
+    let p = env_text("KAZE_TEST_GGUF", "/Users/priyanshuboruah/Downloads/SmolLM2-360M-Instruct-Q8_0.gguf")
+    let w = gguf_tensor(p, "blk.0.ffn_down.weight")
+    let ws = tensor_shape(w)
+    let d0 = ((ws)[0] otherwise 0)
+    let d1 = ((ws)[1] otherwise 0)
+    if (d0 < 2) or (d1 < 2):
+        log.info("tensor load failed")
+        return 1
+    let x = param_randn([8, d1], 0.0, 0.5, 1)
+    let u = param_randn([d1, 2], 0.0, 0.2, 5)
+    let v = param_randn([2, d0], 0.0, 0.2, 6)
+    let ps = lora_init(d1, d0, 2, 9)
+    let a = ((ps)[0] otherwise param_zeros([2, d1]))
+    let b = ((ps)[1] otherwise param_zeros([d0, 2]))
+    let ma = param_zeros([2, d1])
+    let va = param_zeros([2, d1])
+    let mb = param_zeros([d0, 2])
+    let vb = param_zeros([d0, 2])
+    let tape = tape_new()
+    let step = 0
+    let first = 0.0
+    let last = 0.0
+    let base0 = tensor_get(w, 0)
+    while step < 200 bounded 300:
+        tape_clear(tape)
+        let wt = tape_transpose(tape, w, 0, 1)
+        let corr = tape_matmul(tape, u, v)
+        let target = tape_matmul(tape, x, tape_add(tape, wt, corr))
+        let ta = tape_watch(tape, a)
+        let tb = tape_watch(tape, b)
+        let pred = lora_linear(tape, x, wt, ta, tb, 2.0)
+        let loss = mse(tape, pred, target)
+        if step == 0:
+            first = tensor_get(loss, 0)
+        last = tensor_get(loss, 0)
+        tape_backward(tape, loss)
+        adamw_default(a, tape_grad(tape, ta), ma, va, 0.05, (step + 1))
+        adamw_default(b, tape_grad(tape, tb), mb, vb, 0.05, (step + 1))
+        step += 1
+        tensor_step()
+    log.info(("dims=" + d0 + "x" + d1 + " first=" + first + " last=" + last))
+    log.info(("base_unchanged=" + (tensor_get(w, 0) == base0)))
+    if (last < (first * 0.2)) and (tensor_get(w, 0) == base0):
+        return 0
+    return 1

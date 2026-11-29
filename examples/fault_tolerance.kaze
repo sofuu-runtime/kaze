@@ -8,23 +8,22 @@
 # vehicle, and the second takeoff succeeds. After three seconds of simulated
 # link silence the `when` hook returns the vehicle to launch.
 
-needs: drone, log
-
+needs drone, log
 action main():
     try:
-        takeoff to 15 meters
+        drone.takeoff(15 meters)
     otherwise with err:
-        log warning err.code
-        log warning err.message
-        log warning err.line
-        arm drone
-        takeoff to 15 meters
+        log.warn((err).code)
+        log.warn((err).message)
+        log.warn((err).line)
+        drone.arm()
+        drone.takeoff(15 meters)
 
-when link lost for 3 seconds:
-    log warning "link lost; returning to launch"
+when link_lost(3 seconds):
+    log.warn("link lost; returning to launch")
     # The link is gone, so the RTL command may itself fail. A failsafe that
     # stops on that failure is not a failsafe; recover and keep supervising.
     try:
-        return to launch
+        drone.rtl()
     otherwise with err:
-        log warning err.code
+        log.warn((err).code)

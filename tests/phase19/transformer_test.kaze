@@ -1,0 +1,59 @@
+use "std/data.kaze"
+use "std/nn.kaze"
+use "std/optim.kaze"
+needs log, memory
+# Plan 19 gate 19.3d: a token-shard "transformer-lite" trained in pure .kaze:
+# embedding -> linear -> batched cross-entropy on [B*S] positions.
+action main() -> num:
+    let p = "/tmp/p19_tokens.bin"
+    let ds = tokens_open(p, 4, 8, 2)
+    if ds == 0:
+        log.info("open failed")
+        return 1
+    if len(error(ds)) > 0:
+        log.error(ds)
+        return 1
+    let vocab = 64
+    let emb = param_randn([vocab, 8], 0.0, 0.1, 1)
+    let w = param_kaiming([8, vocab], 2)
+    let b = param_zeros([vocab])
+    let me = param_zeros([vocab, 8])
+    let ve = param_zeros([vocab, 8])
+    let mw = param_zeros([8, vocab])
+    let vw = param_zeros([8, vocab])
+    let mb = param_zeros([vocab])
+    let vb = param_zeros([vocab])
+    let tape = tape_new()
+    let step = 0
+    let first = 0.0
+    let last = 0.0
+    let epoch = 0
+    while epoch < 40 bounded 100:
+        shuffle(ds, (epoch + 1))
+        while next_batch(ds) bounded 100000:
+            let xb = batch_x(ds)
+            let yb = batch_y(ds)
+            tape_clear(tape)
+            let te = tape_watch(tape, emb)
+            let tw = tape_watch(tape, w)
+            let tb = tape_watch(tape, b)
+            let e = tape_embedding(tape, te, xb)
+            let flat = tape_reshape(tape, e, [32, 8])
+            let logits = linear(tape, flat, tw, tb)
+            let tgt = tape_reshape(tape, yb, [32])
+            let loss = cross_entropy(tape, logits, tgt)
+            if step == 0:
+                first = tensor_get(loss, 0)
+            last = tensor_get(loss, 0)
+            tape_backward(tape, loss)
+            adamw_default(emb, tape_grad(tape, te), me, ve, 0.02, (step + 1))
+            adamw_default(w, tape_grad(tape, tw), mw, vw, 0.02, (step + 1))
+            adamw_default(b, tape_grad(tape, tb), mb, vb, 0.02, (step + 1))
+            step += 1
+            tensor_step()
+        epoch += 1
+    log.info(("tokens first=" + first + " last=" + last + " steps=" + step))
+    close(ds)
+    if last < (first * 0.5):
+        return 0
+    return 1

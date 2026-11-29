@@ -23,15 +23,19 @@ if ! "$CC" -std=c99 -O2 -pthread -w "$ROOT/dist/kaze_parallel_bench.c" -o "$BIN"
 fi
 rm -f "$ROOT/bin/kaze-parallel-bench.err"
 
-cores=$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
-printf 'host: %s %s, %s logical cores\n' "$(uname -s)" "$(uname -m)" "$cores"
+# This gate spawns one thread per worker and holds a dense matrix per thread, so
+# the worker count is capped by RAM as well as by cores (scripts/memory-governor.sh).
+. "$ROOT/scripts/memory-governor.sh"
+cores=$(kaze_cpu_count)
+workers=$(kaze_parallel_workers 512)
+printf 'host: %s %s, %s logical cores, %s workers (governed)\n' "$(uname -s)" "$(uname -m)" "$cores" "$workers"
 printf 'compiler: %s\n' "$("$CC" --version 2>/dev/null | head -1)"
 printf '\n%-6s %-8s %12s %12s %10s %6s\n' size threads serial-ms parallel-ms speedup exact
 
 fail=0
 for size in 128 192 256; do
     for threads in 1 2 4 8; do
-        [ "$threads" -le "$cores" ] || continue
+        [ "$threads" -le "$workers" ] || continue
         out=$("$BIN" "$size" "$threads") || fail=$((fail + 1))
         printf '%-6s %-8s %12s %12s %10s %6s\n' "$size" "$threads" \
             "$(printf '%s\n' "$out" | awk '$1 == "serial-ms" { print $2 }')" \

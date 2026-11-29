@@ -1,0 +1,83 @@
+action linear(tape, x: tensor<f32,[B,D]>, w: tensor<f32,[D,H]>, b: tensor<f32,[H]>) -> tensor<f32,[B,H]>:
+    return tape_add_bias(tape, tape_matmul(tape, x, w), b)
+
+action linear_relu(tape, x: tensor<f32,[B,D]>, w: tensor<f32,[D,H]>, b: tensor<f32,[H]>) -> tensor<f32,[B,H]>:
+    let z = tape_add_bias(tape, tape_matmul(tape, x, w), b)
+    return tape_relu(tape, z)
+
+action linear_gelu(tape, x: tensor<f32,[B,D]>, w: tensor<f32,[D,H]>, b: tensor<f32,[H]>) -> tensor<f32,[B,H]>:
+    let z = tape_add_bias(tape, tape_matmul(tape, x, w), b)
+    return tape_gelu(tape, z)
+
+action linear_silu(tape, x: tensor<f32,[B,D]>, w: tensor<f32,[D,H]>, b: tensor<f32,[H]>) -> tensor<f32,[B,H]>:
+    let z = tape_add_bias(tape, tape_matmul(tape, x, w), b)
+    return tape_silu(tape, z)
+
+action mlp2(tape, x: tensor<f32,[B,D]>, w1: tensor<f32,[D,H]>, b1: tensor<f32,[H]>, w2: tensor<f32,[H,O]>, b2: tensor<f32,[O]>) -> tensor<f32,[B,O]>:
+    let h = tape_relu(tape, tape_add_bias(tape, tape_matmul(tape, x, w1), b1))
+    return tape_add_bias(tape, tape_matmul(tape, h, w2), b2)
+
+action mlp3(tape, x: tensor<f32,[B,D]>, w1: tensor<f32,[D,H1]>, b1: tensor<f32,[H1]>, w2: tensor<f32,[H1,H2]>, b2: tensor<f32,[H2]>, w3: tensor<f32,[H2,O]>, b3: tensor<f32,[O]>) -> tensor<f32,[B,O]>:
+    let h1 = tape_relu(tape, tape_add_bias(tape, tape_matmul(tape, x, w1), b1))
+    let h2 = tape_relu(tape, tape_add_bias(tape, tape_matmul(tape, h1, w2), b2))
+    return tape_add_bias(tape, tape_matmul(tape, h2, w3), b3)
+
+action mse(tape, pred: tensor<f32,[B,O]>, target: tensor<f32,[B,O]>) -> tensor<f32,[1,1]>:
+    return tape_mse(tape, pred, target)
+
+action cross_entropy(tape, logits: tensor<f32,[B,V]>, targets: tensor<f32,[B]>) -> tensor<f32,[1,1]>:
+    return tape_cross_entropy_batch(tape, logits, targets)
+
+action norm_rms(tape, x: tensor<f32,[B,D]>, w: tensor<f32,[D]>, eps: num) -> tensor<f32,[B,D]>:
+    return tape_rms_norm(tape, x, w, eps)
+
+action norm_layer(tape, x: tensor<f32,[B,D]>, w: tensor<f32,[D]>, b: tensor<f32,[D]>, eps: num) -> tensor<f32,[B,D]>:
+    return tape_layer_norm(tape, x, w, b, eps)
+
+action init_linear(indim: num, outdim: num, seed: num) -> list:
+    return [param_kaiming([indim, outdim], seed), param_zeros([outdim])]
+
+action init_linear_xavier(indim: num, outdim: num, seed: num) -> list:
+    return [param_xavier([indim, outdim], seed), param_zeros([outdim])]
+
+action init_mlp(dims: list, seed: num) -> list:
+    let outs = []
+    let i = 0
+    let n = len(dims)
+    while (i + 1) < n bounded 64:
+        let fan_in = ((dims)[i] otherwise 1)
+        let fan_out = ((dims)[(i + 1)] otherwise 1)
+        outs += [param_kaiming([fan_in, fan_out], (seed + i))]
+        outs += [param_zeros([fan_out])]
+        i += 1
+    return outs
+
+action conv2d(tape, x: tensor<f32,[B,C,H,W]>, w: tensor<f32,[O,C,KH,KW]>, b: tensor<f32,[O]>, stride: num, pad: num):
+    let xs = tensor_shape(x)
+    let ws = tensor_shape(w)
+    let batch = ((xs)[0] otherwise 0)
+    let chans = ((xs)[1] otherwise 0)
+    let height = ((xs)[2] otherwise 0)
+    let width_dim = ((xs)[3] otherwise 0)
+    let outs = ((ws)[0] otherwise 0)
+    let kh = ((ws)[2] otherwise 0)
+    let kw = ((ws)[3] otherwise 0)
+    if (batch == 0) or (chans == 0) or (height == 0) or (width_dim == 0):
+        return x
+    if (outs == 0) or (kh == 0) or (kw == 0):
+        return x
+    let span_h = ((height + (2 * pad) - kh) otherwise 0)
+    let span_w = ((width_dim + (2 * pad) - kw) otherwise 0)
+    let oh = ((span_h / stride) otherwise 0)
+    let ow = ((span_w / stride) otherwise 0)
+    oh += 1
+    ow += 1
+    if (oh < 1) or (ow < 1):
+        return x
+    let cols = tape_im2col(tape, x, kh, kw, stride, pad)
+    let flat = tape_reshape(tape, w, [(chans * kh * kw), outs])
+    let y = tape_add_bias(tape, tape_matmul(tape, cols, flat), b)
+    return tape_reshape(tape, y, [batch, oh, ow, outs])
+
+action attention_mask(seq: num):
+    return causal_mask(seq)

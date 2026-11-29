@@ -5,8 +5,8 @@ action pick(flag: bool) -> num:
     let x = 41
     if flag:
         let x = [1, 2, 3]
-        return (length of x) * 10 + 1
-    return x + 1
+        return ((len(x) * 10) + 1)
+    return (x + 1)
 
 action main() -> num:
-    return pick(true) * 1000 + pick(false)
+    return ((pick(true) * 1000) + pick(false))

@@ -14,14 +14,15 @@ typedef struct { size_t len; size_t cap; struct KzValue* items; } KzList;
 typedef struct { double x, y, z; } KzPoint;
 typedef struct KzValue {
     int kind;
-    union { bool boolean; double number; KzStr str; KzList* list; KzPoint point; void* ptr; } as;
+    uint32_t aux_len;
+    union { bool boolean; double number; const char* str; KzList* list; KzPoint* point; void* ptr; } as;
 } KzValue;
 enum { KZ_VAL_NIL = 0, KZ_VAL_BOOL, KZ_VAL_NUM, KZ_VAL_STR, KZ_VAL_LIST, KZ_VAL_RECORD, KZ_VAL_POINT, KZ_VAL_CHAN, KZ_VAL_FIBER };
 static KzValue kz_nil(void) { KzValue v; v.kind = KZ_VAL_NIL; v.as.number = 0; return v; }
 static KzValue kz_num(double n) { KzValue v; v.kind = KZ_VAL_NUM; v.as.number = n; return v; }
 static KzValue kz_bool(bool b) { KzValue v; v.kind = KZ_VAL_BOOL; v.as.boolean = b; return v; }
-static KzValue kz_str(const char* s) { KzValue v; v.kind = KZ_VAL_STR; v.as.str.data = s; v.as.str.len = s ? strlen(s) : 0; return v; }
-static KzValue kz_point(KzValue x, KzValue y, KzValue z) { KzValue v; v.kind = KZ_VAL_POINT; v.as.point.x = x.as.number; v.as.point.y = y.as.number; v.as.point.z = z.as.number; return v; }
+static KzValue kz_str(const char* s) { KzValue v; v.kind = KZ_VAL_STR; v.as.str = s; v.aux_len = s ? strlen(s) : 0; return v; }
+static KzValue kz_point(KzValue x, KzValue y, KzValue z) { KzValue v; v.kind = KZ_VAL_POINT; v.aux_len = 0; KzPoint* p = (KzPoint*)malloc(sizeof(KzPoint)); p->x = x.as.number; p->y = y.as.number; p->z = z.as.number; v.as.point = p; return v; }
 
 #if defined(__GNUC__) || defined(__clang__)
 #define KZ_MAYBE_UNUSED __attribute__((unused))

@@ -431,9 +431,9 @@ KZ_MAYBE_UNUSED static KzValue kz_sitl_call(const char* recv, const char* op, in
     if (strcmp(op, "goto") == 0) {
         double lat = 0.0, lon = 0.0, alt = 15.0;
         if (n > 0 && args[0].kind == KZ_VAL_POINT) {
-            lat = (double)args[0].as.point.x;
-            lon = (double)args[0].as.point.y;
-            alt = (double)args[0].as.point.z;
+            lat = (double)args[0].as.point->x;
+            lon = (double)args[0].as.point->y;
+            alt = (double)args[0].as.point->z;
             if (alt <= 0.0) alt = 15.0;
         }
         if (n > 1) alt = kz_arg_num(args[1], alt);
@@ -470,7 +470,7 @@ KZ_MAYBE_UNUSED static KzValue kz_sitl_call(const char* recv, const char* op, in
     }
     if (strcmp(op, "telemetry") == 0) {
         KzValue out = kz_nil();
-        if (n > 0 && args[0].kind == KZ_VAL_STR) kz_sitl_telemetry_answer(args[0].as.str.data, &out);
+        if (n > 0 && args[0].kind == KZ_VAL_STR) kz_sitl_telemetry_answer(args[0].as.str, &out);
         return out;
     }
     fprintf(stderr, "E_KAZE_CAP_OP: the SITL link does not implement drone.%s\n", op);

@@ -93,9 +93,27 @@ if ! "$CC" -std=c99 "$CFLAGS" -w -I "$ROOT/dist" -Dmain=kaze_verify_main -c \
 fi
 rm -f "$ROOT/bin/kaze_verify.err"
 
+# 4b. The reentrant compiler library. The LSP checks a document in process with
+#     this instead of forking a compiler per edit: it reports a status rather
+#     than exiting, and its arena can be reset between checks.
+EMBED_O="$ROOT/bin/kaze_embed.o"
+EMBED_SRC="$ROOT/dist/kaze_embed.c"
+embed_ok=0
+if [ -s "$EMBED_SRC" ]; then
+    say "compiling the embedded compiler library"
+    if "$CC" -std=c99 "$CFLAGS" -w -I "$ROOT/dist" -c "$EMBED_SRC" -o "$EMBED_O" 2>"$ROOT/bin/kaze_embed.err"; then
+        embed_ok=1
+    else
+        say "warning: the embedded library did not compile; the LSP will fork"
+        head -5 "$ROOT/bin/kaze_embed.err" >&2 || true
+        rm -f "$EMBED_O"
+    fi
+    rm -f "$ROOT/bin/kaze_embed.err"
+fi
+
 say "compiling the unified driver"
 "$CC" -std=c99 "$CFLAGS" -Wall -Wextra -Wno-unused-parameter -I "$ROOT/dist" \
-    -DKAZE_HAVE_VERIFIER="$verify_ok" -c "$CLI" -o "$CLI_O"
+    -DKAZE_HAVE_VERIFIER="$verify_ok" -DKAZE_HAVE_EMBED="$embed_ok" -c "$CLI" -o "$CLI_O"
 
 # A unique candidate keeps two concurrent workstreams from adopting the same
 # half-written binary; the final rename is atomic.
@@ -103,8 +121,10 @@ tmp_bin=$(mktemp "$ROOT/bin/kaze.XXXXXX")
 trap 'rm -f "$tmp_bin"' EXIT
 say "linking bin/kaze"
 "$CC" -std=c99 "$CFLAGS" -w -I "$ROOT/dist" \
+    -DKAZE_HAVE_EMBED="$embed_ok" \
     "$CLI_O" "$COMPILER_O" \
     $( [ "$verify_ok" -eq 1 ] && printf '%s' "$VERIFY_O" ) \
+    $( [ "$embed_ok" -eq 1 ] && printf '%s' "$EMBED_O" ) \
     "$ROOT/dist/kaze_rt.c" -lm -o "$tmp_bin"
 chmod 755 "$tmp_bin"
 mv "$tmp_bin" "$OUT"
@@ -122,7 +142,8 @@ mkdir -p "$obj"
 "$AR" rcs "$ROOT/dist/lib/libkaze_rt.a" "$obj/kaze_rt.o"
 
 tensor_objs=()
-for f in kaze_tensor kaze_quant kaze_gguf kaze_llama kaze_tokenizer kaze_autograd; do
+for f in kaze_tensor kaze_quant kaze_gguf kaze_llama kaze_tokenizer kaze_autograd \
+         kaze_gemm_avx2 kaze_gpu kaze_dataset kaze_safetensors; do
     "$CC" -std=c99 "$CFLAGS" -w -pthread -I "$ROOT/dist" -c "$ROOT/dist/$f.c" -o "$obj/$f.o"
     tensor_objs+=("$obj/$f.o")
 done

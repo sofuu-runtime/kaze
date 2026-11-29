@@ -45,16 +45,23 @@ KZ_MAYBE_UNUSED static inline KzValue kz_fb_index_proven(KzValue coll, KzValue i
     }
     return kz_index(coll, idx);
 }
+/* The same omission for the conditional form the emitter uses when both
+ * operands are simple values: the fallback is an arm of the ternary, so the
+ * bound test is the only thing the elision has to remove. */
+KZ_MAYBE_UNUSED static inline bool kz_fb_index_ok_proven(KzValue coll, KzValue idx) {
+    (void)coll; (void)idx;
+    return true;
+}
 """
 
 OBL = re.compile(r"^obligation (\d+) (\S+) (\S+) (\d+) (\S+)$")
 LINE = re.compile(r"^#line (\d+)")
-CALL = re.compile(r"\bkz_fb_(index|div|mod)\(")
+CALL = re.compile(r"\bkz_fb_(index(_ok)?|div|mod)\(")
 
 def count_sites(c_text):
     n = 0
     for line in c_text.splitlines():
-        if "static inline KzValue kz_fb_" in line:
+        if "static inline" in line and "kz_fb_" in line:
             continue
         n += len(CALL.findall(line))
     return n
@@ -202,6 +209,7 @@ def main():
             continue
         if src_line is not None and src_line in elidable:
             line = line.replace("kz_fb_index(", "kz_fb_index_proven(")
+            line = line.replace("kz_fb_index_ok(", "kz_fb_index_ok_proven(")
             line = line.replace("kz_fb_div(", "kz_fb_div_proven(")
             line = line.replace("kz_fb_mod(", "kz_fb_mod_proven(")
         out_lines.append(line)

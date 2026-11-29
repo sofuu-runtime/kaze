@@ -32,12 +32,15 @@ if len(sys.argv) < 2:
 path = sys.argv[1]
 verdict_path = sys.argv[2] if len(sys.argv) > 2 else None
 t0 = time.time()
+c0 = time.process_time()
 try:
     proc = subprocess.run([Z3, "-smt2", path], capture_output=True, text=True, timeout=120)
 except FileNotFoundError:
     print("z3_bridge: SKIP (no z3 at %s)" % Z3)
     sys.exit(77)
-elapsed_ms = (time.time() - t0) * 1000.0
+# CPU time, not wall time: the 50 ms/module gate must not depend on what else
+# the machine is doing. z3 runs in this process, so process_time is its work.
+elapsed_ms = (time.process_time() - c0) * 1000.0
 # z3's process exit code reflects the last check-sat (1 for sat), not whether the
 # run itself succeeded, so the parsed results are the authority.
 

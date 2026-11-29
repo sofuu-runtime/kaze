@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # grammar-check.sh -- Phase 15.4: the shipped GBNF accepts the canonical corpus.
 #
-# The plan asks for 100% of the canonicalized lib/*.kaze and tests/stdlib/*.kaze
-# sources to parse under dist/grammars/kaze.gbnf.  The repository keeps some
-# sources in their pre-formatter spelling, so this gate canonicalizes a copy with
-# `kaze fmt -w` first and then validates that copy.  `dist/grammars/kaze.gbnf`
-# remains the constrained-decoding view of the language; the parser and checker
-# stay the authority for indentation, scopes and types.
+# The sources in `lib/` and `tests/stdlib/` are the corpus that ships, and they
+# are checked where they live. A copy formatted on the way to the validator would
+# only prove that the formatter can produce a spelling the grammar accepts; it
+# would not prove that the files in the repository are written that way. The gate
+# therefore fails when the corpus is not canonical, then validates the
+# repository's own files. `dist/grammars/kaze.gbnf` remains the
+# constrained-decoding view of the language; the parser and checker stay the
+# authority for indentation, scopes and types.
 #
 # The validator is a packrat reader for the GBNF notation.  llama.cpp's own
 # exhaustive validator is exponential on whole source files; see
@@ -25,40 +27,19 @@ PY=${PYTHON:-python3}
 [ -f "$GRAMMAR" ] || { echo "grammar-check: missing grammar $GRAMMAR" >&2; exit 2; }
 command -v "$PY" >/dev/null 2>&1 || { echo "grammar-check: $PY is not available" >&2; exit 2; }
 
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/kaze-grammar.XXXXXX") || exit 2
-trap 'rm -rf "$tmp"' EXIT
-
-mkdir -p "$tmp/lib" "$tmp/stdlib"
-cp "$ROOT"/lib/*.kaze "$tmp/lib/" || exit 2
-cp "$ROOT"/tests/stdlib/*.kaze "$tmp/stdlib/" || exit 2
-
-# Canonical spelling is the language the grammar documents.
-if ! "$BIN" fmt -w "$tmp/lib" "$tmp/stdlib" >"$tmp/fmt.log" 2>&1; then
-    echo "grammar-check: fmt failed" >&2
-    cat "$tmp/fmt.log" >&2
+# Canonical spelling is the language the grammar documents, so a corpus that the
+# formatter would still move is the first failure. `fmt --check` is also the
+# idempotence gate: it compares each file against the formatter's output.
+if ! "$BIN" fmt --check lib tests/stdlib >/dev/null 2>&1; then
+    echo "grammar-check: FAIL - lib/ or tests/stdlib/ is not in canonical form" >&2
+    "$BIN" fmt --check lib tests/stdlib >&2
     exit 1
 fi
 
-# The second pass must not move a byte.  A grammar that only accepts the
-# formatter's first output would hide a formatter that is still converging.
-cp -R "$tmp/lib" "$tmp/lib.once" || exit 2
-cp -R "$tmp/stdlib" "$tmp/stdlib.once" || exit 2
-if ! "$BIN" fmt -w "$tmp/lib" "$tmp/stdlib" >"$tmp/fmt2.log" 2>&1; then
-    echo "grammar-check: second fmt pass failed" >&2
-    cat "$tmp/fmt2.log" >&2
-    exit 1
-fi
-if ! diff -r "$tmp/lib.once" "$tmp/lib" >"$tmp/diff.log" 2>&1 ||
-   ! diff -r "$tmp/stdlib.once" "$tmp/stdlib" >>"$tmp/diff.log" 2>&1; then
-    echo "grammar-check: fmt -w is not idempotent" >&2
-    head -20 "$tmp/diff.log" >&2
-    exit 1
-fi
+lib_count=$(find lib -name '*.kaze' | wc -l | tr -d ' ')
+stdlib_count=$(find tests/stdlib -name '*.kaze' | wc -l | tr -d ' ')
 
-lib_count=$(find "$tmp/lib" -name '*.kaze' | wc -l | tr -d ' ')
-stdlib_count=$(find "$tmp/stdlib" -name '*.kaze' | wc -l | tr -d ' ')
-if ! "$PY" "$ROOT/scripts/gbnf-validate.py" "$GRAMMAR" \
-        "$tmp"/lib/*.kaze "$tmp"/stdlib/*.kaze; then
+if ! "$PY" "$ROOT/scripts/gbnf-validate.py" "$GRAMMAR" lib/*.kaze tests/stdlib/*.kaze; then
     echo "grammar-check: FAIL - canonical corpus does not match $GRAMMAR" >&2
     exit 1
 fi

@@ -35,9 +35,7 @@
 # is a different problem from an empty bus, so it gets a different number.
 
 use "spi.kaze"
-
-needs: regs
-
+needs regs
 action imu_who_am_i_reg() -> num:
     return 117
 
@@ -84,7 +82,7 @@ action imu_period_cycles(hz) -> num:
     let rate = hz
     if rate <= 0:
         return 0
-    return imu_clock_hz() / rate otherwise 0
+    return ((imu_clock_hz() / rate) otherwise 0)
 
 # The mean work of a run in whole cycles: total divided by iterations with the fraction
 # dropped. A deadline is a whole number of cycles, so the mean is reported the same way
@@ -92,8 +90,8 @@ action imu_period_cycles(hz) -> num:
 action imu_mean_cycles(total, iterations) -> num:
     if iterations <= 0:
         return 0
-    let mean = total / iterations otherwise 0
-    return mean - (mean % 1)
+    let mean = ((total / iterations) otherwise 0)
+    return (mean - (mean % 1))
 
 # 1 when the rate is inside the 1 kHz..8 kHz band this module's loop is written for.
 action imu_rate_ok(hz) -> num:
@@ -106,9 +104,9 @@ action imu_rate_ok(hz) -> num:
 # A 16-bit two's-complement word from its low and high byte. The bytes come off the bus
 # lowest first, so the high byte sits at the higher address.
 action imu_signed16(lo, hi) -> num:
-    let raw = hi * 256 + lo
+    let raw = ((hi * 256) + lo)
     if raw >= imu_sign_boundary():
-        return raw - imu_word_span()
+        return (raw - imu_word_span())
     return raw
 
 record ImuId:
@@ -152,14 +150,14 @@ action imu_expect_id(id) -> num:
 # unexpected is a different problem from a bus with nothing on it.
 action imu_who_am_i(bus: SpiBus) -> ImuId:
     let xfer = spi_read_reg(bus, imu_who_am_i_reg())
-    if xfer.status != spi_ok():
-        return ImuId(status: xfer.status, id: 0)
-    return ImuId(status: imu_expect_id(xfer.value), id: xfer.value)
+    if (xfer).status != spi_ok():
+        return ImuId(status: (xfer).status, id: 0)
+    return ImuId(status: imu_expect_id((xfer).value), id: (xfer).value)
 
 # 0 when the chip answered as expected, 1 or 2 for a bus that failed, 3 for a wrong id.
 action imu_probe(bus: SpiBus) -> num:
     let ident = imu_who_am_i(bus)
-    return ident.status
+    return (ident).status
 
 # The bus is put in mode 3, the clock pair IMUs usually want, at the caller's divider. The
 # answer is 0 only when the configuration took and the chip answered its id, so a caller has
@@ -175,17 +173,17 @@ action imu_configure(bus: SpiBus, divider) -> num:
 # did arrive; x, y and z are 0 in that case rather than a guess.
 action imu_read_sample(bus: SpiBus) -> ImuSample:
     let burst = spi_read_burst(bus, imu_burst_reg(), imu_burst_len())
-    if burst.status != spi_ok():
-        return ImuSample(status: burst.status, x: 0, y: 0, z: 0, raw: burst.bytes, waits: burst.waits)
-    if (length of burst.bytes) < imu_burst_len():
-        return ImuSample(status: spi_timeout_rxne(), x: 0, y: 0, z: 0, raw: burst.bytes, waits: burst.waits)
-    let b0 = burst.bytes[0] otherwise 0
-    let b1 = burst.bytes[1] otherwise 0
-    let b2 = burst.bytes[2] otherwise 0
-    let b3 = burst.bytes[3] otherwise 0
-    let b4 = burst.bytes[4] otherwise 0
-    let b5 = burst.bytes[5] otherwise 0
-    return ImuSample(status: spi_ok(), x: imu_signed16(b0, b1), y: imu_signed16(b2, b3), z: imu_signed16(b4, b5), raw: burst.bytes, waits: burst.waits)
+    if (burst).status != spi_ok():
+        return ImuSample(status: (burst).status, x: 0, y: 0, z: 0, raw: (burst).bytes, waits: (burst).waits)
+    if len((burst).bytes) < imu_burst_len():
+        return ImuSample(status: spi_timeout_rxne(), x: 0, y: 0, z: 0, raw: (burst).bytes, waits: (burst).waits)
+    let b0 = (((burst).bytes)[0] otherwise 0)
+    let b1 = (((burst).bytes)[1] otherwise 0)
+    let b2 = (((burst).bytes)[2] otherwise 0)
+    let b3 = (((burst).bytes)[3] otherwise 0)
+    let b4 = (((burst).bytes)[4] otherwise 0)
+    let b5 = (((burst).bytes)[5] otherwise 0)
+    return ImuSample(status: spi_ok(), x: imu_signed16(b0, b1), y: imu_signed16(b2, b3), z: imu_signed16(b4, b5), raw: (burst).bytes, waits: (burst).waits)
 
 # The polling action.
 #
@@ -202,14 +200,14 @@ action imu_read_sample(bus: SpiBus) -> ImuSample:
 action imu_poll_run(bus: SpiBus, clock_reg, iterations, period_cycles, deadline_cycles) -> ImuPoll:
     let count = iterations
     if count < 0:
-        set count to 0
+        count = 0
     let paced = 0
     let hz = 0
     if period_cycles > 0:
-        if period_cycles < imu_period_cycles(imu_max_hz()) or period_cycles > imu_period_cycles(imu_min_hz()):
+        if (period_cycles < imu_period_cycles(imu_max_hz())) or (period_cycles > imu_period_cycles(imu_min_hz())):
             return ImuPoll(status: 1, hz: 0, iterations: 0, overruns: 0, worst: 0, total: 0, errors: 0, stalls: 0, elapsed: 0, last: 0)
-        set paced to 1
-        set hz to imu_clock_hz() / period_cycles otherwise 0
+        paced = 1
+        hz = ((imu_clock_hz() / period_cycles) otherwise 0)
     if count > imu_poll_max():
         return ImuPoll(status: 2, hz: hz, iterations: 0, overruns: 0, worst: 0, total: 0, errors: 0, stalls: 0, elapsed: 0, last: 0)
     let status = 0
@@ -225,7 +223,7 @@ action imu_poll_run(bus: SpiBus, clock_reg, iterations, period_cycles, deadline_
         let t0 = mmio_read32(clock_reg)
         # One polling cycle: command, six bytes, signed conversion. Nothing here builds a
         # value, so the arena does not move however many cycles this runs.
-        let opened = spi_read_open(bus, imu_burst_reg(), bus.limit)
+        let opened = spi_read_open(bus, imu_burst_reg(), (bus).limit)
         let b0 = 0
         let b1 = 0
         let b2 = 0
@@ -233,49 +231,48 @@ action imu_poll_run(bus: SpiBus, clock_reg, iterations, period_cycles, deadline_
         let b4 = 0
         let b5 = 0
         if opened < 0:
-            set status to 3
-            set errors to errors + 1
-        otherwise:
-            let got0 = spi_read_byte(bus, bus.limit)
-            let got1 = spi_read_byte(bus, bus.limit)
-            let got2 = spi_read_byte(bus, bus.limit)
-            let got3 = spi_read_byte(bus, bus.limit)
-            let got4 = spi_read_byte(bus, bus.limit)
-            let got5 = spi_read_byte(bus, bus.limit)
-            if got0 < 0 or got1 < 0 or got2 < 0 or got3 < 0 or got4 < 0 or got5 < 0:
-                set status to 3
-                set errors to errors + 1
-            otherwise:
-                set b0 to got0
-                set b1 to got1
-                set b2 to got2
-                set b3 to got3
-                set b4 to got4
-                set b5 to got5
+            status = 3
+            errors += 1
+        else:
+            let got0 = spi_read_byte(bus, (bus).limit)
+            let got1 = spi_read_byte(bus, (bus).limit)
+            let got2 = spi_read_byte(bus, (bus).limit)
+            let got3 = spi_read_byte(bus, (bus).limit)
+            let got4 = spi_read_byte(bus, (bus).limit)
+            let got5 = spi_read_byte(bus, (bus).limit)
+            if (got0 < 0) or (got1 < 0) or (got2 < 0) or (got3 < 0) or (got4 < 0) or (got5 < 0):
+                status = 3
+                errors += 1
+            else:
+                b0 = got0
+                b1 = got1
+                b2 = got2
+                b3 = got3
+                b4 = got4
+                b5 = got5
         spi_read_close(bus)
         let x = imu_signed16(b0, b1)
         let t1 = mmio_read32(clock_reg)
-        let work = t1 - t0
+        let work = (t1 - t0)
         if work > deadline_cycles:
-            set overruns to overruns + 1
+            overruns += 1
         if work > worst:
-            set worst to work
-        set total to total + work
-        set last to x
-        set n to n + 1
+            worst = work
+        total += work
+        last = x
+        n += 1
         if status == 3:
             # The device stopped answering. Finishing the remaining cycles would only repeat
             # the same failure, so the run ends here with the count it reached.
-            set n to count
-        otherwise:
-            if paced == 1:
-                let target = t0 + period_cycles
-                let spins = 0
-                let now = t1
-                while now < target and spins < 500000 bounded 500001:
-                    set now to mmio_read32(clock_reg)
-                    set spins to spins + 1
-                if now < target:
-                    set stalls to stalls + 1
-    let elapsed = mmio_read32(clock_reg) - started
+            n = count
+        elif paced == 1:
+            let target = (t0 + period_cycles)
+            let spins = 0
+            let now = t1
+            while (now < target) and (spins < 500000) bounded 500001:
+                now = mmio_read32(clock_reg)
+                spins += 1
+            if now < target:
+                stalls += 1
+    let elapsed = (mmio_read32(clock_reg) - started)
     return ImuPoll(status: status, hz: hz, iterations: n, overruns: overruns, worst: worst, total: total, errors: errors, stalls: stalls, elapsed: elapsed, last: last)

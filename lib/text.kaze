@@ -9,33 +9,33 @@
 # a scan that reaches the end returns a number rather than failing.
 
 action text_length(t) -> num:
-    return length of t
+    return len(t)
 
 # The character at i as a one-character text, or "" when i is outside the string.
 action text_char_at(t, i) -> text:
-    if i < 0 or i >= (length of t):
+    if (i < 0) or (i >= len(t)):
         return ""
-    return t[i] otherwise ""
+    return ((t)[i] otherwise "")
 
 # -1 when sub does not occur; otherwise the index of its first occurrence.
 action text_index_of(t, sub) -> num:
-    let n = length of t
-    let m = length of sub
+    let n = len(t)
+    let m = len(sub)
     if m == 0:
         return 0
     if m > n:
-        return 0 - 1
+        return (0 - 1)
     let i = 0
-    while i + m <= n bounded 100000:
+    while (i + m) <= n bounded 100000:
         let window = ""
         let j = 0
         while j < m bounded 100000:
-            set window to window + (t[i + j] otherwise "")
-            set j to j + 1
+            window += ((t)[(i + j)] otherwise "")
+            j += 1
         if window == sub:
             return i
-        set i to i + 1
-    return 0 - 1
+        i += 1
+    return (0 - 1)
 
 action text_contains(t, sub) -> num:
     if text_index_of(t, sub) >= 0:
@@ -43,113 +43,113 @@ action text_contains(t, sub) -> num:
     return 0
 
 action text_starts_with(t, prefix) -> num:
-    let m = length of prefix
-    if m > (length of t):
+    let m = len(prefix)
+    if m > len(t):
         return 0
     let i = 0
     while i < m bounded 100000:
-        if (t[i] otherwise "") != (prefix[i] otherwise ""):
+        if ((t)[i] otherwise "") != ((prefix)[i] otherwise ""):
             return 0
-        set i to i + 1
+        i += 1
     return 1
 
 action text_ends_with(t, suffix) -> num:
-    let n = length of t
-    let m = length of suffix
+    let n = len(t)
+    let m = len(suffix)
     if m > n:
         return 0
     let i = 0
     while i < m bounded 100000:
-        if (t[n - m + i] otherwise "") != (suffix[i] otherwise ""):
+        if ((t)[(n - m + i)] otherwise "") != ((suffix)[i] otherwise ""):
             return 0
-        set i to i + 1
+        i += 1
     return 1
 
 # A slice of count characters starting at from, clamped to the ends.
 action text_slice(t, from, count) -> text:
-    let n = length of t
+    let n = len(t)
     if count <= 0:
         return ""
     let start = from
     if start < 0:
-        set start to 0
+        start = 0
     if start >= n:
         return ""
     let out = ""
     let i = 0
-    while i < count and start + i < n bounded 100000:
-        set out to out + (t[start + i] otherwise "")
-        set i to i + 1
+    while (i < count) and ((start + i) < n) bounded 100000:
+        out += ((t)[(start + i)] otherwise "")
+        i += 1
     return out
 
 action text_split(t, sep) -> list:
     let out = []
-    let m = length of sep
+    let m = len(sep)
     if m == 0:
         return [t]
     let from = 0
     let i = 0
-    let n = length of t
-    while i + m <= n bounded 100000:
+    let n = len(t)
+    while (i + m) <= n bounded 100000:
         let window = ""
         let j = 0
         while j < m bounded 100000:
-            set window to window + (t[i + j] otherwise "")
-            set j to j + 1
+            window += ((t)[(i + j)] otherwise "")
+            j += 1
         if window == sep:
-            set out to out + [text_slice(t, from, i - from)]
-            set from to i + m
-            set i to i + m
-        otherwise:
-            set i to i + 1
-    set out to out + [text_slice(t, from, n - from)]
+            out += [text_slice(t, from, (i - from))]
+            from = (i + m)
+            i += m
+        else:
+            i += 1
+    out += [text_slice(t, from, (n - from))]
     return out
 
 action text_join(parts, sep) -> text:
     let out = ""
     let first = 1
-    for each p in parts:
+    for p in parts:
         if first == 1:
-            set out to p
-            set first to 0
-        otherwise:
-            set out to out + sep + p
+            out = p
+            first = 0
+        else:
+            out = (out + sep + p)
     return out
 
 action text_repeat(t, times) -> text:
     let out = ""
     let i = 0
     while i < times bounded 100000:
-        set out to out + t
-        set i to i + 1
+        out += t
+        i += 1
     return out
 
 action text_replace(t, from, to) -> text:
     let out = ""
-    let m = length of from
+    let m = len(from)
     if m == 0:
         return t
     let i = 0
-    let n = length of t
+    let n = len(t)
     while i < n bounded 100000:
         if text_starts_with(text_slice(t, i, m), from) == 1:
-            set out to out + to
-            set i to i + m
-        otherwise:
-            set out to out + (t[i] otherwise "")
-            set i to i + 1
+            out += to
+            i += m
+        else:
+            out += ((t)[i] otherwise "")
+            i += 1
     return out
 
 # Drop leading and trailing spaces and tabs.
 action text_trim(t) -> text:
-    let n = length of t
+    let n = len(t)
     let start = 0
-    while start < n and ((t[start] otherwise " ") == " " or (t[start] otherwise " ") == "\t") bounded 100000:
-        set start to start + 1
+    while (start < n) and ((((t)[start] otherwise " ") == " ") or (((t)[start] otherwise " ") == "\t")) bounded 100000:
+        start += 1
     let stop = n
-    while stop > start and ((t[stop - 1] otherwise " ") == " " or (t[stop - 1] otherwise " ") == "\t") bounded 100000:
-        set stop to stop - 1
-    return text_slice(t, start, stop - start)
+    while (stop > start) and ((((t)[(stop - 1)] otherwise " ") == " ") or (((t)[(stop - 1)] otherwise " ") == "\t")) bounded 100000:
+        stop -= 1
+    return text_slice(t, start, (stop - start))
 
 # ── formatting ─────────────────────────────────────────────────────────
 #
@@ -161,34 +161,32 @@ action text_trim(t) -> text:
 
 action text_format(template, values) -> text:
     let out = ""
-    let n = length of template
+    let n = len(template)
     let vi = 0
     let i = 0
     while i < n bounded 1000000:
-        let ch = template[i] otherwise ""
-        let next = template[i + 1] otherwise ""
+        let ch = ((template)[i] otherwise "")
+        let next = ((template)[(i + 1)] otherwise "")
         # One decision per character, spelled as a nested chain: 'otherwise' belongs to
         # the 'if' directly above it, so sibling ifs after an 'if B:' would all run and
         # each would append to 'out'. The nesting is the whole point of this shape.
-        if ch == "{" and next == "{":
-            set out to out + "{"
-            set i to i + 2
-        otherwise:
-            if ch == "}" and next == "}":
-                set out to out + "}"
-                set i to i + 2
-            otherwise:
-                if ch == "{" and next == "}":
-                    if vi < (length of values):
-                        set out to out + ("" + (values[vi] otherwise ""))
-                        set vi to vi + 1
-                        set i to i + 2
-                    otherwise:
-                        set out to out + "{"
-                        set i to i + 1
-                otherwise:
-                    set out to out + ch
-                    set i to i + 1
+        if (ch == "{") and (next == "{"):
+            out += "{"
+            i += 2
+        elif (ch == "}") and (next == "}"):
+            out += "}"
+            i += 2
+        elif (ch == "{") and (next == "}"):
+            if vi < len(values):
+                out += ("" + ((values)[vi] otherwise ""))
+                vi += 1
+                i += 2
+            else:
+                out += "{"
+                i += 1
+        else:
+            out += ch
+            i += 1
     return out
 
 # ── UTF-8 ──────────────────────────────────────────────────────────────
@@ -200,129 +198,123 @@ action text_format(template, values) -> text:
 # only ever slices its own data does not need this; a program reading a socket does.
 
 action text_utf8_valid(t) -> num:
-    let n = length of t
+    let n = len(t)
     let i = 0
     while i < n bounded 1000000:
-        let b = code(t[i] otherwise "")
+        let b = code(((t)[i] otherwise ""))
         if b < 128:
-            set i to i + 1
-        otherwise:
+            i += 1
+        else:
             let need = 0
             let low = 0
             let cp = 0
-            if b >= 194 and b <= 223:
-                set need to 1
-                set low to 128
-                set cp to b - 192
-            otherwise:
-                if b >= 224 and b <= 239:
-                    set need to 2
-                    set low to 2048
-                    set cp to b - 224
-                otherwise:
-                    if b >= 240 and b <= 244:
-                        set need to 3
-                        set low to 65536
-                        set cp to b - 240
-                    otherwise:
-                        return 0
-            if i + need >= n:
+            if (b >= 194) and (b <= 223):
+                need = 1
+                low = 128
+                cp = (b - 192)
+            elif (b >= 224) and (b <= 239):
+                need = 2
+                low = 2048
+                cp = (b - 224)
+            elif (b >= 240) and (b <= 244):
+                need = 3
+                low = 65536
+                cp = (b - 240)
+            else:
+                return 0
+            if (i + need) >= n:
                 return 0
             let k = 1
             while k <= need bounded 4:
-                let cb = code(t[i + k] otherwise "")
-                if cb < 128 or cb > 191:
+                let cb = code(((t)[(i + k)] otherwise ""))
+                if (cb < 128) or (cb > 191):
                     return 0
-                set cp to cp * 64 + (cb - 128)
-                set k to k + 1
+                cp = ((cp * 64) + (cb - 128))
+                k += 1
             if cp < low:
                 return 0
             if cp > 1114111:
                 return 0
-            if cp >= 55296 and cp <= 57343:
+            if (cp >= 55296) and (cp <= 57343):
                 return 0
-            set i to i + need + 1
+            i = (i + need + 1)
     return 1
 
 # Code points rather than bytes. Only meaningful on text that is valid UTF-8; a lone
 # continuation byte counts as nothing here, which is why the validator exists next to it.
 action text_utf8_count(t) -> num:
-    let n = length of t
+    let n = len(t)
     let i = 0
     let count = 0
     while i < n bounded 1000000:
-        let b = code(t[i] otherwise "")
+        let b = code(((t)[i] otherwise ""))
         if b < 128:
-            set count to count + 1
-        otherwise:
-            if b >= 192:
-                set count to count + 1
-        set i to i + 1
+            count += 1
+        elif b >= 192:
+            count += 1
+        i += 1
     return count
 
 # Build a UTF-8 text from a code point, so a program can round-trip what it parsed.
 # Out-of-range input returns "" rather than a broken byte sequence.
 action text_from_codepoint(cp) -> text:
-    if cp < 0 or cp > 1114111:
+    if (cp < 0) or (cp > 1114111):
         return ""
-    if cp >= 55296 and cp <= 57343:
+    if (cp >= 55296) and (cp <= 57343):
         return ""
     if cp < 128:
         return character(cp)
     if cp < 2048:
-        return character(192 + (cp >> 6)) + character(128 + (cp & 63))
+        return (character((192 + (cp >> 6))) + character((128 + (cp & 63))))
     if cp < 65536:
-        return character(224 + (cp >> 12)) + character(128 + ((cp >> 6) & 63)) + character(128 + (cp & 63))
-    return character(240 + (cp >> 18)) + character(128 + ((cp >> 12) & 63)) + character(128 + ((cp >> 6) & 63)) + character(128 + (cp & 63))
+        return (character((224 + (cp >> 12))) + character((128 + ((cp >> 6) & 63))) + character((128 + (cp & 63))))
+    return (character((240 + (cp >> 18))) + character((128 + ((cp >> 12) & 63))) + character((128 + ((cp >> 6) & 63))) + character((128 + (cp & 63))))
 
 # The code point starting at byte i, or -1 when the bytes there are not a valid sequence.
 action text_codepoint_at(t, i) -> num:
-    let n = length of t
-    if i < 0 or i >= n:
-        return 0 - 1
-    let b = code(t[i] otherwise "")
+    let n = len(t)
+    if (i < 0) or (i >= n):
+        return (0 - 1)
+    let b = code(((t)[i] otherwise ""))
     let need = 0
     let low = 0
     let cp = 0
     if b < 128:
         return b
-    otherwise:
-        if b >= 194 and b <= 223:
-            set need to 1
-            set low to 128
-            set cp to b - 192
-        otherwise:
-            if b >= 224 and b <= 239:
-                set need to 2
-                set low to 2048
-                set cp to b - 224
-            otherwise:
-                if b >= 240 and b <= 244:
-                    set need to 3
-                    set low to 65536
-                    set cp to b - 240
-                otherwise:
-                    return 0 - 1
-    if i + need >= n:
-        return 0 - 1
+    elif (b >= 194) and (b <= 223):
+        need = 1
+        low = 128
+        cp = (b - 192)
+    elif (b >= 224) and (b <= 239):
+        need = 2
+        low = 2048
+        cp = (b - 224)
+    elif (b >= 240) and (b <= 244):
+        need = 3
+        low = 65536
+        cp = (b - 240)
+    else:
+        return (0 - 1)
+    if (i + need) >= n:
+        return (0 - 1)
     let k = 1
     while k <= need bounded 4:
-        let cb = code(t[i + k] otherwise "")
-        if cb < 128 or cb > 191:
-            return 0 - 1
-        set cp to cp * 64 + (cb - 128)
-        set k to k + 1
-    if cp < low or cp > 1114111:
-        return 0 - 1
-    if cp >= 55296 and cp <= 57343:
-        return 0 - 1
+        let cb = code(((t)[(i + k)] otherwise ""))
+        if (cb < 128) or (cb > 191):
+            return (0 - 1)
+        cp = ((cp * 64) + (cb - 128))
+        k += 1
+    if (cp < low) or (cp > 1114111):
+        return (0 - 1)
+    if (cp >= 55296) and (cp <= 57343):
+        return (0 - 1)
     return cp
-
 
 # Co-located tests. `kaze test` builds this file with the test driver; a normal
 # build and `kaze run` never see these blocks.
 test "text_length counts a text":
     require text_length("kaze") == 4
+    guard true
 
 test "text_join and text_split round trip":
     let joined = text_join(["alpha", "beta"], ",")
@@ -331,3 +323,4 @@ test "text_join and text_split round trip":
 
 test "text_trim removes surrounding whitespace":
     require text_trim("  kaze  ") == "kaze"
+    guard true

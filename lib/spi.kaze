@@ -34,8 +34,7 @@
 # The capability the register builtins need. Declared here because this module is the
 # layer that touches hardware; a program that imports it inherits the declaration when the
 # bundle merges headers.
-needs: regs
-
+needs regs
 # ---- register offsets, all inside the SPI window ------------------------
 action spi_cr1_off() -> num:
     return 0
@@ -115,9 +114,9 @@ record SpiBurst:
 action spi_bus(base, cs_port, cs_pin, limit) -> SpiBus:
     let lim = limit
     if lim < 1:
-        set lim to 1
+        lim = 1
     if lim > 1000000:
-        set lim to 1000000
+        lim = 1000000
     return SpiBus(base: base, cs_port: cs_port, cs_pin: cs_pin, limit: lim)
 
 # 2 to the power of the pin, clamped to the sixteen pins a port here has. A left shift
@@ -125,53 +124,53 @@ action spi_bus(base, cs_port, cs_pin, limit) -> SpiBus:
 action spi_pin_mask(pin) -> num:
     let p = pin
     if p < 0:
-        set p to 0
+        p = 0
     if p > 15:
-        set p to 15
+        p = 15
     let m = 1
     let i = 0
     while i < p bounded 16:
-        set m to m * 2
-        set i to i + 1
+        m *= 2
+        i += 1
     return m
 
 # Assert the select. BSRR bits 0-15 set an output pin and bits 16-31 clear one, so the
 # active-low select is asserted through the reset half of the register. Answers 1 when a
 # pin was driven and 0 when the bus has no software select.
 action spi_select(bus: SpiBus) -> num:
-    if bus.cs_port == 0:
+    if (bus).cs_port == 0:
         return 0
-    mmio_write32(bus.cs_port + gpio_bsrr_off(), spi_pin_mask(bus.cs_pin) * 65536)
+    mmio_write32(((bus).cs_port + gpio_bsrr_off()), (spi_pin_mask((bus).cs_pin) * 65536))
     return 1
 
 action spi_release(bus: SpiBus) -> num:
-    if bus.cs_port == 0:
+    if (bus).cs_port == 0:
         return 0
-    mmio_write32(bus.cs_port + gpio_bsrr_off(), spi_pin_mask(bus.cs_pin))
+    mmio_write32(((bus).cs_port + gpio_bsrr_off()), spi_pin_mask((bus).cs_pin))
     return 1
 
 # 1 when the select line reads high, which is the idle state of an active-low select.
 # IDR mirrors ODR on this board, so this also checks what the driver just wrote.
 action spi_cs_level(bus: SpiBus) -> num:
-    if bus.cs_port == 0:
+    if (bus).cs_port == 0:
         return 1
-    let mask = spi_pin_mask(bus.cs_pin)
-    if (mmio_read32(bus.cs_port + gpio_idr_off()) & mask) == mask:
+    let mask = spi_pin_mask((bus).cs_pin)
+    if (mmio_read32(((bus).cs_port + gpio_idr_off())) & mask) == mask:
         return 1
     return 0
 
 action spi_status(bus: SpiBus) -> num:
-    return mmio_read32(bus.base + spi_sr_off())
+    return mmio_read32(((bus).base + spi_sr_off()))
 
 action spi_cr1(bus: SpiBus) -> num:
-    return mmio_read32(bus.base + spi_cr1_off())
+    return mmio_read32(((bus).base + spi_cr1_off()))
 
 # CPHA from bit 0 of the mode and CPOL from the mode's half. SPI modes 0-3 are the four
 # clock phase/polarity pairs every device datasheet names; mode 3 is the usual IMU setting.
 action spi_mode_bits(mode) -> num:
-    let bits = mode & spi_cpha()
+    let bits = (mode & spi_cpha())
     if mode >= 2:
-        set bits to bits + spi_cpol()
+        bits += spi_cpol()
     return bits
 
 # The BR field for a divider: 0 for 2, 1 for 4, and so on to 7 for 256. Answers -1 for
@@ -180,26 +179,26 @@ action spi_mode_bits(mode) -> num:
 action spi_br_bits(divider) -> num:
     let d = divider
     let f = 0
-    let found = 0 - 1
-    while f < 8 and found < 0 bounded 8:
+    let found = (0 - 1)
+    while (f < 8) and (found < 0) bounded 8:
         if d == 2:
-            set found to f
-        otherwise:
-            set d to d / 2
-            set f to f + 1
+            found = f
+        else:
+            d = (d / 2)
+            f += 1
     return found
 
 # Master, enabled, one of the four modes, one of the eight dividers. The register is
 # written once and read back by the suites, which is the whole configuration story on this
 # board: there is no clock-enable or pin-mux model behind it.
 action spi_configure(bus: SpiBus, mode, divider) -> num:
-    if mode < 0 or mode > 3:
+    if (mode < 0) or (mode > 3):
         return spi_bad_setup()
     let br = spi_br_bits(divider)
     if br < 0:
         return spi_bad_setup()
-    let bits = spi_master() + spi_spe() + spi_mode_bits(mode) + br * 8
-    mmio_write32(bus.base + spi_cr1_off(), bits)
+    let bits = (spi_master() + spi_spe() + spi_mode_bits(mode) + (br * 8))
+    mmio_write32(((bus).base + spi_cr1_off()), bits)
     mmio_fence()
     return spi_ok()
 
@@ -209,18 +208,18 @@ action spi_configure(bus: SpiBus, mode, divider) -> num:
 action spi_wait_txe(bus: SpiBus, limit) -> num:
     let polls = 0
     while polls < limit bounded 1000000:
-        set polls to polls + 1
+        polls += 1
         if (spi_status(bus) & spi_txe()) != 0:
             return polls
-    return 0 - 1
+    return (0 - 1)
 
 action spi_wait_rxne(bus: SpiBus, limit) -> num:
     let polls = 0
     while polls < limit bounded 1000000:
-        set polls to polls + 1
+        polls += 1
         if (spi_status(bus) & spi_rxne()) != 0:
             return polls
-    return 0 - 1
+    return (0 - 1)
 
 # One full-duplex byte with the select driven around it: assert, wait for the shifter,
 # write, wait for the received byte, read it, release. A byte the device answers no data
@@ -228,28 +227,28 @@ action spi_wait_rxne(bus: SpiBus, limit) -> num:
 # with the select already released.
 action spi_transfer8(bus: SpiBus, byte) -> SpiXfer:
     spi_select(bus)
-    let tx = spi_wait_txe(bus, bus.limit)
+    let tx = spi_wait_txe(bus, (bus).limit)
     if tx < 0:
         spi_release(bus)
-        return SpiXfer(status: spi_timeout_txe(), value: 0, waits: 0 - 1)
-    mmio_write32(bus.base + spi_dr_off(), byte & 255)
-    let rx = spi_wait_rxne(bus, bus.limit)
+        return SpiXfer(status: spi_timeout_txe(), value: 0, waits: (0 - 1))
+    mmio_write32(((bus).base + spi_dr_off()), (byte & 255))
+    let rx = spi_wait_rxne(bus, (bus).limit)
     if rx < 0:
         spi_release(bus)
         return SpiXfer(status: spi_timeout_rxne(), value: 0, waits: tx)
-    let got = mmio_read32(bus.base + spi_dr_off()) & 255
+    let got = (mmio_read32(((bus).base + spi_dr_off())) & 255)
     spi_release(bus)
-    return SpiXfer(status: spi_ok(), value: got, waits: tx + rx)
+    return SpiXfer(status: spi_ok(), value: got, waits: (tx + rx))
 
 # A byte out with no answer expected: a command whose read bit is clear starts no stream
 # on the device, so waiting for RXNE would only burn the ceiling.
 action spi_write8(bus: SpiBus, byte) -> SpiXfer:
     spi_select(bus)
-    let tx = spi_wait_txe(bus, bus.limit)
+    let tx = spi_wait_txe(bus, (bus).limit)
     if tx < 0:
         spi_release(bus)
-        return SpiXfer(status: spi_timeout_txe(), value: 0, waits: 0 - 1)
-    mmio_write32(bus.base + spi_dr_off(), byte & 255)
+        return SpiXfer(status: spi_timeout_txe(), value: 0, waits: (0 - 1))
+    mmio_write32(((bus).base + spi_dr_off()), (byte & 255))
     spi_release(bus)
     return SpiXfer(status: spi_ok(), value: 0, waits: tx)
 
@@ -260,8 +259,8 @@ action spi_read_open(bus: SpiBus, reg, limit) -> num:
     spi_select(bus)
     let tx = spi_wait_txe(bus, limit)
     if tx < 0:
-        return 0 - 1
-    mmio_write32(bus.base + spi_dr_off(), (reg & 127) + 128)
+        return (0 - 1)
+    mmio_write32(((bus).base + spi_dr_off()), ((reg & 127) + 128))
     return tx
 
 # The next byte of the open stream, 0..255, or -1 when none arrived inside the ceiling.
@@ -269,11 +268,11 @@ action spi_read_open(bus: SpiBus, reg, limit) -> num:
 # the received side on the read instead, so the driver does what silicon needs and the
 # model does what a model does.
 action spi_read_byte(bus: SpiBus, limit) -> num:
-    mmio_write32(bus.base + spi_dr_off(), 0)
+    mmio_write32(((bus).base + spi_dr_off()), 0)
     let rx = spi_wait_rxne(bus, limit)
     if rx < 0:
-        return 0 - 1
-    return mmio_read32(bus.base + spi_dr_off()) & 255
+        return (0 - 1)
+    return (mmio_read32(((bus).base + spi_dr_off())) & 255)
 
 action spi_read_close(bus: SpiBus) -> num:
     return spi_release(bus)
@@ -288,20 +287,20 @@ action spi_drain(bus: SpiBus) -> num:
     let done = 0
     while done == 0 bounded 1024:
         if (spi_status(bus) & spi_rxne()) == 0:
-            set done to 1
-        otherwise:
-            mmio_read32(bus.base + spi_dr_off())
-            set pops to pops + 1
+            done = 1
+        else:
+            mmio_read32(((bus).base + spi_dr_off()))
+            pops += 1
     return pops
 
 # One register read in the record shape. Count answers the polls the command write took;
 # a timeout reports -1 there because no poll count describes a wait that never succeeded.
 action spi_read_reg(bus: SpiBus, reg) -> SpiXfer:
-    let opened = spi_read_open(bus, reg, bus.limit)
+    let opened = spi_read_open(bus, reg, (bus).limit)
     if opened < 0:
         spi_release(bus)
-        return SpiXfer(status: spi_timeout_txe(), value: 0, waits: 0 - 1)
-    let got = spi_read_byte(bus, bus.limit)
+        return SpiXfer(status: spi_timeout_txe(), value: 0, waits: (0 - 1))
+    let got = spi_read_byte(bus, (bus).limit)
     spi_release(bus)
     if got < 0:
         return SpiXfer(status: spi_timeout_rxne(), value: 0, waits: opened)
@@ -315,24 +314,24 @@ action spi_read_burst(bus: SpiBus, reg, count) -> SpiBurst:
     # A burst is at most 256 bytes, which is the receive loop's fuel ceiling as well.
     let want = count
     if want > 256:
-        set want to 256
+        want = 256
     if want <= 0:
         return SpiBurst(status: spi_ok(), bytes: bytes, waits: 0)
-    let opened = spi_read_open(bus, reg, bus.limit)
+    let opened = spi_read_open(bus, reg, (bus).limit)
     if opened < 0:
         spi_release(bus)
-        return SpiBurst(status: spi_timeout_txe(), bytes: bytes, waits: 0 - 1)
+        return SpiBurst(status: spi_timeout_txe(), bytes: bytes, waits: (0 - 1))
     let status = spi_ok()
     let waits = opened
     let i = 0
     while i < want bounded 256:
-        let got = spi_read_byte(bus, bus.limit)
+        let got = spi_read_byte(bus, (bus).limit)
         if got < 0:
-            set status to spi_timeout_rxne()
-            set i to want
-        otherwise:
-            set bytes to bytes + [got]
-            set waits to waits + 1
-            set i to i + 1
+            status = spi_timeout_rxne()
+            i = want
+        else:
+            bytes += [got]
+            waits += 1
+            i += 1
     spi_release(bus)
     return SpiBurst(status: status, bytes: bytes, waits: waits)

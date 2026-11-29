@@ -40,7 +40,6 @@
 # record exists for, plus the generic row form, documented as a deviation.
 
 use "./matrix.kaze"
-
 record Kalman1D:
     x: number
     p: number
@@ -56,20 +55,20 @@ record KalmanMultiState:
 # ---- scalar filter -------------------------------------------------------------
 
 action kalman1d_update(kf: Kalman1D, measurement) -> Kalman1D:
-    let p_pred = kf.p + kf.q
-    let s = p_pred + kf.r
+    let p_pred = ((kf).p + (kf).q)
+    let s = (p_pred + (kf).r)
     if not (s > 0):
         return kf
-    let k = p_pred / s otherwise 0
+    let k = ((p_pred / s) otherwise 0)
     if k < 0:
-        set k to 0
+        k = 0
     if k > 1:
-        set k to 1
-    let x = kf.x + k * (measurement - kf.x)
-    let p = (1 - k) * p_pred
+        k = 1
+    let x = ((kf).x + (k * (measurement - (kf).x)))
+    let p = ((1 - k) * p_pred)
     if p < 0:
-        set p to 0
-    return Kalman1D(x: x, p: p, q: kf.q, r: kf.r)
+        p = 0
+    return Kalman1D(x: x, p: p, q: (kf).q, r: (kf).r)
 
 # ---- multi-state filter --------------------------------------------------------
 
@@ -80,34 +79,28 @@ action kalman_multi_new(position, velocity, process_noise: Matrix, measurement_n
     return kalman_multi_new_with(position, velocity, matrix_identity(2), process_noise, measurement_noise)
 
 action kalman_multi_new_with(position, velocity, covariance: Matrix, process_noise: Matrix, measurement_noise) -> KalmanMultiState:
-    return KalmanMultiState(state_vector: [position, velocity],
-                            covariance_matrix: covariance,
-                            process_noise: process_noise,
-                            measurement_noise: measurement_noise)
+    return KalmanMultiState(state_vector: [position, velocity], covariance_matrix: covariance, process_noise: process_noise, measurement_noise: measurement_noise)
 
 # Constant-velocity predict: position moves by velocity * dt, velocity is constant,
 # and the covariance grows by the process noise Q.
 action kalman_multi_predict(kf: KalmanMultiState, dt) -> KalmanMultiState:
-    let pos = kf.state_vector[0] otherwise 0
-    let vel = kf.state_vector[1] otherwise 0
-    let p00 = matrix_get(kf.covariance_matrix, 0, 0)
-    let p01 = matrix_get(kf.covariance_matrix, 0, 1)
-    let p10 = matrix_get(kf.covariance_matrix, 1, 0)
-    let p11 = matrix_get(kf.covariance_matrix, 1, 1)
-    let c00 = p00 + dt * p10 + dt * (p01 + dt * p11)
-    let c01 = p01 + dt * p11
-    let c10 = p10 + dt * p11
+    let pos = (((kf).state_vector)[0] otherwise 0)
+    let vel = (((kf).state_vector)[1] otherwise 0)
+    let p00 = matrix_get((kf).covariance_matrix, 0, 0)
+    let p01 = matrix_get((kf).covariance_matrix, 0, 1)
+    let p10 = matrix_get((kf).covariance_matrix, 1, 0)
+    let p11 = matrix_get((kf).covariance_matrix, 1, 1)
+    let c00 = (p00 + (dt * p10) + (dt * (p01 + (dt * p11))))
+    let c01 = (p01 + (dt * p11))
+    let c10 = (p10 + (dt * p11))
     let c11 = p11
     let propagated = matrix_from_rows([[c00, c01], [c10, c11]])
-    return KalmanMultiState(state_vector: [pos + vel * dt, vel],
-                            covariance_matrix: matrix_add(propagated, kf.process_noise),
-                            process_noise: kf.process_noise,
-                            measurement_noise: kf.measurement_noise)
+    return KalmanMultiState(state_vector: [(pos + (vel * dt)), vel], covariance_matrix: matrix_add(propagated, (kf).process_noise), process_noise: (kf).process_noise, measurement_noise: (kf).measurement_noise)
 
 # The general linear measurement update, h is the 1 x n measurement row.
 action kalman_linear_update(kf: KalmanMultiState, h: list, measurement) -> KalmanMultiState:
-    let n = length of kf.state_vector
-    let noise = kf.measurement_noise
+    let n = len((kf).state_vector)
+    let noise = (kf).measurement_noise
     # pht = P h^T, an n-vector.
     let pht = []
     let i = 0
@@ -115,10 +108,10 @@ action kalman_linear_update(kf: KalmanMultiState, h: list, measurement) -> Kalma
         let total = 0
         let j = 0
         while j < n bounded 4096:
-            set total to total + matrix_get(kf.covariance_matrix, i, j) * (h[j] otherwise 0)
-            set j to j + 1
-        set pht to pht + [total]
-        set i to i + 1
+            total += (matrix_get((kf).covariance_matrix, i, j) * ((h)[j] otherwise 0))
+            j += 1
+        pht += [total]
+        i += 1
     # hp = h P, an n-vector.
     let hp = []
     let j2 = 0
@@ -126,45 +119,42 @@ action kalman_linear_update(kf: KalmanMultiState, h: list, measurement) -> Kalma
         let total = 0
         let i2 = 0
         while i2 < n bounded 4096:
-            set total to total + (h[i2] otherwise 0) * matrix_get(kf.covariance_matrix, i2, j2)
-            set i2 to i2 + 1
-        set hp to hp + [total]
-        set j2 to j2 + 1
+            total += (((h)[i2] otherwise 0) * matrix_get((kf).covariance_matrix, i2, j2))
+            i2 += 1
+        hp += [total]
+        j2 += 1
     # S = h P h^T + r = h pht + r.
     let s = noise
     let i3 = 0
     while i3 < n bounded 4096:
-        set s to s + (h[i3] otherwise 0) * (pht[i3] otherwise 0)
-        set i3 to i3 + 1
+        s += (((h)[i3] otherwise 0) * ((pht)[i3] otherwise 0))
+        i3 += 1
     if not (s > 0):
         return kf
     let predicted = 0
     let i4 = 0
     while i4 < n bounded 4096:
-        set predicted to predicted + (h[i4] otherwise 0) * (kf.state_vector[i4] otherwise 0)
-        set i4 to i4 + 1
-    let innovation = measurement - predicted
+        predicted += (((h)[i4] otherwise 0) * (((kf).state_vector)[i4] otherwise 0))
+        i4 += 1
+    let innovation = (measurement - predicted)
     let state = []
     let i5 = 0
     while i5 < n bounded 4096:
-        let gain = (pht[i5] otherwise 0) / s otherwise 0
-        set state to state + [(kf.state_vector[i5] otherwise 0) + gain * innovation]
-        set i5 to i5 + 1
+        let gain = ((((pht)[i5] otherwise 0) / s) otherwise 0)
+        state += [((((kf).state_vector)[i5] otherwise 0) + (gain * innovation))]
+        i5 += 1
     let rows = []
     let i6 = 0
     while i6 < n bounded 4096:
-        let gain = (pht[i6] otherwise 0) / s otherwise 0
+        let gain = ((((pht)[i6] otherwise 0) / s) otherwise 0)
         let row = []
         let j6 = 0
         while j6 < n bounded 4096:
-            set row to row + [matrix_get(kf.covariance_matrix, i6, j6) - gain * (hp[j6] otherwise 0)]
-            set j6 to j6 + 1
-        set rows to rows + [row]
-        set i6 to i6 + 1
-    return KalmanMultiState(state_vector: state,
-                            covariance_matrix: matrix_from_rows(rows),
-                            process_noise: kf.process_noise,
-                            measurement_noise: noise)
+            row += [(matrix_get((kf).covariance_matrix, i6, j6) - (gain * ((hp)[j6] otherwise 0)))]
+            j6 += 1
+        rows += [row]
+        i6 += 1
+    return KalmanMultiState(state_vector: state, covariance_matrix: matrix_from_rows(rows), process_noise: (kf).process_noise, measurement_noise: noise)
 
 # Position-measurement update: h = [1, 0].
 action kalman_multi_update(kf: KalmanMultiState, measurement) -> KalmanMultiState:
@@ -179,7 +169,7 @@ action kalman_multi_step(kf: KalmanMultiState, dt, measurement) -> KalmanMultiSt
 action lowpass_filter(prev, current, alpha) -> num:
     let a = alpha
     if a < 0:
-        set a to 0
+        a = 0
     if a > 1:
-        set a to 1
-    return prev + a * (current - prev)
+        a = 1
+    return (prev + (a * (current - prev)))

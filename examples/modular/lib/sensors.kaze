@@ -1,11 +1,10 @@
 # A shared sensor routine and supervisor hook. `use` inlines this file.
-needs: sensor, log
-
+needs sensor, log
 action report_temperature():
-    let temperature = sensor.temperature() otherwise 0 Celsius
-    log temperature
+    let temperature = (sensor.temperature() otherwise 0 celsius)
+    log.info(temperature)
 
 every 100 ms:
-    let temperature = sensor.temperature() otherwise 0 Celsius
-    if temperature > 30 Celsius:
-        log warning "sensor is hot"
+    let temperature = (sensor.temperature() otherwise 0 celsius)
+    if temperature > 30 celsius:
+        log.warn("sensor is hot")

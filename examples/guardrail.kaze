@@ -7,12 +7,11 @@
 # Capability calls require explicit grants and a valid policy.
 # Nothing in the syntax itself establishes an external memory backend.
 
-needs: memory, policy
-
+needs memory, policy
 filter user_prompt(prompt):
-    if length of prompt > 2000:
-        reject with "Prompt exceeds maximum allowed length"
-    if policy detects secrets in prompt:
-        reject with "Prompt contains private API keys"
-    remember prompt as "last_valid_query"
-    allow prompt
+    if len(prompt) > 2000:
+        policy.reject("Prompt exceeds maximum allowed length")
+    if policy.detects("secrets", prompt):
+        policy.reject("Prompt contains private API keys")
+    memory.save("last_valid_query", prompt)
+    policy.allow(prompt)

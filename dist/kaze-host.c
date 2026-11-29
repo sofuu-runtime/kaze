@@ -717,10 +717,11 @@ static int do_build(int argc, char** argv, const char* self) {
          * together. */
         static const char* tensor_src[] = {
             "kaze_tensor.c", "kaze_quant.c", "kaze_gguf.c",
-            "kaze_llama.c", "kaze_tokenizer.c", "kaze_autograd.c"
+            "kaze_llama.c", "kaze_tokenizer.c", "kaze_autograd.c",
+            "kaze_gemm_avx2.c", "kaze_gpu.c"
         };
-        static char tensor_paths[6][KZH_PATH];
-        for (int i = 0; i < 6; i++) {
+        static char tensor_paths[8][KZH_PATH];
+        for (int i = 0; i < 8; i++) {
             snprintf(tensor_paths[i], sizeof tensor_paths[i], "%s/%s", rt_dir, tensor_src[i]);
             if (access(tensor_paths[i], R_OK) == 0) link_argv[ln++] = tensor_paths[i];
         }

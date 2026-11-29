@@ -3,5 +3,5 @@
 # program ate memory until the OS killed it.
 action main() -> num:
     let a = [1, 2, 3]
-    let b = a + a
-    return (length of a) * 100 + (length of b)
+    let b = (a + a)
+    return ((len(a) * 100) + len(b))

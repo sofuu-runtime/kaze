@@ -11,18 +11,17 @@ use "./parser.kaze"
 use "./checker.kaze"
 use "./codegen.kaze"
 use "./machine.kaze"
-
 action core_mode(word: text) -> text:
-    if word == "check" or word == "emit-c" or word == "fmt":
+    if (word == "check") or (word == "emit-c") or (word == "fmt"):
         return word
     return ""
 
 action core_render(diags) -> text:
-    if (length of diags) == 0:
+    if len(diags) == 0:
         return "check: ok"
-    let out = "check: " + (length of diags) + " diagnostic(s)"
-    for each d in diags:
-        set out to out + "\n" + d.code + " at line " + d.line + ": " + d.msg
+    let out = ("check: " + len(diags) + " diagnostic(s)")
+    for d in diags:
+        out = (out + "\n" + (d).code + " at line " + (d).line + ": " + (d).msg)
     return out
 
 action core_main(mode, src) -> text:

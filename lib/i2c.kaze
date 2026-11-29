@@ -39,8 +39,7 @@
 # seven. A caller that passes an out-of-range address, register, count or data
 # byte gets status argument and no bus traffic.
 
-needs: regs
-
+needs regs
 record I2cResult:
     ok: bool
     status: number
@@ -53,13 +52,13 @@ action i2c_cr1(bus) -> num:
     return bus
 
 action i2c_isr(bus) -> num:
-    return bus + 24
+    return (bus + 24)
 
 action i2c_rxdr(bus) -> num:
-    return bus + 36
+    return (bus + 36)
 
 action i2c_txdr(bus) -> num:
-    return bus + 40
+    return (bus + 40)
 
 # ---- CR1 control bits -------------------------------------------------
 action i2c_cr1_pe() -> num:
@@ -128,9 +127,9 @@ action i2c_fail(status) -> I2cResult:
 action i2c_spin_limit(spins) -> num:
     let limit = spins
     if limit < 1:
-        set limit to 1
+        limit = 1
     if limit > 1024:
-        set limit to 1024
+        limit = 1024
     return limit
 
 # One when any ISR bit in mask is set within the bound, zero when the poll ran
@@ -142,10 +141,10 @@ action i2c_wait(bus, mask, spins) -> num:
     let seen = 0
     while i < limit bounded 1024:
         if (mmio_read32(i2c_isr(bus)) & mask) != 0:
-            set seen to 1
-            set i to limit
-        otherwise:
-            set i to i + 1
+            seen = 1
+            i = limit
+        else:
+            i += 1
     mmio_fence()
     return seen
 
@@ -158,20 +157,20 @@ action i2c_nack(bus) -> num:
 
 # ---- transaction primitives ------------------------------------------
 action i2c_stop(bus) -> num:
-    mmio_write32(i2c_cr1(bus), i2c_cr1_pe() | i2c_cr1_stop())
+    mmio_write32(i2c_cr1(bus), (i2c_cr1_pe() | i2c_cr1_stop()))
     mmio_fence()
     return i2c_status_ok()
 
 # START plus the address byte. Leaves the bus with the data phase open.
 action i2c_start(bus, addr7, spins) -> num:
-    if addr7 < 0 or addr7 > 127:
+    if (addr7 < 0) or (addr7 > 127):
         return i2c_status_argument()
-    mmio_write32(i2c_cr1(bus), i2c_cr1_pe() | i2c_cr1_start())
+    mmio_write32(i2c_cr1(bus), (i2c_cr1_pe() | i2c_cr1_start()))
     mmio_fence()
     if i2c_wait(bus, i2c_isr_txis(), spins) == 0:
         i2c_stop(bus)
         return i2c_status_timeout()
-    mmio_write32(i2c_txdr(bus), (addr7 % 128) * 2)
+    mmio_write32(i2c_txdr(bus), (addr7 % 128 * 2))
     mmio_fence()
     if i2c_wait(bus, i2c_isr_txis(), spins) == 0:
         i2c_stop(bus)
@@ -184,9 +183,9 @@ action i2c_start(bus, addr7, spins) -> num:
 # The register pointer byte. A device that does not acknowledge its own
 # register address is reported as a nack, not as a timeout.
 action i2c_pointer(bus, reg, spins) -> num:
-    if reg < 0 or reg > 255:
+    if (reg < 0) or (reg > 255):
         return i2c_status_argument()
-    mmio_write32(i2c_txdr(bus), reg % 256)
+    mmio_write32(i2c_txdr(bus), (reg % 256))
     mmio_fence()
     if i2c_wait(bus, i2c_isr_txis(), spins) == 0:
         return i2c_status_timeout()
@@ -198,7 +197,7 @@ action i2c_pointer(bus, reg, spins) -> num:
 action i2c_read_byte(bus, spins) -> I2cResult:
     if i2c_wait(bus, i2c_isr_rxne(), spins) == 0:
         return i2c_fail(i2c_status_timeout())
-    let byte = mmio_read32(i2c_rxdr(bus)) % 256
+    let byte = (mmio_read32(i2c_rxdr(bus)) % 256)
     return i2c_ok(byte)
 
 # A probe is a START and a STOP around the address: the only thing it proves
@@ -213,7 +212,7 @@ action i2c_probe(bus, addr7, spins) -> bool:
 
 # ---- the three transfers a sensor driver needs ------------------------
 action i2c_write_reg(bus, addr7, reg, value, spins) -> I2cResult:
-    if value < 0 or value > 255:
+    if (value < 0) or (value > 255):
         return i2c_fail(i2c_status_argument())
     let started = i2c_start(bus, addr7, spins)
     if started != i2c_status_ok():
@@ -222,7 +221,7 @@ action i2c_write_reg(bus, addr7, reg, value, spins) -> I2cResult:
     if pointed != i2c_status_ok():
         i2c_stop(bus)
         return i2c_fail(pointed)
-    mmio_write32(i2c_txdr(bus), value % 256)
+    mmio_write32(i2c_txdr(bus), (value % 256))
     mmio_fence()
     if i2c_wait(bus, i2c_isr_txis(), spins) == 0:
         i2c_stop(bus)
@@ -231,7 +230,7 @@ action i2c_write_reg(bus, addr7, reg, value, spins) -> I2cResult:
         i2c_stop(bus)
         return i2c_fail(i2c_status_timeout())
     i2c_stop(bus)
-    return i2c_ok(value % 256)
+    return i2c_ok((value % 256))
 
 action i2c_read_reg(bus, addr7, reg, spins) -> I2cResult:
     let started = i2c_start(bus, addr7, spins)
@@ -243,16 +242,16 @@ action i2c_read_reg(bus, addr7, reg, spins) -> I2cResult:
         return i2c_fail(pointed)
     let byte = i2c_read_byte(bus, spins)
     i2c_stop(bus)
-    if byte.ok != true:
-        return i2c_fail(byte.status)
-    return i2c_ok(byte.value)
+    if (byte).ok != true:
+        return i2c_fail((byte).status)
+    return i2c_ok((byte).value)
 
 # Consecutive bytes from one register. The model answers a 24-bit register
 # with its three bytes from a single pointer load, so a count that matches the
 # register width is the only shape it can serve; a longer count walks past the
 # modelled register and is the caller's mistake.
 action i2c_burst_read(bus, addr7, reg, count, spins) -> I2cResult:
-    if count < 1 or count > 32:
+    if (count < 1) or (count > 32):
         return i2c_fail(i2c_status_argument())
     let started = i2c_start(bus, addr7, spins)
     if started != i2c_status_ok():
@@ -265,10 +264,10 @@ action i2c_burst_read(bus, addr7, reg, count, spins) -> I2cResult:
     let k = 0
     while k < count bounded 32:
         let one = i2c_read_byte(bus, spins)
-        if one.ok != true:
+        if (one).ok != true:
             i2c_stop(bus)
-            return i2c_fail(one.status)
-        set out to out + [one.value]
-        set k to k + 1
+            return i2c_fail((one).status)
+        out += [(one).value]
+        k += 1
     i2c_stop(bus)
     return i2c_ok_bytes(out)

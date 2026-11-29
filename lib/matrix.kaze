@@ -53,7 +53,7 @@ action matrix_dim(n) -> num:
         return 0
     if n > 4096:
         return 4096
-    return n - (n % 1)
+    return (n - (n % 1))
 
 # ---- construction and element access -------------------------------------------
 
@@ -62,9 +62,9 @@ action matrix_zeros(rows, cols) -> Matrix:
     let c = matrix_dim(cols)
     let data = []
     let i = 0
-    while i < r * c bounded 16777216:
-        set data to data + [0]
-        set i to i + 1
+    while i < (r * c) bounded 16777216:
+        data += [0]
+        i += 1
     return Matrix(rows: r, cols: c, data: data)
 
 action matrix_identity(n) -> Matrix:
@@ -76,124 +76,124 @@ action matrix_identity(n) -> Matrix:
         while c < d bounded 4096:
             let v = 0
             if r == c:
-                set v to 1
-            set data to data + [v]
-            set c to c + 1
-        set r to r + 1
+                v = 1
+            data += [v]
+            c += 1
+        r += 1
     return Matrix(rows: d, cols: d, data: data)
 
 # Build from a list of row lists. Column count is the length of the longest row,
 # and a shorter row is zero-padded on the right; an empty list builds the 0x0
 # matrix.
 action matrix_from_rows(row_lists) -> Matrix:
-    let r = length of row_lists
+    let r = len(row_lists)
     let c = 0
-    for each row in row_lists:
-        if (length of row) > c:
-            set c to length of row
+    for row in row_lists:
+        if len(row) > c:
+            c = len(row)
     if r > 4096:
-        set r to 4096
+        r = 4096
     if c > 4096:
-        set c to 4096
+        c = 4096
     let data = []
     let i = 0
     while i < r bounded 4096:
-        let row = row_lists[i] otherwise []
+        let row = ((row_lists)[i] otherwise [])
         let j = 0
         while j < c bounded 4096:
-            let v = row[j] otherwise 0
-            set data to data + [v]
-            set j to j + 1
-        set i to i + 1
+            let v = ((row)[j] otherwise 0)
+            data += [v]
+            j += 1
+        i += 1
     return Matrix(rows: r, cols: c, data: data)
 
 # The (r, c) entry, or 0 when the position is outside the shape. A fractional or
 # non-finite index answers 0 rather than being silently truncated, so the two
 # engines cannot disagree about what data[1.5] meant.
 action matrix_get(m: Matrix, r, c) -> num:
-    if not (r >= 0) or not (c >= 0):
+    if (not (r >= 0)) or (not (c >= 0)):
         return 0
-    if r >= m.rows or c >= m.cols:
+    if (r >= (m).rows) or (c >= (m).cols):
         return 0
-    if (r - (r % 1)) != r or (c - (c % 1)) != c:
+    if ((r - (r % 1)) != r) or ((c - (c % 1)) != c):
         return 0
-    let idx = r * m.cols + c
-    let v = m.data[idx] otherwise 0
+    let idx = ((r * (m).cols) + c)
+    let v = (((m).data)[idx] otherwise 0)
     return v
 
 # A copy with the (r, c) entry replaced. An out-of-shape position returns m
 # unchanged, matching the read rule above.
 action matrix_set(m: Matrix, r, c, v) -> Matrix:
-    if not (r >= 0) or not (c >= 0):
+    if (not (r >= 0)) or (not (c >= 0)):
         return m
-    if r >= m.rows or c >= m.cols:
+    if (r >= (m).rows) or (c >= (m).cols):
         return m
-    if (r - (r % 1)) != r or (c - (c % 1)) != c:
+    if ((r - (r % 1)) != r) or ((c - (c % 1)) != c):
         return m
-    let idx = r * m.cols + c
+    let idx = ((r * (m).cols) + c)
     let data = []
     let k = 0
-    for each x in m.data:
+    for x in (m).data:
         if k == idx:
-            set data to data + [v]
-        otherwise:
-            set data to data + [x]
-        set k to k + 1
-    return Matrix(rows: m.rows, cols: m.cols, data: data)
+            data += [v]
+        else:
+            data += [x]
+        k += 1
+    return Matrix(rows: (m).rows, cols: (m).cols, data: data)
 
 # Row r as a list, or an empty list outside the shape. Internal callers use it to
 # keep the elimination loops reading whole rows instead of recomputing r * cols + c.
 action matrix_row(m: Matrix, r) -> list:
     let out = []
-    let cols = matrix_dim(m.cols)
-    if not (r >= 0) or r >= matrix_dim(m.rows):
+    let cols = matrix_dim((m).cols)
+    if (not (r >= 0)) or (r >= matrix_dim((m).rows)):
         return out
     let c = 0
     while c < cols bounded 4096:
-        set out to out + [matrix_get(m, r, c)]
-        set c to c + 1
+        out += [matrix_get(m, r, c)]
+        c += 1
     return out
 
 # ---- arithmetic ----------------------------------------------------------------
 
 action matrix_scale(m: Matrix, s) -> Matrix:
     let data = []
-    for each v in m.data:
-        set data to data + [v * s]
-    return Matrix(rows: m.rows, cols: m.cols, data: data)
+    for v in (m).data:
+        data += [(v * s)]
+    return Matrix(rows: (m).rows, cols: (m).cols, data: data)
 
 action matrix_add(a: Matrix, b: Matrix) -> Matrix:
-    let rows = matrix_dim(a.rows)
-    let cols = matrix_dim(a.cols)
+    let rows = matrix_dim((a).rows)
+    let cols = matrix_dim((a).cols)
     let data = []
     let r = 0
     while r < rows bounded 4096:
         let c = 0
         while c < cols bounded 4096:
-            set data to data + [matrix_get(a, r, c) + matrix_get(b, r, c)]
-            set c to c + 1
-        set r to r + 1
+            data += [(matrix_get(a, r, c) + matrix_get(b, r, c))]
+            c += 1
+        r += 1
     return Matrix(rows: rows, cols: cols, data: data)
 
 action matrix_transpose(m: Matrix) -> Matrix:
-    let rows = matrix_dim(m.rows)
-    let cols = matrix_dim(m.cols)
+    let rows = matrix_dim((m).rows)
+    let cols = matrix_dim((m).cols)
     let data = []
     let c = 0
     while c < cols bounded 4096:
         let r = 0
         while r < rows bounded 4096:
-            set data to data + [matrix_get(m, r, c)]
-            set r to r + 1
-        set c to c + 1
+            data += [matrix_get(m, r, c)]
+            r += 1
+        c += 1
     return Matrix(rows: cols, cols: rows, data: data)
 
 action matrix_multiply(a: Matrix, b: Matrix) -> Matrix:
-    let rows = matrix_dim(a.rows)
-    let cols = matrix_dim(b.cols)
-    let inner = matrix_dim(a.cols)
-    if matrix_dim(b.rows) < inner:
-        set inner to matrix_dim(b.rows)
+    let rows = matrix_dim((a).rows)
+    let cols = matrix_dim((b).cols)
+    let inner = matrix_dim((a).cols)
+    if matrix_dim((b).rows) < inner:
+        inner = matrix_dim((b).rows)
     let data = []
     let r = 0
     while r < rows bounded 4096:
@@ -202,67 +202,67 @@ action matrix_multiply(a: Matrix, b: Matrix) -> Matrix:
             let total = 0
             let k = 0
             while k < inner bounded 4096:
-                set total to total + matrix_get(a, r, k) * matrix_get(b, k, c)
-                set k to k + 1
-            set data to data + [total]
-            set c to c + 1
-        set r to r + 1
+                total += (matrix_get(a, r, k) * matrix_get(b, k, c))
+                k += 1
+            data += [total]
+            c += 1
+        r += 1
     return Matrix(rows: rows, cols: cols, data: data)
 
 # ---- determinant and inverse ---------------------------------------------------
 
 action matrix_abs(x) -> num:
     if x < 0:
-        return 0 - x
+        return (0 - x)
     return x
 
 # Rows as a list of row lists. The elimination routines work on this shape because
 # replacing one row then costs O(cols) instead of rebuilding the whole flat matrix.
 action matrix_rows(m: Matrix) -> list:
     let rows = []
-    let n = matrix_dim(m.rows)
+    let n = matrix_dim((m).rows)
     let r = 0
     while r < n bounded 4096:
-        set rows to rows + [matrix_row(m, r)]
-        set r to r + 1
+        rows += [matrix_row(m, r)]
+        r += 1
     return rows
 
 # Position i of a row-list, or an empty list outside it.
 action matrix_row_at(rows, i) -> list:
-    let row = rows[i] otherwise []
+    let row = ((rows)[i] otherwise [])
     return row
 
 # Entry (r, c) of a row-list.
 action matrix_row_cell(rows, r, c) -> num:
-    let row = rows[r] otherwise []
-    let v = row[c] otherwise 0
+    let row = ((rows)[r] otherwise [])
+    let v = ((row)[c] otherwise 0)
     return v
 
 action matrix_replace_row(rows, i, replacement) -> list:
     let out = []
     let k = 0
-    for each row in rows:
+    for row in rows:
         if k == i:
-            set out to out + [replacement]
-        otherwise:
-            set out to out + [row]
-        set k to k + 1
+            out += [replacement]
+        else:
+            out += [row]
+        k += 1
     return out
 
 # Flatten a row-list back into the row-major data list of a Matrix.
 action matrix_flatten(rows) -> list:
     let data = []
-    for each row in rows:
-        for each v in row:
-            set data to data + [v]
+    for row in rows:
+        for v in row:
+            data += [v]
     return data
 
 # Determinant by LU decomposition with partial pivoting. The forward elimination
 # is only there to expose the next pivot; det is the product of the pivots times
 # the swap parity, which is what the elimination leaves on the diagonal.
 action matrix_det(m: Matrix) -> num:
-    let n = matrix_dim(m.rows)
-    if n != matrix_dim(m.cols):
+    let n = matrix_dim((m).rows)
+    if n != matrix_dim((m).cols):
         return 0
     if n == 0:
         return 1
@@ -272,40 +272,40 @@ action matrix_det(m: Matrix) -> num:
     while col < n bounded 4096:
         let pivot = col
         let best = matrix_abs(matrix_row_cell(rows, col, col))
-        let r = col + 1
+        let r = (col + 1)
         while r < n bounded 4096:
             let v = matrix_abs(matrix_row_cell(rows, r, col))
             if v > best:
-                set best to v
-                set pivot to r
-            set r to r + 1
+                best = v
+                pivot = r
+            r += 1
         if not (best > 0):
             return 0
         if pivot != col:
             let saved = matrix_row_at(rows, pivot)
-            set rows to matrix_replace_row(rows, pivot, matrix_row_at(rows, col))
-            set rows to matrix_replace_row(rows, col, saved)
-            set det to 0 - det
+            rows = matrix_replace_row(rows, pivot, matrix_row_at(rows, col))
+            rows = matrix_replace_row(rows, col, saved)
+            det = (0 - det)
         let prow = matrix_row_at(rows, col)
-        let p = prow[col] otherwise 0
-        set det to det * p
-        let i = col + 1
+        let p = ((prow)[col] otherwise 0)
+        det *= p
+        let i = (col + 1)
         while i < n bounded 4096:
             let irow = matrix_row_at(rows, i)
-            let factor = (irow[col] otherwise 0) / p otherwise 0
+            let factor = ((((irow)[col] otherwise 0) / p) otherwise 0)
             let newrow = []
             let j = 0
             while j < n bounded 4096:
-                let nv = irow[j] otherwise 0
+                let nv = ((irow)[j] otherwise 0)
                 if j == col:
-                    set nv to 0
+                    nv = 0
                 if j > col:
-                    set nv to nv - factor * (prow[j] otherwise 0)
-                set newrow to newrow + [nv]
-                set j to j + 1
-            set rows to matrix_replace_row(rows, i, newrow)
-            set i to i + 1
-        set col to col + 1
+                    nv -= (factor * ((prow)[j] otherwise 0))
+                newrow += [nv]
+                j += 1
+            rows = matrix_replace_row(rows, i, newrow)
+            i += 1
+        col += 1
     return det
 
 # Gauss-Jordan elimination on the augmented [A | I] with partial pivoting. The
@@ -313,8 +313,8 @@ action matrix_det(m: Matrix) -> num:
 # it, so the right half becomes A^-1. A column with no non-zero pivot is singular,
 # detected before any division.
 action matrix_inverse(m: Matrix) -> MatrixResult:
-    let rows = matrix_dim(m.rows)
-    let cols = matrix_dim(m.cols)
+    let rows = matrix_dim((m).rows)
+    let cols = matrix_dim((m).cols)
     if rows != cols:
         return MatrixResult(ok: false, matrix: matrix_zeros(rows, cols))
     if rows == 0:
@@ -325,64 +325,64 @@ action matrix_inverse(m: Matrix) -> MatrixResult:
         let row = []
         let c = 0
         while c < rows bounded 4096:
-            set row to row + [matrix_get(m, r, c)]
-            set c to c + 1
-        set c to 0
+            row += [matrix_get(m, r, c)]
+            c += 1
+        c = 0
         while c < rows bounded 4096:
             let v = 0
             if r == c:
-                set v to 1
-            set row to row + [v]
-            set c to c + 1
-        set aug to aug + [row]
-        set r to r + 1
-    let width = rows * 2
+                v = 1
+            row += [v]
+            c += 1
+        aug += [row]
+        r += 1
+    let width = (rows * 2)
     let col = 0
     while col < rows bounded 4096:
         let pivot = col
         let best = matrix_abs(matrix_row_cell(aug, col, col))
-        let rr = col + 1
+        let rr = (col + 1)
         while rr < rows bounded 4096:
             let v = matrix_abs(matrix_row_cell(aug, rr, col))
             if v > best:
-                set best to v
-                set pivot to rr
-            set rr to rr + 1
+                best = v
+                pivot = rr
+            rr += 1
         if not (best > 0):
             return MatrixResult(ok: false, matrix: matrix_zeros(rows, rows))
         if pivot != col:
             let saved = matrix_row_at(aug, pivot)
-            set aug to matrix_replace_row(aug, pivot, matrix_row_at(aug, col))
-            set aug to matrix_replace_row(aug, col, saved)
+            aug = matrix_replace_row(aug, pivot, matrix_row_at(aug, col))
+            aug = matrix_replace_row(aug, col, saved)
         let prow = matrix_row_at(aug, col)
-        let p = prow[col] otherwise 0
-        let inv = 1 / p otherwise 0
+        let p = ((prow)[col] otherwise 0)
+        let inv = ((1 / p) otherwise 0)
         let unit = []
         let j = 0
         while j < width bounded 8192:
-            set unit to unit + [(prow[j] otherwise 0) * inv]
-            set j to j + 1
-        set aug to matrix_replace_row(aug, col, unit)
+            unit += [(((prow)[j] otherwise 0) * inv)]
+            j += 1
+        aug = matrix_replace_row(aug, col, unit)
         let other = 0
         while other < rows bounded 4096:
             if other != col:
                 let irow = matrix_row_at(aug, other)
-                let factor = irow[col] otherwise 0
+                let factor = ((irow)[col] otherwise 0)
                 let newrow = []
                 let j2 = 0
                 while j2 < width bounded 8192:
-                    set newrow to newrow + [(irow[j2] otherwise 0) - factor * (unit[j2] otherwise 0)]
-                    set j2 to j2 + 1
-                set aug to matrix_replace_row(aug, other, newrow)
-            set other to other + 1
-        set col to col + 1
+                    newrow += [(((irow)[j2] otherwise 0) - (factor * ((unit)[j2] otherwise 0)))]
+                    j2 += 1
+                aug = matrix_replace_row(aug, other, newrow)
+            other += 1
+        col += 1
     let data = []
     let r2 = 0
     while r2 < rows bounded 4096:
         let finalrow = matrix_row_at(aug, r2)
         let c2 = 0
         while c2 < rows bounded 4096:
-            set data to data + [finalrow[rows + c2] otherwise 0]
-            set c2 to c2 + 1
-        set r2 to r2 + 1
+            data += [((finalrow)[(rows + c2)] otherwise 0)]
+            c2 += 1
+        r2 += 1
     return MatrixResult(ok: true, matrix: Matrix(rows: rows, cols: rows, data: data))

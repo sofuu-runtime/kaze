@@ -39,9 +39,7 @@
 #   resets -> clocks -> gpio_pins -> timer -> pwm -> spi -> i2c ->
 #   can_spi_bridge -> uart -> dma
 
-needs: regs
-
-
+needs regs
 # ---- register bases ----------------------------------------------------
 
 action rp2040_sim_ctl() -> num:
@@ -93,7 +91,6 @@ action rp2040_dma() -> num:
 action rp2040_ram() -> num:
     return 603979776
 
-
 # ---- SIM_CTL offsets ---------------------------------------------------
 
 action rp2040_ctl_unknown() -> num:
@@ -113,7 +110,6 @@ action rp2040_ctl_uart_index() -> num:
 
 action rp2040_ctl_uart_byte() -> num:
     return 36
-
 
 # ---- RESETS offsets and bits -------------------------------------------
 
@@ -159,7 +155,6 @@ action rp2040_reset_uart0() -> num:
 action rp2040_reset_bringup_mask() -> num:
     return 3188908
 
-
 # ---- CLOCKS offsets and fields -----------------------------------------
 
 action rp2040_clk_ref_ctrl() -> num:
@@ -199,7 +194,6 @@ action rp2040_clk_sys_auxsrc_xosc() -> num:
 action rp2040_clk_ctrl_enable() -> num:
     return 2048
 
-
 # ---- XOSC offsets and fields -------------------------------------------
 # CTRL enables the crystal (0xFAB in bits 23:12) with the reset startup delay
 # (0xAA0); STATUS bit 31 says the oscillator is stable.
@@ -215,7 +209,6 @@ action rp2040_xosc_ctrl_value() -> num:
 
 action rp2040_xosc_status_stable() -> num:
     return 2147483648
-
 
 # ---- PLL_SYS offsets and fields ----------------------------------------
 # CS bit 31 is LOCK; PWR bit 0 powers the PLL down while set; FBDIV_INT is the
@@ -247,7 +240,6 @@ action rp2040_pll_prim_postdiv2_shift() -> num:
 
 action rp2040_pll_prim_value() -> num:
     return 2490368
-
 
 # ---- UART0 offsets and fields ------------------------------------------
 # 115200 8N1 at a 125 MHz peripheral clock: IBRD = 125e6/(16*115200) = 67 and
@@ -302,7 +294,6 @@ action rp2040_uart_lcr_h_8n1() -> num:
 action rp2040_uart_cr_enabled() -> num:
     return 769
 
-
 # ---- DMA offsets and fields --------------------------------------------
 # CH0_CTRL_TRIG bit 0 starts the transfer when written 1; INCR_READ (bit 4)
 # advances the source, INCR_WRITE (bit 5) the destination. INTR bit 0 is the
@@ -338,7 +329,6 @@ action rp2040_dma_ctrl_size_8bit() -> num:
 action rp2040_dma_intr_done() -> num:
     return 1
 
-
 # ---- IO_BANK0 offsets and FUNCSEL values -------------------------------
 
 action rp2040_gpio_ctrl0() -> num:
@@ -348,7 +338,7 @@ action rp2040_gpio_ctrl_stride() -> num:
     return 8
 
 action rp2040_gpio_ctrl(pin) -> num:
-    return 4 + pin * 8
+    return (4 + (pin * 8))
 
 action rp2040_funcsel_mask() -> num:
     return 31
@@ -377,7 +367,6 @@ action rp2040_func_pio0() -> num:
 action rp2040_func_pio1() -> num:
     return 7
 
-
 # ---- PADS offsets and fields -------------------------------------------
 
 action rp2040_pad_gpio0() -> num:
@@ -387,7 +376,7 @@ action rp2040_pad_stride() -> num:
     return 4
 
 action rp2040_pad(pin) -> num:
-    return 4 + pin * 4
+    return (4 + (pin * 4))
 
 action rp2040_pad_slewfast() -> num:
     return 1
@@ -426,7 +415,6 @@ action rp2040_pad_iso() -> num:
 # plan below uses for every pin.
 action rp2040_pad_standard() -> num:
     return 74
-
 
 # ---- SPI0 offsets and fields -------------------------------------------
 
@@ -468,7 +456,6 @@ action rp2040_spi_sr_rne() -> num:
 
 action rp2040_spi_sr_bsy() -> num:
     return 8
-
 
 # ---- I2C0 offsets and fields -------------------------------------------
 
@@ -517,7 +504,6 @@ action rp2040_i2c_status_tfe() -> num:
 action rp2040_i2c_status_rfne() -> num:
     return 8
 
-
 # ---- PWM offsets and fields --------------------------------------------
 
 action rp2040_pwm_ch0_csr() -> num:
@@ -527,19 +513,19 @@ action rp2040_pwm_ch_stride() -> num:
     return 20
 
 action rp2040_pwm_ch_csr(n) -> num:
-    return n * 20
+    return (n * 20)
 
 action rp2040_pwm_ch_div(n) -> num:
-    return n * 20 + 4
+    return ((n * 20) + 4)
 
 action rp2040_pwm_ch_ctr(n) -> num:
-    return n * 20 + 8
+    return ((n * 20) + 8)
 
 action rp2040_pwm_ch_cc(n) -> num:
-    return n * 20 + 12
+    return ((n * 20) + 12)
 
 action rp2040_pwm_ch_top(n) -> num:
-    return n * 20 + 16
+    return ((n * 20) + 16)
 
 action rp2040_pwm_en() -> num:
     return 240
@@ -560,7 +546,6 @@ action rp2040_pwm_csr_divmode_free() -> num:
 action rp2040_pwm_div_1() -> num:
     return 16
 
-
 # ---- TIMER offsets -----------------------------------------------------
 
 action rp2040_timer_timehr() -> num:
@@ -574,7 +559,6 @@ action rp2040_timer_alarm0() -> num:
 
 action rp2040_timer_timerawl() -> num:
     return 40
-
 
 # ---- SIO offsets -------------------------------------------------------
 
@@ -592,7 +576,6 @@ action rp2040_sio_gpio_out_clr() -> num:
 
 action rp2040_sio_gpio_oe() -> num:
     return 32
-
 
 # ---- pin plan ----------------------------------------------------------
 # GPIO0/1 PWM (two actuator channels), GPIO2-4 SPI0, GPIO5 SPI0 chip select,
@@ -635,7 +618,6 @@ action rp2040_pin_uart_tx() -> num:
 action rp2040_pin_uart_rx() -> num:
     return 13
 
-
 # ---- arithmetic helpers ------------------------------------------------
 # Same reason as the STM32 BSP: no bitwise field placement, because the metal
 # runtime's integer is 32 bits. Powers of two and fmod keep both targets exact.
@@ -644,24 +626,24 @@ action rp2040_pow2(n) -> num:
     let v = 1
     let i = 0
     while i < n bounded 64:
-        set v to v * 2
-        set i to i + 1
+        v *= 2
+        i += 1
     return v
 
 action rp2040_field_replace(addr, unit, span, value) -> num:
     let old = mmio_read32(addr)
-    let hi = old % span otherwise 0
-    let rem = hi % unit otherwise 0
-    let next = old - (hi - rem) + value * unit
+    let hi = ((old % span) otherwise 0)
+    let rem = ((hi % unit) otherwise 0)
+    let next = (old - (hi - rem) + (value * unit))
     mmio_write32(addr, next)
     return mmio_read32(addr)
 
 action rp2040_pin_func(io, pin, func) -> num:
-    return rp2040_field_replace(io + rp2040_gpio_ctrl(pin), 1, 32, func)
+    return rp2040_field_replace((io + rp2040_gpio_ctrl(pin)), 1, 32, func)
 
 action rp2040_pin_pad(pads, pin, flags) -> num:
-    mmio_write32(pads + rp2040_pad(pin), flags)
-    return mmio_read32(pads + rp2040_pad(pin))
+    mmio_write32((pads + rp2040_pad(pin)), flags)
+    return mmio_read32((pads + rp2040_pad(pin)))
 
 action rp2040_pin_set_af(io, pads, pin, func) -> num:
     rp2040_pin_pad(pads, pin, rp2040_pad_standard())
@@ -672,13 +654,13 @@ action rp2040_pin_set_output(io, pads, pin, level) -> num:
     let sio = rp2040_sio()
     rp2040_pin_set_af(io, pads, pin, rp2040_func_sio())
     let bit = rp2040_pow2(pin)
-    let oe = mmio_read32(sio + rp2040_sio_gpio_oe())
+    let oe = mmio_read32((sio + rp2040_sio_gpio_oe()))
     if (oe & bit) == 0:
-        mmio_write32(sio + rp2040_sio_gpio_oe(), oe + bit)
+        mmio_write32((sio + rp2040_sio_gpio_oe()), (oe + bit))
     if level == 0:
-        mmio_write32(sio + rp2040_sio_gpio_out_clr(), bit)
-    otherwise:
-        mmio_write32(sio + rp2040_sio_gpio_out_set(), bit)
+        mmio_write32((sio + rp2040_sio_gpio_out_clr()), bit)
+    else:
+        mmio_write32((sio + rp2040_sio_gpio_out_set()), bit)
     return 0
 
 action bsp_rp2040_pins_pwm(io, pads) -> num:
@@ -718,7 +700,6 @@ action bsp_rp2040_pins_all(io, pads) -> num:
     bsp_rp2040_pins_can_bridge(io, pads)
     return 0
 
-
 # ---- clock tree --------------------------------------------------------
 # XOSC 12 MHz, REFDIV 1 -> 12 MHz reference, FBDIV 125 -> 1500 MHz VCO,
 # POSTDIV1 6 and POSTDIV2 2 -> 125 MHz CLK_SYS. CLK_PERI follows at 125 MHz.
@@ -757,11 +738,11 @@ action bsp_rp2040_peri_hz() -> num:
 action rp2040_wait_bit(addr, bit_value) -> num:
     let ok = 0
     let i = 0
-    while i < 1000 and ok == 0 bounded 1000:
+    while (i < 1000) and (ok == 0) bounded 1000:
         let v = mmio_read32(addr)
         if v >= bit_value:
-            set ok to 1
-        set i to i + 1
+            ok = 1
+        i += 1
     return ok
 
 # Decode the clock from the registers the board kept. PRIM holds the two
@@ -770,17 +751,17 @@ action rp2040_wait_bit(addr, bit_value) -> num:
 action bsp_rp2040_clock_from_registers() -> Rp2040Clock:
     let xosc = rp2040_xosc()
     let pll = rp2040_pll_sys()
-    let xosc_ctrl = mmio_read32(xosc + rp2040_xosc_ctrl())
-    let fbdiv = mmio_read32(pll + rp2040_pll_fbdiv_int())
-    let prim = mmio_read32(pll + rp2040_pll_prim())
-    let pwr = mmio_read32(pll + rp2040_pll_pwr())
-    let postdiv1 = (prim >> 16) & 15
-    let postdiv2 = (prim >> 20) & 15
+    let xosc_ctrl = mmio_read32((xosc + rp2040_xosc_ctrl()))
+    let fbdiv = mmio_read32((pll + rp2040_pll_fbdiv_int()))
+    let prim = mmio_read32((pll + rp2040_pll_prim()))
+    let pwr = mmio_read32((pll + rp2040_pll_pwr()))
+    let postdiv1 = ((prim >> 16) & 15)
+    let postdiv2 = ((prim >> 20) & 15)
     let xosc_hz = 12000000
     let refdiv = 1
-    let vco = xosc_hz * fbdiv
-    let div = postdiv1 * postdiv2
-    let sys = vco / div otherwise 0
+    let vco = (xosc_hz * fbdiv)
+    let div = (postdiv1 * postdiv2)
+    let sys = ((vco / div) otherwise 0)
     return Rp2040Clock(xosc_hz: xosc_hz, refdiv: refdiv, fbdiv: fbdiv, vco_hz: vco, postdiv1: postdiv1, postdiv2: postdiv2, sys_hz: sys, peri_hz: sys, xosc_ctrl_value: xosc_ctrl, pll_pwr_value: pwr, pll_fbdiv_value: fbdiv, pll_prim_value: prim)
 
 action bsp_rp2040_clock_init() -> num:
@@ -789,37 +770,32 @@ action bsp_rp2040_clock_init() -> num:
     let pll = rp2040_pll_sys()
     let clk = rp2040_clocks()
     let ctl = rp2040_sim_ctl()
-
     # 1. crystal on, then wait for STABLE.
-    mmio_write32(xosc + rp2040_xosc_ctrl(), plan.xosc_ctrl_value)
-    let stable = rp2040_wait_bit(xosc + rp2040_xosc_status(), rp2040_xosc_status_stable())
+    mmio_write32((xosc + rp2040_xosc_ctrl()), (plan).xosc_ctrl_value)
+    let stable = rp2040_wait_bit((xosc + rp2040_xosc_status()), rp2040_xosc_status_stable())
     if stable == 0:
         return 0
-
     # 2. PLL_SYS: power up, feedback divider, post-dividers, wait for LOCK.
-    mmio_write32(pll + rp2040_pll_pwr(), 0)
-    mmio_write32(pll + rp2040_pll_fbdiv_int(), plan.fbdiv)
-    mmio_write32(pll + rp2040_pll_prim(), plan.pll_prim_value)
-    let locked = rp2040_wait_bit(pll + rp2040_pll_cs(), rp2040_pll_cs_lock())
+    mmio_write32((pll + rp2040_pll_pwr()), 0)
+    mmio_write32((pll + rp2040_pll_fbdiv_int()), (plan).fbdiv)
+    mmio_write32((pll + rp2040_pll_prim()), (plan).pll_prim_value)
+    let locked = rp2040_wait_bit((pll + rp2040_pll_cs()), rp2040_pll_cs_lock())
     if locked == 0:
         return 0
-
     # 3. muxes: CLK_REF from XOSC, CLK_SYS from PLL_SYS.
-    mmio_write32(clk + rp2040_clk_ref_ctrl(), rp2040_clk_ref_src_xosc())
-    mmio_write32(clk + rp2040_clk_sys_ctrl(), rp2040_clk_ctrl_enable() + rp2040_clk_sys_auxsrc_pll_sys())
+    mmio_write32((clk + rp2040_clk_ref_ctrl()), rp2040_clk_ref_src_xosc())
+    mmio_write32((clk + rp2040_clk_sys_ctrl()), (rp2040_clk_ctrl_enable() + rp2040_clk_sys_auxsrc_pll_sys()))
     mmio_fence()
-
     # 4. the frequency comes from the values read back.
     let back = bsp_rp2040_clock_from_registers()
-    if back.sys_hz != plan.sys_hz:
+    if (back).sys_hz != (plan).sys_hz:
         return 0
-    mmio_write32(ctl + rp2040_ctl_sysclk_hz(), back.sys_hz)
+    mmio_write32((ctl + rp2040_ctl_sysclk_hz()), (back).sys_hz)
     mmio_fence()
-    let published = mmio_read32(ctl + rp2040_ctl_sysclk_hz())
-    if published != back.sys_hz:
+    let published = mmio_read32((ctl + rp2040_ctl_sysclk_hz()))
+    if published != (back).sys_hz:
         return 0
-    return back.sys_hz
-
+    return (back).sys_hz
 
 # ---- the board record --------------------------------------------------
 
@@ -837,9 +813,9 @@ record Rp2040Board:
 action bsp_rp2040_core_hz() -> num:
     let plan = bsp_rp2040_clock_plan()
     let live = bsp_rp2040_clock_from_registers()
-    if live.sys_hz == plan.sys_hz:
-        return live.sys_hz
-    return plan.sys_hz
+    if (live).sys_hz == (plan).sys_hz:
+        return (live).sys_hz
+    return (plan).sys_hz
 
 action bsp_rp2040_board() -> Rp2040Board:
     return Rp2040Board(base_spi: rp2040_spi0(), base_i2c: rp2040_i2c0(), base_can: 0, base_uart: rp2040_uart0(), base_dma: rp2040_dma(), base_timer: rp2040_timer(), core_hz: bsp_rp2040_core_hz())
@@ -859,7 +835,6 @@ action bsp_rp2040_has_can_controller() -> bool:
 action bsp_rp2040_can_path() -> Rp2040CanPath:
     return Rp2040CanPath(kind: "spi", base: rp2040_spi0(), cs_gpio: rp2040_pin_can_cs(), int_gpio: rp2040_pin_can_int())
 
-
 # ---- bring-up ----------------------------------------------------------
 
 record Rp2040Init:
@@ -873,99 +848,87 @@ action bsp_rp2040_init() -> Rp2040Init:
     let pads = rp2040_pads()
     let resets = rp2040_resets()
     let ctl = rp2040_sim_ctl()
-
     # 1. resets: hold the blocks this BSP uses, then release every bit and check
     # RESET_DONE says they are up.
-    mmio_write32(resets + rp2040_resets_reset(), rp2040_reset_bringup_mask())
-    mmio_write32(resets + rp2040_resets_reset(), 0)
+    mmio_write32((resets + rp2040_resets_reset()), rp2040_reset_bringup_mask())
+    mmio_write32((resets + rp2040_resets_reset()), 0)
     mmio_fence()
-    let resets_reset = mmio_read32(resets + rp2040_resets_reset())
-    let resets_done = mmio_read32(resets + rp2040_resets_reset_done())
-
+    let resets_reset = mmio_read32((resets + rp2040_resets_reset()))
+    let resets_done = mmio_read32((resets + rp2040_resets_reset_done()))
     # 2. clocks
     let core = bsp_rp2040_clock_init()
-
     # 3. GPIO functions and pads
     let pins = bsp_rp2040_pins_all(io, pads)
-
     # 4. hardware timer: 1 MHz free-running counter; arm ALARM0 1000 us ahead.
-    let timer = board.base_timer
-    let now = mmio_read32(timer + rp2040_timer_timerawl())
-    let alarm = now + 1000
-    mmio_write32(timer + rp2040_timer_alarm0(), alarm)
-    let alarm_back = mmio_read32(timer + rp2040_timer_alarm0())
-
+    let timer = (board).base_timer
+    let now = mmio_read32((timer + rp2040_timer_timerawl()))
+    let alarm = (now + 1000)
+    mmio_write32((timer + rp2040_timer_alarm0()), alarm)
+    let alarm_back = mmio_read32((timer + rp2040_timer_alarm0()))
     # 5. PWM channels 0 and 1: 1 kHz from 125 MHz (TOP 12499), divider 1,
     # free-running (not phase-correct), outputs enabled.
     let pwm = rp2040_pwm()
-    mmio_write32(pwm + rp2040_pwm_ch_csr(0), 0)
-    mmio_write32(pwm + rp2040_pwm_ch_div(0), rp2040_pwm_div_1())
-    mmio_write32(pwm + rp2040_pwm_ch_top(0), 12499)
-    mmio_write32(pwm + rp2040_pwm_ch_csr(1), 0)
-    mmio_write32(pwm + rp2040_pwm_ch_div(1), rp2040_pwm_div_1())
-    mmio_write32(pwm + rp2040_pwm_ch_top(1), 12499)
-    mmio_write32(pwm + rp2040_pwm_en(), 3)
-    let pwm_top = mmio_read32(pwm + rp2040_pwm_ch_top(0))
-    let pwm_en = mmio_read32(pwm + rp2040_pwm_en())
-
+    mmio_write32((pwm + rp2040_pwm_ch_csr(0)), 0)
+    mmio_write32((pwm + rp2040_pwm_ch_div(0)), rp2040_pwm_div_1())
+    mmio_write32((pwm + rp2040_pwm_ch_top(0)), 12499)
+    mmio_write32((pwm + rp2040_pwm_ch_csr(1)), 0)
+    mmio_write32((pwm + rp2040_pwm_ch_div(1)), rp2040_pwm_div_1())
+    mmio_write32((pwm + rp2040_pwm_ch_top(1)), 12499)
+    mmio_write32((pwm + rp2040_pwm_en()), 3)
+    let pwm_top = mmio_read32((pwm + rp2040_pwm_ch_top(0)))
+    let pwm_en = mmio_read32((pwm + rp2040_pwm_en()))
     # 6. SPI0: 8-bit, mode 0, master. SSE is set last.
-    let spi = board.base_spi
-    mmio_write32(spi + rp2040_spi_sspcr1(), 0)
-    mmio_write32(spi + rp2040_spi_sspcr0(), rp2040_spi_cr0_dss_8bit())
-    mmio_write32(spi + rp2040_spi_sspcr1(), rp2040_spi_cr1_sse())
-    let spi_cr1 = mmio_read32(spi + rp2040_spi_sspcr1())
-
+    let spi = (board).base_spi
+    mmio_write32((spi + rp2040_spi_sspcr1()), 0)
+    mmio_write32((spi + rp2040_spi_sspcr0()), rp2040_spi_cr0_dss_8bit())
+    mmio_write32((spi + rp2040_spi_sspcr1()), rp2040_spi_cr1_sse())
+    let spi_cr1 = mmio_read32((spi + rp2040_spi_sspcr1()))
     # 7. I2C0: master, fast mode, restart enabled, slave disabled; barometer at
     # 0x76.
-    let i2c = board.base_i2c
-    let i2c_con = rp2040_i2c_con_master() + rp2040_i2c_con_speed_fast() + rp2040_i2c_con_restart_en() + rp2040_i2c_con_slave_disable()
-    mmio_write32(i2c + rp2040_i2c_ic_con(), i2c_con)
-    mmio_write32(i2c + rp2040_i2c_ic_tar(), 118)
-    let i2c_tar = mmio_read32(i2c + rp2040_i2c_ic_tar())
-
+    let i2c = (board).base_i2c
+    let i2c_con = (rp2040_i2c_con_master() + rp2040_i2c_con_speed_fast() + rp2040_i2c_con_restart_en() + rp2040_i2c_con_slave_disable())
+    mmio_write32((i2c + rp2040_i2c_ic_con()), i2c_con)
+    mmio_write32((i2c + rp2040_i2c_ic_tar()), 118)
+    let i2c_tar = mmio_read32((i2c + rp2040_i2c_ic_tar()))
     # 8. CAN: there is no controller. The transport is SPI0 with the chip
     # select and interrupt pins already configured above; record that, do not
     # invent a peripheral.
     let can_path = bsp_rp2040_can_path()
-
     # 9. UART0: 115200 8N1 from the 125 MHz peripheral clock, FIFOs on.
-    let uart = board.base_uart
-    mmio_write32(uart + rp2040_uart_cr(), 0)
-    mmio_write32(uart + rp2040_uart_ibrd(), rp2040_uart_ibrd_115200())
-    mmio_write32(uart + rp2040_uart_fbrd(), rp2040_uart_fbrd_115200())
-    mmio_write32(uart + rp2040_uart_lcr_h(), rp2040_uart_lcr_h_8n1())
-    mmio_write32(uart + rp2040_uart_cr(), rp2040_uart_cr_enabled())
-    let uart_ibrd = mmio_read32(uart + rp2040_uart_ibrd())
-    let uart_fbrd = mmio_read32(uart + rp2040_uart_fbrd())
-    let uart_lcr = mmio_read32(uart + rp2040_uart_lcr_h())
-    let uart_cr = mmio_read32(uart + rp2040_uart_cr())
-
+    let uart = (board).base_uart
+    mmio_write32((uart + rp2040_uart_cr()), 0)
+    mmio_write32((uart + rp2040_uart_ibrd()), rp2040_uart_ibrd_115200())
+    mmio_write32((uart + rp2040_uart_fbrd()), rp2040_uart_fbrd_115200())
+    mmio_write32((uart + rp2040_uart_lcr_h()), rp2040_uart_lcr_h_8n1())
+    mmio_write32((uart + rp2040_uart_cr()), rp2040_uart_cr_enabled())
+    let uart_ibrd = mmio_read32((uart + rp2040_uart_ibrd()))
+    let uart_fbrd = mmio_read32((uart + rp2040_uart_fbrd()))
+    let uart_lcr = mmio_read32((uart + rp2040_uart_lcr_h()))
+    let uart_cr = mmio_read32((uart + rp2040_uart_cr()))
     # 10. DMA channel 0: three bytes from the RAM window to UART0's data
     # register. The memory pointer increments; the peripheral address does not,
     # because every byte goes into the same FIFO data register.
-    let dma = board.base_dma
+    let dma = (board).base_dma
     let ram = rp2040_ram()
     mmio_write8(ram, 75)
-    mmio_write8(ram + 1, 90)
-    mmio_write8(ram + 2, 33)
-    mmio_write32(dma + rp2040_dma_ch0_read_addr(), ram)
-    mmio_write32(dma + rp2040_dma_ch0_write_addr(), uart + rp2040_uart_dr())
-    mmio_write32(dma + rp2040_dma_ch0_trans_count(), 3)
-    mmio_write32(dma + rp2040_dma_ch0_ctrl_trig(), rp2040_dma_ctrl_en() + rp2040_dma_ctrl_incr_read() + rp2040_dma_ctrl_size_8bit())
-    let dma_intr = mmio_read32(dma + rp2040_dma_intr())
-    let uart_len = mmio_read32(ctl + rp2040_ctl_uart_len())
-
+    mmio_write8((ram + 1), 90)
+    mmio_write8((ram + 2), 33)
+    mmio_write32((dma + rp2040_dma_ch0_read_addr()), ram)
+    mmio_write32((dma + rp2040_dma_ch0_write_addr()), (uart + rp2040_uart_dr()))
+    mmio_write32((dma + rp2040_dma_ch0_trans_count()), 3)
+    mmio_write32((dma + rp2040_dma_ch0_ctrl_trig()), (rp2040_dma_ctrl_en() + rp2040_dma_ctrl_incr_read() + rp2040_dma_ctrl_size_8bit()))
+    let dma_intr = mmio_read32((dma + rp2040_dma_intr()))
+    let uart_len = mmio_read32((ctl + rp2040_ctl_uart_len()))
     mmio_fence()
-
-    let ok = resets_reset == 0 and resets_done == 4294967295
-    set ok to ok and core == 125000000 and pins == 0
-    set ok to ok and alarm_back == alarm
-    set ok to ok and pwm_top == 12499 and pwm_en == 3
-    set ok to ok and spi_cr1 == 2
-    set ok to ok and i2c_tar == 118 and i2c_con == 101
-    set ok to ok and can_path.kind == "spi" and can_path.base == board.base_spi
-    set ok to ok and uart_ibrd == 67 and uart_fbrd == 52
-    set ok to ok and uart_lcr == 112 and uart_cr == 769
-    set ok to ok and dma_intr == 1 and uart_len == 3
+    let ok = ((resets_reset == 0) and (resets_done == 4294967295))
+    ok = (ok and (core == 125000000) and (pins == 0))
+    ok = (ok and (alarm_back == alarm))
+    ok = (ok and (pwm_top == 12499) and (pwm_en == 3))
+    ok = (ok and (spi_cr1 == 2))
+    ok = (ok and (i2c_tar == 118) and (i2c_con == 101))
+    ok = (ok and ((can_path).kind == "spi") and ((can_path).base == (board).base_spi))
+    ok = (ok and (uart_ibrd == 67) and (uart_fbrd == 52))
+    ok = (ok and (uart_lcr == 112) and (uart_cr == 769))
+    ok = (ok and (dma_intr == 1) and (uart_len == 3))
     let stages = ["resets", "clocks", "gpio_pins", "timer", "pwm", "spi", "i2c", "can_spi_bridge", "uart", "dma"]
     return Rp2040Init(ok: ok, stages: stages, sysclk_hz: core)

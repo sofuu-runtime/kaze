@@ -1,0 +1,1377 @@
+use "std/vector.kaze"
+use "std/matrix.kaze"
+use "std/embeddings.kaze"
+record StandardScaler:
+    means: list
+    stds: list
+
+record MinMaxScaler:
+    lows: list
+    highs: list
+
+record KMeansModel:
+    centroids: list
+    assignments: list
+
+record PcaModel:
+    components: list
+    eigenvalues: list
+
+action ml_ln2() -> num:
+    return 0.6931471805599453
+
+action ml_inv_ln2() -> num:
+    return 1.4426950408889634
+
+action ml_exp(x) -> num:
+    let z = x
+    if not (z == z):
+        return 1
+    if z > 700:
+        z = 700
+    if z < (0 - 700):
+        z = (0 - 700)
+    let k = round((z * ml_inv_ln2()))
+    let r = (z - (k * ml_ln2()))
+    let sum = 1
+    let term = 1
+    let i = 1
+    while i <= 14 bounded 14:
+        term = ((term * r / i) otherwise 0)
+        sum += term
+        i += 1
+    let out = sum
+    let scale = k
+    if scale < 0:
+        scale = (0 - scale)
+        let j = 0
+        while j < scale bounded 1200:
+            out = ((out / 2) otherwise 0)
+            j += 1
+    else:
+        let j2 = 0
+        while j2 < scale bounded 1200:
+            out *= 2
+            j2 += 1
+    return out
+
+action ml_ln(y) -> num:
+    let v = y
+    if not (v == v):
+        return 0
+    if v <= 0:
+        return (0 - 700)
+    let m = v
+    let e = 0
+    let guard = 0
+    while (m >= 2) and (guard < 1200) bounded 1200:
+        m = ((m / 2) otherwise 0)
+        e += 1
+        guard += 1
+    guard = 0
+    while (m < 1) and (guard < 1200) bounded 1200:
+        m *= 2
+        e -= 1
+        guard += 1
+    if not (m >= 1):
+        return (0 - 700)
+    let t = (((m - 1) / (m + 1)) otherwise 0)
+    let t2 = (t * t)
+    let term = t
+    let sum = t
+    let i = 1
+    while i <= 40 bounded 40:
+        term *= t2
+        let d = ((2 * i) + 1)
+        sum += ((term / d) otherwise 0)
+        i += 1
+    return ((2 * sum) + (e * ml_ln2()))
+
+action ml_sigmoid(z) -> num:
+    let v = z
+    if not (v == v):
+        return 0.5
+    if v >= 0:
+        let e = ml_exp((0 - v))
+        return ((1 / (1 + e)) otherwise 0.5)
+    let e = ml_exp(v)
+    return ((e / (1 + e)) otherwise 0.5)
+
+action ml_lcg_seed(seed) -> num:
+    let s = floor(seed)
+    if not (s == s):
+        return 1
+    let m = ((s % 2147483646) otherwise 0)
+    if m < 0:
+        m = (0 - m)
+    return (m + 1)
+
+action ml_lcg_next(state) -> num:
+    let s = state
+    if not (s > 0):
+        s = 1
+    let v = (((16807 * s) % 2147483647) otherwise 1)
+    if v < 0:
+        v = (0 - v)
+    if v == 0:
+        v = 1
+    return v
+
+action ml_lcg_unit(state) -> num:
+    let v = ((state / 2147483646) otherwise 0)
+    if v < 0:
+        v = 0
+    if v >= 1:
+        v = 0.999999999
+    return v
+
+action ml_permutation(n, seed) -> list:
+    let count = floor(n)
+    if count < 0:
+        count = 0
+    if count > 20000:
+        count = 20000
+    let perm = []
+    let i = 0
+    while i < count bounded 20000:
+        perm += [i]
+        i += 1
+    let s = ml_lcg_seed(seed)
+    let k = (count - 1)
+    while k > 0 bounded 20000:
+        s = ml_lcg_next(s)
+        let u = ml_lcg_unit(s)
+        let j = floor((u * (k + 1)))
+        if j < 0:
+            j = 0
+        if j > k:
+            j = k
+        let a = ((perm)[k] otherwise 0)
+        let b = ((perm)[j] otherwise 0)
+        perm = vector_set(perm, k, b)
+        perm = vector_set(perm, j, a)
+        k -= 1
+    return perm
+
+action ml_rows(x) -> num:
+    return len(x)
+
+action ml_cols(x) -> num:
+    let width = 0
+    for row in x:
+        if len(row) > width:
+            width = len(row)
+    return width
+
+action ml_cell(x, r, c) -> num:
+    let row = ((x)[r] otherwise [])
+    let v = ((row)[c] otherwise 0)
+    return v
+
+action ml_row_at(x, r) -> list:
+    let row = ((x)[r] otherwise [])
+    return row
+
+action ml_set_cell(x, r, c, v) -> list:
+    let row = ((x)[r] otherwise [])
+    let replaced = vector_set(row, c, v)
+    return vector_set(x, r, replaced)
+
+action ml_zeros(count) -> list:
+    let n = floor(count)
+    if n < 0:
+        n = 0
+    if n > 4096:
+        n = 4096
+    let out = []
+    let i = 0
+    while i < n bounded 4096:
+        out += [0]
+        i += 1
+    return out
+
+action ml_vec_scale(v, s) -> list:
+    let out = []
+    for x in v:
+        out += [(x * s)]
+    return out
+
+action ml_matvec(m, v) -> list:
+    let out = []
+    for row in m:
+        let total = 0
+        let j = 0
+        for x in row:
+            total += (x * ((v)[j] otherwise 0))
+            j += 1
+        out += [total]
+    return out
+
+action ml_design(x) -> list:
+    let out = []
+    for row in x:
+        let r = [1]
+        for v in row:
+            r += [v]
+        out += [r]
+    return out
+
+action ml_mean(xs) -> num:
+    let n = len(xs)
+    if n == 0:
+        return 0
+    return ((vector_sum(xs) / n) otherwise 0)
+
+action standard_scaler_fit(x) -> StandardScaler:
+    let rows = ml_rows(x)
+    let cols = ml_cols(x)
+    let means = []
+    let stds = []
+    let c = 0
+    while c < cols bounded 4096:
+        let total = 0
+        let i = 0
+        while i < rows bounded 1000000:
+            total += ml_cell(x, i, c)
+            i += 1
+        let mean = ((total / rows) otherwise 0)
+        let var = 0
+        i = 0
+        while i < rows bounded 1000000:
+            let d = (ml_cell(x, i, c) - mean)
+            var += (d * d)
+            i += 1
+        let sd = sqrt(((var / rows) otherwise 0))
+        means += [mean]
+        stds += [sd]
+        c += 1
+    return StandardScaler(means: means, stds: stds)
+
+action standard_scaler_transform(x, sc: StandardScaler) -> list:
+    let rows = ml_rows(x)
+    let cols = ml_cols(x)
+    let out = []
+    let i = 0
+    while i < rows bounded 1000000:
+        let r = []
+        let c = 0
+        while c < cols bounded 4096:
+            let mean = (((sc).means)[c] otherwise 0)
+            let sd = (((sc).stds)[c] otherwise 0)
+            let scale = sd
+            if not (scale > 0):
+                scale = 1
+            let centred = (ml_cell(x, i, c) - mean)
+            r += [((centred / scale) otherwise 0)]
+            c += 1
+        out += [r]
+        i += 1
+    return out
+
+action minmax_scaler_fit(x) -> MinMaxScaler:
+    let rows = ml_rows(x)
+    let cols = ml_cols(x)
+    let lows = []
+    let highs = []
+    let c = 0
+    while c < cols bounded 4096:
+        let lo = 0
+        let hi = 0
+        if rows > 0:
+            lo = ml_cell(x, 0, c)
+            hi = lo
+        let i = 0
+        while i < rows bounded 1000000:
+            let v = ml_cell(x, i, c)
+            if v < lo:
+                lo = v
+            if v > hi:
+                hi = v
+            i += 1
+        lows += [lo]
+        highs += [hi]
+        c += 1
+    return MinMaxScaler(lows: lows, highs: highs)
+
+action minmax_scaler_transform(x, sc: MinMaxScaler) -> list:
+    let rows = ml_rows(x)
+    let cols = ml_cols(x)
+    let out = []
+    let i = 0
+    while i < rows bounded 1000000:
+        let r = []
+        let c = 0
+        while c < cols bounded 4096:
+            let lo = (((sc).lows)[c] otherwise 0)
+            let hi = (((sc).highs)[c] otherwise 0)
+            let width = (hi - lo)
+            let v = 0
+            if width > 0:
+                v = (((ml_cell(x, i, c) - lo) / width) otherwise 0)
+            r += [v]
+            c += 1
+        out += [r]
+        i += 1
+    return out
+
+action one_hot(index, classes) -> list:
+    let n = floor(classes)
+    if n < 0:
+        n = 0
+    if n > 4096:
+        n = 4096
+    let out = []
+    let i = 0
+    while i < n bounded 4096:
+        let v = 0
+        if i == index:
+            v = 1
+        out += [v]
+        i += 1
+    return out
+
+action train_test_split_indices(n, test_frac, seed) -> list:
+    let count = floor(n)
+    if count < 0:
+        count = 0
+    if count > 20000:
+        count = 20000
+    let frac = test_frac
+    if not (frac >= 0):
+        frac = 0
+    if frac > 1:
+        frac = 1
+    let perm = ml_permutation(count, seed)
+    let held = round((frac * count))
+    if held < 0:
+        held = 0
+    if held > count:
+        held = count
+    let train = []
+    let test = []
+    let i = 0
+    while i < count bounded 20000:
+        let idx = ((perm)[i] otherwise 0)
+        if i < held:
+            test += [idx]
+        else:
+            train += [idx]
+        i += 1
+    return [train, test]
+
+action kfold_indices(n, k) -> list:
+    let count = floor(n)
+    if count < 0:
+        count = 0
+    if count > 20000:
+        count = 20000
+    let folds = floor(k)
+    if folds < 1:
+        folds = 1
+    if (folds > count) and (count > 0):
+        folds = count
+    if folds > 20000:
+        folds = 20000
+    let base = floor(((count / folds) otherwise 0))
+    let extra = (count - (base * folds))
+    let out = []
+    let cursor = 0
+    let f = 0
+    while f < folds bounded 20000:
+        let size = base
+        if f < extra:
+            size += 1
+        let fold = []
+        let i = 0
+        while i < size bounded 20000:
+            fold += [cursor]
+            cursor += 1
+            i += 1
+        out += [fold]
+        f += 1
+    return out
+
+action ml_gd_least_squares(a, y, penalty, n) -> list:
+    let d = ml_cols(a)
+    let w = ml_zeros(d)
+    let frob = 0
+    let i = 0
+    while i < n bounded 1000000:
+        let j = 0
+        while j < d bounded 4096:
+            let v = ml_cell(a, i, j)
+            frob += (v * v)
+            j += 1
+        i += 1
+    let scale = ((frob / n) otherwise 0)
+    let lr = 0.5
+    if scale > 0:
+        lr = ((1 / (2 * scale)) otherwise 0.5)
+    let steps = 3000
+    let step = 0
+    while step < steps bounded 3000:
+        let grad = ml_zeros(d)
+        i = 0
+        while i < n bounded 1000000:
+            let pred = 0
+            let j2 = 0
+            while j2 < d bounded 4096:
+                pred += (ml_cell(a, i, j2) * ((w)[j2] otherwise 0))
+                j2 += 1
+            let err = (pred - ((y)[i] otherwise 0))
+            let j3 = 0
+            while j3 < d bounded 4096:
+                let cur = ((grad)[j3] otherwise 0)
+                let piece = ((2 * err * ml_cell(a, i, j3) / n) otherwise 0)
+                grad = vector_set(grad, j3, (cur + piece))
+                j3 += 1
+            i += 1
+        let j4 = 0
+        while j4 < d bounded 4096:
+            let g = ((grad)[j4] otherwise 0)
+            if j4 > 0:
+                g += (2 * penalty * ((w)[j4] otherwise 0))
+            w = vector_set(w, j4, (((w)[j4] otherwise 0) - (lr * g)))
+            j4 += 1
+        step += 1
+    return w
+
+action ml_solve_normal(a, y, penalty, n) -> list:
+    let d = ml_cols(a)
+    let am = matrix_from_rows(a)
+    let at = matrix_transpose(am)
+    let ata = matrix_multiply(at, am)
+    let reg = matrix_zeros(d, d)
+    let k = 0
+    while k < d bounded 4096:
+        if (k > 0) and (penalty > 0):
+            reg = matrix_set(reg, k, k, penalty)
+        k += 1
+    let system = matrix_add(ata, reg)
+    let inv = matrix_inverse(system)
+    if not (inv).ok:
+        return ml_gd_least_squares(a, y, penalty, n)
+    let yrows = []
+    let i = 0
+    while i < n bounded 1000000:
+        yrows += [[((y)[i] otherwise 0)]]
+        i += 1
+    let ym = matrix_from_rows(yrows)
+    let rhs = matrix_multiply(at, ym)
+    let sol = matrix_multiply((inv).matrix, rhs)
+    let out = []
+    i = 0
+    while i < d bounded 4096:
+        out += [matrix_get(sol, i, 0)]
+        i += 1
+    return out
+
+action ols_fit(x, y) -> list:
+    let n = ml_rows(x)
+    if n == 0:
+        return [0]
+    return ml_solve_normal(ml_design(x), y, 0, n)
+
+action ridge_fit(x, y, lambda) -> list:
+    let n = ml_rows(x)
+    if n == 0:
+        return [0]
+    let penalty = lambda
+    if not (penalty > 0):
+        penalty = 0
+    return ml_solve_normal(ml_design(x), y, penalty, n)
+
+action logistic_fit(x, y, lr, steps) -> list:
+    let n = ml_rows(x)
+    let a = ml_design(x)
+    let d = ml_cols(a)
+    let w = ml_zeros(d)
+    if n == 0:
+        return w
+    let rate = lr
+    if not (rate > 0):
+        rate = 0.1
+    let rounds = floor(steps)
+    if rounds < 0:
+        rounds = 0
+    if rounds > 100000:
+        rounds = 100000
+    let step = 0
+    while step < rounds bounded 100000:
+        let grad = ml_zeros(d)
+        let i = 0
+        while i < n bounded 1000000:
+            let z = 0
+            let j = 0
+            while j < d bounded 4096:
+                z += (ml_cell(a, i, j) * ((w)[j] otherwise 0))
+                j += 1
+            let p = ml_sigmoid(z)
+            let err = (p - ((y)[i] otherwise 0))
+            j = 0
+            while j < d bounded 4096:
+                let cur = ((grad)[j] otherwise 0)
+                grad = vector_set(grad, j, (cur + (err * ml_cell(a, i, j))))
+                j += 1
+            i += 1
+        let jj = 0
+        while jj < d bounded 4096:
+            let g = ((((grad)[jj] otherwise 0) / n) otherwise 0)
+            w = vector_set(w, jj, (((w)[jj] otherwise 0) - (rate * g)))
+            jj += 1
+        step += 1
+    return w
+
+action ml_fill(count, value) -> list:
+    let n = floor(count)
+    if n < 0:
+        n = 0
+    if n > 100000:
+        n = 100000
+    let out = []
+    let i = 0
+    while i < n bounded 100000:
+        out += [value]
+        i += 1
+    return out
+
+action kmeans_fit(points, k, iters, seed) -> KMeansModel:
+    let n = ml_rows(points)
+    let d = ml_cols(points)
+    if (n == 0) or (d == 0):
+        return KMeansModel(centroids: [], assignments: [])
+    let want = floor(k)
+    if want < 1:
+        want = 1
+    if want > n:
+        want = n
+    let perm = ml_permutation(n, seed)
+    let centroids = []
+    let c = 0
+    while c < want bounded 4096:
+        let idx = ((perm)[c] otherwise 0)
+        let row = []
+        let j = 0
+        while j < d bounded 4096:
+            row += [ml_cell(points, idx, j)]
+            j += 1
+        centroids += [row]
+        c += 1
+    let rounds = floor(iters)
+    if rounds < 0:
+        rounds = 0
+    if rounds > 100000:
+        rounds = 100000
+    let sentinel = (0 - 1000)
+    let assignments = ml_fill(n, sentinel)
+    let change = 1
+    let round_i = 0
+    while (round_i < rounds) and (change == 1) bounded 100000:
+        change = 0
+        let i = 0
+        while i < n bounded 1000000:
+            let best = 0
+            let bestd = (0 - 1)
+            let c2 = 0
+            while c2 < want bounded 4096:
+                let dist = 0
+                let j2 = 0
+                while j2 < d bounded 4096:
+                    let diff = (ml_cell(points, i, j2) - ml_cell(centroids, c2, j2))
+                    dist += (diff * diff)
+                    j2 += 1
+                if (bestd < 0) or (dist < bestd):
+                    bestd = dist
+                    best = c2
+                c2 += 1
+            let prev = ((assignments)[i] otherwise sentinel)
+            if prev != best:
+                change = 1
+            assignments = vector_set(assignments, i, best)
+            i += 1
+        let c3 = 0
+        while c3 < want bounded 4096:
+            let sums = ml_zeros(d)
+            let members = 0
+            let i2 = 0
+            while i2 < n bounded 1000000:
+                let a2 = ((assignments)[i2] otherwise sentinel)
+                if a2 == c3:
+                    let j3 = 0
+                    while j3 < d bounded 4096:
+                        let cur = ((sums)[j3] otherwise 0)
+                        sums = vector_set(sums, j3, (cur + ml_cell(points, i2, j3)))
+                        j3 += 1
+                    members += 1
+                i2 += 1
+            if members > 0:
+                let j4 = 0
+                while j4 < d bounded 4096:
+                    let mean = ((((sums)[j4] otherwise 0) / members) otherwise 0)
+                    centroids = ml_set_cell(centroids, c3, j4, mean)
+                    j4 += 1
+            c3 += 1
+        round_i += 1
+    return KMeansModel(centroids: centroids, assignments: assignments)
+
+action knn_predict(train_x, train_y, query, k) -> num:
+    let n = ml_rows(train_x)
+    if n == 0:
+        return 0
+    let want = floor(k)
+    if want < 1:
+        want = 1
+    if want > n:
+        want = n
+    let dists = []
+    let i = 0
+    while i < n bounded 1000000:
+        let row = ml_row_at(train_x, i)
+        dists += [vec_euclidean_distance(row, query)]
+        i += 1
+    let used = ml_fill(n, 0)
+    let chosen = []
+    let s = 0
+    while s < want bounded 4096:
+        let best = (0 - 1)
+        let bestd = 0
+        i = 0
+        while i < n bounded 1000000:
+            let taken = ((used)[i] otherwise 0)
+            if taken == 0:
+                let dd = ((dists)[i] otherwise 0)
+                if (best < 0) or (dd < bestd):
+                    bestd = dd
+                    best = i
+            i += 1
+        if best < 0:
+            s = want
+        else:
+            used = vector_set(used, best, 1)
+            chosen += [best]
+            s += 1
+    let winner = 0
+    let wcount = 0
+    let ci = 0
+    while ci < len(chosen) bounded 4096:
+        let idx = ((chosen)[ci] otherwise 0)
+        let label = ((train_y)[idx] otherwise 0)
+        let votes = 0
+        let cj = 0
+        while cj < len(chosen) bounded 4096:
+            let idx2 = ((chosen)[cj] otherwise 0)
+            let other = ((train_y)[idx2] otherwise 0)
+            if other == label:
+                votes += 1
+            cj += 1
+        if votes > wcount:
+            wcount = votes
+            winner = label
+        ci += 1
+    return winner
+
+action ml_covariance(x) -> list:
+    let n = ml_rows(x)
+    let d = ml_cols(x)
+    let means = ml_zeros(d)
+    let c = 0
+    while c < d bounded 4096:
+        let total = 0
+        let i = 0
+        while i < n bounded 1000000:
+            total += ml_cell(x, i, c)
+            i += 1
+        let mean = ((total / n) otherwise 0)
+        means = vector_set(means, c, mean)
+        c += 1
+    let cov = []
+    let r = 0
+    while r < d bounded 4096:
+        let row = []
+        let cc = 0
+        while cc < d bounded 4096:
+            let total = 0
+            let mr = ((means)[r] otherwise 0)
+            let mc = ((means)[cc] otherwise 0)
+            let i2 = 0
+            while i2 < n bounded 1000000:
+                let dr = (ml_cell(x, i2, r) - mr)
+                let dc = (ml_cell(x, i2, cc) - mc)
+                total += (dr * dc)
+                i2 += 1
+            row += [((total / n) otherwise 0)]
+            cc += 1
+        cov += [row]
+        r += 1
+    return cov
+
+action ml_max_abs(rows) -> num:
+    let best = 0
+    for row in rows:
+        for x in row:
+            let ax = x
+            if ax < 0:
+                ax = (0 - ax)
+            if ax > best:
+                best = ax
+    return best
+
+action ml_lcg_vector(d, seed) -> list:
+    let out = []
+    let s = ml_lcg_seed(seed)
+    let i = 0
+    while i < d bounded 4096:
+        s = ml_lcg_next(s)
+        let u = ml_lcg_unit(s)
+        out += [(u - 0.5)]
+        i += 1
+    return out
+
+action ml_canonical_sign(v) -> list:
+    let best = 0
+    let bestv = 0
+    let i = 0
+    for x in v:
+        let ax = x
+        if ax < 0:
+            ax = (0 - ax)
+        if ax > bestv:
+            bestv = ax
+            best = i
+        i += 1
+    let lead = ((v)[best] otherwise 0)
+    if lead < 0:
+        return ml_vec_scale(v, (0 - 1))
+    return v
+
+action ml_basis_vector(d, i) -> list:
+    let out = []
+    let n = floor(d)
+    if n < 1:
+        n = 1
+    let at = ((i % n) otherwise 0)
+    if at < 0:
+        at += n
+    let k = 0
+    while k < n bounded 4096:
+        let v = 0
+        if k == at:
+            v = 1
+        out += [v]
+        k += 1
+    return out
+
+action ml_orthogonalize(v, basis) -> list:
+    let out = v
+    for b in basis:
+        let weight = vec_dot(out, b)
+        let proj = ml_vec_scale(b, weight)
+        let next = []
+        let i = 0
+        for x in out:
+            next += [(x - ((proj)[i] otherwise 0))]
+            i += 1
+        out = next
+    return out
+
+action pca_power_iter(x, components, iters) -> PcaModel:
+    let n = ml_rows(x)
+    let d = ml_cols(x)
+    if (n == 0) or (d == 0):
+        return PcaModel(components: [], eigenvalues: [])
+    let want = floor(components)
+    if want < 1:
+        want = 1
+    if want > d:
+        want = d
+    let rounds = floor(iters)
+    if rounds < 1:
+        rounds = 1
+    if rounds > 100000:
+        rounds = 100000
+    let cov = ml_covariance(x)
+    let scale = ml_max_abs(cov)
+    let cutoff = (scale * 0.000000000001)
+    let comps = []
+    let values = []
+    let c = 0
+    while c < want bounded 4096:
+        let v = ml_orthogonalize(ml_lcg_vector(d, (c + 101)), comps)
+        let start = vec_norm(v)
+        if not (start > 0):
+            v = ml_orthogonalize(ml_basis_vector(d, c), comps)
+            start = vec_norm(v)
+        if start > 0:
+            let inv = ((1 / start) otherwise 0)
+            v = ml_vec_scale(v, inv)
+        let step = 0
+        let live = 1
+        while (step < rounds) and (live == 1) bounded 100000:
+            let w = ml_orthogonalize(ml_matvec(cov, v), comps)
+            let norm = vec_norm(w)
+            if not (norm > cutoff):
+                live = 0
+            else:
+                let inv = ((1 / norm) otherwise 0)
+                v = ml_vec_scale(w, inv)
+                step += 1
+        v = ml_orthogonalize(v, comps)
+        let final = vec_norm(v)
+        if final > 0:
+            let inv = ((1 / final) otherwise 0)
+            v = ml_vec_scale(v, inv)
+        let cv = ml_matvec(cov, v)
+        let lambda = vec_dot(v, cv)
+        v = ml_canonical_sign(v)
+        comps += [v]
+        values += [lambda]
+        let r = 0
+        while r < d bounded 4096:
+            let cc = 0
+            while cc < d bounded 4096:
+                let cur = ml_cell(cov, r, cc)
+                let vr = ((v)[r] otherwise 0)
+                let vc = ((v)[cc] otherwise 0)
+                cov = ml_set_cell(cov, r, cc, (cur - (lambda * vr * vc)))
+                cc += 1
+            r += 1
+        c += 1
+    return PcaModel(components: comps, eigenvalues: values)
+
+record TreeParams:
+    max_depth: number
+    min_samples: number
+    task: number
+    mtry: number
+
+record TreeModel:
+    root: list
+    task: number
+    depth: number
+
+record ForestModel:
+    trees: list
+    task: number
+
+action ml_tree_params(max_depth, min_samples, task, mtry) -> TreeParams:
+    let depth = floor(max_depth)
+    if depth < 0:
+        depth = 0
+    if depth > 40:
+        depth = 40
+    let rows = floor(min_samples)
+    if rows < 1:
+        rows = 1
+    let kind = floor(task)
+    if kind != 1:
+        kind = 0
+    let width = floor(mtry)
+    if width < 1:
+        width = 1
+    return TreeParams(max_depth: depth, min_samples: rows, task: kind, mtry: width)
+
+action ml_tree_positions(n) -> list:
+    let count = floor(n)
+    if count < 0:
+        count = 0
+    if count > 1000000:
+        count = 1000000
+    let out = []
+    let i = 0
+    while i < count bounded 1000000:
+        out += [i]
+        i += 1
+    return out
+
+action ml_tree_mean(y, indices) -> num:
+    let n = len(indices)
+    if n == 0:
+        return 0
+    let total = 0
+    for idx in indices:
+        total += ((y)[idx] otherwise 0)
+    return ((total / n) otherwise 0)
+
+action ml_tree_variance(y, indices) -> num:
+    let n = len(indices)
+    if n == 0:
+        return 0
+    let mean = ml_tree_mean(y, indices)
+    let total = 0
+    for idx in indices:
+        let d = (((y)[idx] otherwise 0) - mean)
+        total += (d * d)
+    return ((total / n) otherwise 0)
+
+action ml_tree_gini(y, indices) -> num:
+    let n = len(indices)
+    if n == 0:
+        return 0
+    let squares = 0
+    let labels = []
+    for idx in indices:
+        let label = ((y)[idx] otherwise 0)
+        let known = 0
+        for seen in labels:
+            if seen == label:
+                known = 1
+        if known == 0:
+            labels += [label]
+            let count = 0
+            for other in indices:
+                if ((y)[other] otherwise 0) == label:
+                    count += 1
+            let p = ((count / n) otherwise 0)
+            squares += (p * p)
+    return (1 - squares)
+
+action ml_tree_impurity(y, indices, task) -> num:
+    if task == 1:
+        return ml_tree_variance(y, indices)
+    return ml_tree_gini(y, indices)
+
+action ml_tree_majority(y, indices) -> num:
+    let best = 0
+    let best_count = 0
+    let first = 1
+    for idx in indices:
+        let label = ((y)[idx] otherwise 0)
+        let count = 0
+        for other in indices:
+            if ((y)[other] otherwise 0) == label:
+                count += 1
+        if first == 1:
+            first = 0
+            best = label
+            best_count = count
+        elif count > best_count:
+            best = label
+            best_count = count
+        elif (count == best_count) and (label < best):
+            best = label
+            best_count = count
+    return best
+
+action ml_tree_sorted(vals) -> list:
+    let out = vals
+    let n = len(out)
+    let i = 0
+    while i < n bounded 1000000:
+        let best = i
+        let j = (i + 1)
+        while j < n bounded 1000000:
+            let bestv = ((out)[best] otherwise 0)
+            let jv = ((out)[j] otherwise 0)
+            if jv < bestv:
+                best = j
+            j += 1
+        if best != i:
+            let a = ((out)[i] otherwise 0)
+            let b = ((out)[best] otherwise 0)
+            out = vector_set(out, i, b)
+            out = vector_set(out, best, a)
+        i += 1
+    return out
+
+action ml_tree_feature_subset(d, mtry, node_seed) -> list:
+    let width = floor(d)
+    if width < 0:
+        width = 0
+    if width == 0:
+        return []
+    let want = floor(mtry)
+    if want < 1:
+        want = 1
+    if want > width:
+        want = width
+    let perm = ml_permutation(width, node_seed)
+    let chosen = []
+    let j = 0
+    while j < want bounded 4096:
+        let f = ((perm)[j] otherwise 0)
+        chosen += [f]
+        j += 1
+    let out = []
+    let c = 0
+    while c < width bounded 4096:
+        let hit = 0
+        for f2 in chosen:
+            if f2 == c:
+                hit = 1
+        if hit == 1:
+            out += [c]
+        c += 1
+    return out
+
+action ml_tree_split_gain(x, y, indices, c, t, parent, task, min_samples) -> num:
+    let left = []
+    let right = []
+    for idx in indices:
+        if ml_cell(x, idx, c) <= t:
+            left += [idx]
+        else:
+            right += [idx]
+    let nl = len(left)
+    let nr = len(right)
+    if (nl < 1) or (nr < 1):
+        return (0 - 1)
+    if (nl < min_samples) or (nr < min_samples):
+        return (0 - 1)
+    let n = len(indices)
+    let il = ml_tree_impurity(y, left, task)
+    let ir = ml_tree_impurity(y, right, task)
+    let weighted = ((((nl * il) + (nr * ir)) / n) otherwise 0)
+    return (parent - weighted)
+
+action ml_tree_build(x, y, indices, depth, p: TreeParams, node_seed) -> list:
+    recursion bounded 200
+    let n = len(indices)
+    let value = 0
+    if (p).task == 1:
+        value = ml_tree_mean(y, indices)
+    else:
+        value = ml_tree_majority(y, indices)
+    let leaf_node = [1, value, 0, 0, [], []]
+    if n == 0:
+        return leaf_node
+    if depth >= (p).max_depth:
+        return leaf_node
+    if n < (2 * (p).min_samples):
+        return leaf_node
+    let parent = ml_tree_impurity(y, indices, (p).task)
+    let features = ml_tree_feature_subset(ml_cols(x), (p).mtry, node_seed)
+    let best_gain = 0
+    let best_c = (0 - 1)
+    let best_t = 0
+    for c in features:
+        let raw = []
+        for idx in indices:
+            raw += [ml_cell(x, idx, c)]
+        let ordered = ml_tree_sorted(raw)
+        let m = len(ordered)
+        let j = 0
+        while (j + 1) < m bounded 1000000:
+            let a = ((ordered)[j] otherwise 0)
+            let b = ((ordered)[(j + 1)] otherwise 0)
+            if b > a:
+                let t = (((a + b) / 2) otherwise 0)
+                let gain = ml_tree_split_gain(x, y, indices, c, t, parent, (p).task, (p).min_samples)
+                if gain > best_gain:
+                    best_gain = gain
+                    best_c = c
+                    best_t = t
+            j += 1
+    if best_c < 0:
+        return leaf_node
+    if not (best_gain > 0.000000000001):
+        return leaf_node
+    let left = []
+    let right = []
+    for idx2 in indices:
+        if ml_cell(x, idx2, best_c) <= best_t:
+            left += [idx2]
+        else:
+            right += [idx2]
+    let left_seed = ml_lcg_next(node_seed)
+    let right_seed = ml_lcg_next(left_seed)
+    let left_node = ml_tree_build(x, y, left, (depth + 1), p, left_seed)
+    let right_node = ml_tree_build(x, y, right, (depth + 1), p, right_seed)
+    return [0, value, best_c, best_t, left_node, right_node]
+
+action ml_tree_node_predict(node, row) -> num:
+    recursion bounded 200
+    let leaf = ((node)[0] otherwise 1)
+    if leaf == 1:
+        let stored = ((node)[1] otherwise 0)
+        return stored
+    let c = ((node)[2] otherwise 0)
+    let t = ((node)[3] otherwise 0)
+    let at = floor(c)
+    let v = ((row)[at] otherwise 0)
+    let left = ((node)[4] otherwise [])
+    let right = ((node)[5] otherwise [])
+    if v <= t:
+        return ml_tree_node_predict(left, row)
+    return ml_tree_node_predict(right, row)
+
+action ml_tree_collect_rules(node, out) -> list:
+    recursion bounded 200
+    let acc = out
+    let leaf = ((node)[0] otherwise 1)
+    if leaf == 0:
+        let c = ((node)[2] otherwise 0)
+        let t = ((node)[3] otherwise 0)
+        acc += [[c, t]]
+        let left = ((node)[4] otherwise [])
+        let right = ((node)[5] otherwise [])
+        acc = ml_tree_collect_rules(left, acc)
+        acc = ml_tree_collect_rules(right, acc)
+    return acc
+
+action tree_fit(x, y, max_depth, min_samples, task) -> TreeModel:
+    let kind = floor(task)
+    if kind != 1:
+        kind = 0
+    let p = ml_tree_params(max_depth, min_samples, kind, ml_cols(x))
+    let indices = ml_tree_positions(ml_rows(x))
+    let root = ml_tree_build(x, y, indices, 0, p, 1)
+    return TreeModel(root: root, task: (p).task, depth: (p).max_depth)
+
+action tree_predict(model: TreeModel, x) -> list:
+    let out = []
+    for row in x:
+        out += [ml_tree_node_predict((model).root, row)]
+    return out
+
+action tree_rules(model: TreeModel) -> list:
+    return ml_tree_collect_rules((model).root, [])
+
+action ml_tree_bootstrap(n, tree_seed) -> list:
+    let count = floor(n)
+    if count < 0:
+        count = 0
+    if count > 1000000:
+        count = 1000000
+    let out = []
+    let s = ml_lcg_seed(tree_seed)
+    let i = 0
+    while i < count bounded 1000000:
+        s = ml_lcg_next(s)
+        let u = ml_lcg_unit(s)
+        let idx = floor((u * count))
+        if idx < 0:
+            idx = 0
+        if idx > (count - 1):
+            idx = (count - 1)
+        out += [idx]
+        i += 1
+    return out
+
+action ml_tree_vote(labels) -> num:
+    return ml_tree_majority(labels, ml_tree_positions(len(labels)))
+
+action random_forest_fit(x, y, n_trees, max_depth, min_samples, task, seed) -> ForestModel:
+    let n = ml_rows(x)
+    let d = ml_cols(x)
+    let want = floor(n_trees)
+    if want < 1:
+        want = 1
+    if want > 256:
+        want = 256
+    let mtry = floor(sqrt(d))
+    if mtry < 1:
+        mtry = 1
+    if (d > 0) and (mtry > d):
+        mtry = d
+    let kind = floor(task)
+    if kind != 1:
+        kind = 0
+    let p = ml_tree_params(max_depth, min_samples, kind, mtry)
+    let trees = []
+    let t = 0
+    while t < want bounded 256:
+        let tree_seed = ml_lcg_seed((seed + (7919 * (t + 1))))
+        let sample = ml_tree_bootstrap(n, tree_seed)
+        let root_seed = ml_lcg_next(tree_seed)
+        trees += [ml_tree_build(x, y, sample, 0, p, root_seed)]
+        t += 1
+    return ForestModel(trees: trees, task: (p).task)
+
+action random_forest_tree_predict(model: ForestModel, x, index) -> list:
+    let count = len((model).trees)
+    if count == 0:
+        return []
+    let i = floor(index)
+    if i < 0:
+        i = 0
+    if i > (count - 1):
+        i = (count - 1)
+    let root = (((model).trees)[i] otherwise [])
+    let out = []
+    for row in x:
+        out += [ml_tree_node_predict(root, row)]
+    return out
+
+action random_forest_predict(model: ForestModel, x) -> list:
+    let count = len((model).trees)
+    let out = []
+    for row in x:
+        if count == 0:
+            out += [0]
+        else:
+            let votes = []
+            for root in (model).trees:
+                votes += [ml_tree_node_predict(root, row)]
+            if (model).task == 1:
+                let total = 0
+                for v in votes:
+                    total += v
+                out += [((total / count) otherwise 0)]
+            else:
+                out += [ml_tree_vote(votes)]
+    return out
+
+action ml_clip(v, lo, hi) -> num:
+    let x = v
+    if not (x == x):
+        return lo
+    if x < lo:
+        x = lo
+    if x > hi:
+        x = hi
+    return x
+
+action mse(actual, predicted) -> num:
+    let n = len(actual)
+    if len(predicted) < n:
+        n = len(predicted)
+    if n == 0:
+        return 0
+    let total = 0
+    let i = 0
+    while i < n bounded 1000000:
+        let d = (((actual)[i] otherwise 0) - ((predicted)[i] otherwise 0))
+        total += (d * d)
+        i += 1
+    return ((total / n) otherwise 0)
+
+action mae(actual, predicted) -> num:
+    let n = len(actual)
+    if len(predicted) < n:
+        n = len(predicted)
+    if n == 0:
+        return 0
+    let total = 0
+    let i = 0
+    while i < n bounded 1000000:
+        let d = (((actual)[i] otherwise 0) - ((predicted)[i] otherwise 0))
+        if d < 0:
+            d = (0 - d)
+        total += d
+        i += 1
+    return ((total / n) otherwise 0)
+
+action r2_score(actual, predicted) -> num:
+    let n = len(actual)
+    if len(predicted) < n:
+        n = len(predicted)
+    if n == 0:
+        return 0
+    let mean = 0
+    let i = 0
+    while i < n bounded 1000000:
+        mean += ((actual)[i] otherwise 0)
+        i += 1
+    mean = ((mean / n) otherwise 0)
+    let ss_res = 0
+    let ss_tot = 0
+    i = 0
+    while i < n bounded 1000000:
+        let a = ((actual)[i] otherwise 0)
+        let d = (a - ((predicted)[i] otherwise 0))
+        let v = (a - mean)
+        ss_res += (d * d)
+        ss_tot += (v * v)
+        i += 1
+    if not (ss_tot > 0):
+        if not (ss_res > 0):
+            return 1
+        return 0
+    return (1 - ((ss_res / ss_tot) otherwise 0))
+
+action accuracy(actual, predicted) -> num:
+    let n = len(actual)
+    if len(predicted) < n:
+        n = len(predicted)
+    if n == 0:
+        return 0
+    let hits = 0
+    let i = 0
+    while i < n bounded 1000000:
+        if ((actual)[i] otherwise 0) == ((predicted)[i] otherwise 0):
+            hits += 1
+        i += 1
+    return ((hits / n) otherwise 0)
+
+action confusion_matrix(actual, predicted) -> list:
+    let n = len(actual)
+    if len(predicted) < n:
+        n = len(predicted)
+    let tn = 0
+    let fp = 0
+    let fn = 0
+    let tp = 0
+    let i = 0
+    while i < n bounded 1000000:
+        let a = ((actual)[i] otherwise 0)
+        let p = ((predicted)[i] otherwise 0)
+        let apos = 0
+        if a == 1:
+            apos = 1
+        let ppos = 0
+        if p == 1:
+            ppos = 1
+        if (apos == 1) and (ppos == 1):
+            tp += 1
+        elif apos == 1:
+            fn += 1
+        elif ppos == 1:
+            fp += 1
+        else:
+            tn += 1
+        i += 1
+    return [[tn, fp], [fn, tp]]
+
+action precision(actual, predicted) -> num:
+    let counts = confusion_matrix(actual, predicted)
+    let row0 = ((counts)[0] otherwise [])
+    let row1 = ((counts)[1] otherwise [])
+    let fp = ((row0)[1] otherwise 0)
+    let tp = ((row1)[1] otherwise 0)
+    let denominator = (tp + fp)
+    if not (denominator > 0):
+        return 0
+    return ((tp / denominator) otherwise 0)
+
+action recall(actual, predicted) -> num:
+    let counts = confusion_matrix(actual, predicted)
+    let row1 = ((counts)[1] otherwise [])
+    let fn = ((row1)[0] otherwise 0)
+    let tp = ((row1)[1] otherwise 0)
+    let denominator = (tp + fn)
+    if not (denominator > 0):
+        return 0
+    return ((tp / denominator) otherwise 0)
+
+action f1_score(actual, predicted) -> num:
+    let counts = confusion_matrix(actual, predicted)
+    let row0 = ((counts)[0] otherwise [])
+    let row1 = ((counts)[1] otherwise [])
+    let fp = ((row0)[1] otherwise 0)
+    let fn = ((row1)[0] otherwise 0)
+    let tp = ((row1)[1] otherwise 0)
+    let denominator = ((2 * tp) + fp + fn)
+    if not (denominator > 0):
+        return 0
+    return ((2 * tp / denominator) otherwise 0)
+
+action log_loss(actual, probability) -> num:
+    let n = len(actual)
+    if len(probability) < n:
+        n = len(probability)
+    if n == 0:
+        return 0
+    let eps = 0.000000000000001
+    let lo = eps
+    let hi = (1 - eps)
+    let total = 0
+    let i = 0
+    while i < n bounded 1000000:
+        let y = ((actual)[i] otherwise 0)
+        let p = ml_clip(((probability)[i] otherwise 0.5), lo, hi)
+        let positive = (y * ml_ln(p))
+        let negative = ((1 - y) * ml_ln((1 - p)))
+        total += (positive + negative)
+        i += 1
+    let mean = ((total / n) otherwise 0)
+    return (0 - mean)

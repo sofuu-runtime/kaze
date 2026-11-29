@@ -1,0 +1,60 @@
+needs memory
+action csv_open(path: text, batch: num, features: num, label: num) -> num:
+    return dataset_csv_open(path, batch, features, label)
+
+action tokens_open(path: text, batch: num, seq: num, width: num) -> num:
+    return dataset_tokens_open(path, batch, seq, width)
+
+action jsonl_open(path: text, batch: num) -> num:
+    return dataset_jsonl_open(path, batch)
+
+action jsonl_tokens_open(path: text, gguf_path: text, batch: num, seq: num, field: text) -> num:
+    return dataset_jsonl_tokens_open(path, gguf_path, batch, seq, field)
+
+action images_open(path: text, batch: num, channels: num, height: num, width: num) -> num:
+    return dataset_images_open(path, batch, channels, height, width)
+
+action next_batch(ds: num) -> bool:
+    return dataset_next(ds)
+
+action batch_x(ds: num) -> tensor<f32,[B,F]>:
+    return dataset_x(ds)
+
+action batch_y(ds: num) -> tensor<f32,[B,C]>:
+    return dataset_y(ds)
+
+action shuffle(ds: num, seed: num) -> bool:
+    return dataset_reset(ds, seed)
+
+action rows(ds: num) -> num:
+    return dataset_rows(ds)
+
+action records(ds: num) -> num:
+    return dataset_records(ds)
+
+action seen(ds: num) -> num:
+    return dataset_seen(ds)
+
+action label_width(ds: num) -> num:
+    return dataset_label_width(ds)
+
+action features(ds: num) -> num:
+    return dataset_features(ds)
+
+action close(ds: num) -> num:
+    return dataset_close(ds)
+
+action error(ds: num) -> text:
+    return dataset_error(ds)
+
+action line(ds: num) -> text:
+    return dataset_line(ds)
+
+action save_checkpoint(path: text, names: list, tensors: list, metadata: text) -> bool:
+    return save_safetensors(path, names, tensors, metadata)
+
+action load_checkpoint(path: text, name: text):
+    return load_safetensors(path, name)
+
+action checkpoint_error() -> text:
+    return safetensors_error()

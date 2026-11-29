@@ -1,0 +1,40 @@
+use "std/lora.kaze"
+use "std/nn.kaze"
+use "std/optim.kaze"
+needs log
+# Frozen base W (random), adapters must learn a correction.
+action main() -> num:
+    let x = param_tensor([1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.5, (0 - 0.5)], [4, 2])
+    let y = param_tensor([3.0, (0 - 1.0), 1.0, 4.0, 6.0, 8.0, 1.0, (0 - 2.0)], [4, 2])
+    let w = param_randn([2, 2], 0.0, 0.5, 3)
+    let ws = tensor_get(w, 0)
+    let ps = lora_init(2, 2, 2, 11)
+    let a = ((ps)[0] otherwise param_zeros([2, 2]))
+    let b = ((ps)[1] otherwise param_zeros([2, 2]))
+    let ma = param_zeros([2, 2])
+    let va = param_zeros([2, 2])
+    let mb = param_zeros([2, 2])
+    let vb = param_zeros([2, 2])
+    let tape = tape_new()
+    let step = 0
+    let first = 0.0
+    let last = 0.0
+    while step < 900 bounded 1000:
+        tape_clear(tape)
+        let ta = tape_watch(tape, a)
+        let tb = tape_watch(tape, b)
+        let pred = lora_linear(tape, x, w, ta, tb, 2.0)
+        let loss = mse(tape, pred, y)
+        if step == 0:
+            first = tensor_get(loss, 0)
+        last = tensor_get(loss, 0)
+        tape_backward(tape, loss)
+        adamw_default(a, tape_grad(tape, ta), ma, va, 0.03, (step + 1))
+        adamw_default(b, tape_grad(tape, tb), mb, vb, 0.03, (step + 1))
+        step += 1
+        tensor_step()
+    let frozen = tensor_get(w, 0)
+    log.info(("first=" + first + " last=" + last + " base_unchanged=" + (ws == frozen)))
+    if (last < (first * 0.05)) and (ws == frozen):
+        return 0
+    return 1

@@ -59,6 +59,9 @@ char *mkdtemp(char *);
 /* The two library entry points.  They are generated C `main` functions whose
  * names are remapped with -Dmain=... by scripts/build-cli.sh. */
 extern int kaze_compiler_main(int argc, char **argv);
+#if defined(KAZE_HAVE_EMBED) && KAZE_HAVE_EMBED
+#include "kaze_embed.h"
+#endif
 #if KAZE_HAVE_VERIFIER
 extern int kaze_verify_main(int argc, char **argv);
 #endif
@@ -170,7 +173,7 @@ static void vec_init(StrVec *v) {
     v->cap = 0;
 }
 
-static void vec_push(StrVec *v, const char *s) {
+static void svec_push(StrVec *v, const char *s) {
     if (v->len + 1 > v->cap) {
         size_t cap = v->cap ? v->cap * 2 : 8;
         v->items = (char **)xrealloc(v->items, cap * sizeof(char *));
@@ -953,8 +956,8 @@ static int bundle_collect_file(Bundler *b, const char *path, const char *cwd, in
         free(real);
         return 0;
     }
-    vec_push(&b->seen, real);
-    vec_push(&b->stack, real);
+    svec_push(&b->seen, real);
+    svec_push(&b->stack, real);
     dir = path_dirname(real);
     buf_init(&src);
     if (read_file(real, &src) != 0) {
@@ -1194,7 +1197,7 @@ static void diagvec_free(DiagVec *d) {
     d->cap = 0;
 }
 
-static void diagvec_push(DiagVec *d, int line, const char *code, const char *msg) {
+static void diagsvec_push(DiagVec *d, int line, const char *code, const char *msg) {
     if (d->len + 1 > d->cap) {
         size_t cap = d->cap ? d->cap * 2 : 8;
         d->items = (Diag *)xrealloc(d->items, cap * sizeof(Diag));
@@ -1291,7 +1294,7 @@ static void parse_diagnostics(const char *text, DiagVec *out) {
             char *copy = (char *)xmalloc(mn + 1);
             memcpy(copy, msg, mn);
             copy[mn] = 0;
-            diagvec_push(out, line, code, copy);
+            diagsvec_push(out, line, code, copy);
             free(copy);
             if (file != NULL) {
                 out->items[out->len - 1].file = file;
@@ -1333,6 +1336,20 @@ static int compiler_emit_c(const char *source, Buf *out) {
     int rc;
     argv[0] = (char *)"kaze";
     argv[1] = (char *)"emit-c";
+    argv[2] = (char *)source;
+    argv[3] = NULL;
+    buf_init(out);
+    rc = run_compiler(argv, out);
+    return rc;
+}
+
+/* emit-c plus the checker in the same invocation: a diagnostic program comes
+ * back as #error instead of C, so a build needs one front-end pass, not two. */
+static int compiler_emit_c_checked(const char *source, Buf *out) {
+    char *argv[5];
+    int rc;
+    argv[0] = (char *)"kaze";
+    argv[1] = (char *)"emit-c-checked";
     argv[2] = (char *)source;
     argv[3] = NULL;
     buf_init(out);
@@ -1472,7 +1489,7 @@ static char *default_output_name(const char *source) {
 }
 
 static void argv_push(StrVec *v, const char *s) {
-    vec_push(v, s);
+    svec_push(v, s);
 }
 
 static void argv_push_owned(StrVec *v, char *s) {
@@ -1511,7 +1528,9 @@ static int materialize_sources(const char *src_dir, Features *f, int want_sitl) 
     static const char *rt_src[] = { "kaze_rt.c", NULL };
     static const char *tensor_src[] = {
         "kaze_tensor.c", "kaze_quant.c", "kaze_gguf.c", "kaze_llama.c",
-        "kaze_tokenizer.c", "kaze_autograd.c", NULL
+        "kaze_tokenizer.c", "kaze_autograd.c",
+        "kaze_gemm_avx2.c", "kaze_dataset.c", "kaze_safetensors.c",
+        "kaze_gpu.c", NULL
     };
     static const char *sitl_src[] = { "kaze_mavlink.c", NULL };
     static const char *blas_src[] = { "kaze_blas.c", NULL };
@@ -1566,6 +1585,25 @@ static void push_cc_compile_flags(StrVec *args, const char *cc, const BuildOpts 
     if (want_metal || opts->metal) argv_push(args, "-DKAZE_GPU_METAL");
 }
 
+/* The Metal training kernels are Objective-C over the Metal framework, so the
+ * GPU opt-in only means anything on a host that can build them. */
+static int metal_supported(void) {
+#if defined(__APPLE__)
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+/* KAZE_GPU=1 opts a run into the Metal kernels. The module has to be linked for
+ * the hook table to be filled, so a requested run counts as a request for the
+ * Metal runtime wherever it can be built. */
+static int metal_requested(const Features *f, const BuildOpts *opts) {
+    const char *on = getenv("KAZE_GPU");
+    if (f->metal || opts->metal) return 1;
+    return on != NULL && on[0] != 0 && !(on[0] == '0' && on[1] == 0) && metal_supported();
+}
+
 static void push_runtime_libs(StrVec *args, const char *libdir, const char *src_dir,
                               Features *features, int want_sitl, int use_archives,
                               const BuildOpts *opts) {
@@ -1580,7 +1618,9 @@ static void push_runtime_libs(StrVec *args, const char *libdir, const char *src_
         static const char *rt_src[] = { "kaze_rt.c", NULL };
         static const char *tensor_src[] = {
             "kaze_tensor.c", "kaze_quant.c", "kaze_gguf.c", "kaze_llama.c",
-            "kaze_tokenizer.c", "kaze_autograd.c", NULL
+            "kaze_tokenizer.c", "kaze_autograd.c",
+        "kaze_gemm_avx2.c", "kaze_dataset.c", "kaze_safetensors.c",
+        "kaze_gpu.c", NULL
         };
         if (features->tensor) {
             for (i = 0; tensor_src[i] != NULL; i++) {
@@ -1596,11 +1636,13 @@ static void push_runtime_libs(StrVec *args, const char *libdir, const char *src_
     argv_push(args, "-lm");
     if (features->http) argv_push(args, "-lcurl");
     if (features->parallel || features->tensor) argv_push(args, "-pthread");
-    if (features->metal || opts->metal) {
+    if (metal_requested(features, opts)) {
         argv_push(args, "-framework");
         argv_push(args, "Metal");
         argv_push(args, "-framework");
         argv_push(args, "Foundation");
+        argv_push(args, "-framework");
+        argv_push(args, "MetalPerformanceShaders");
     }
     if (features->blas) {
 #if defined(__APPLE__)
@@ -1632,6 +1674,15 @@ static int prepare_include_dir(const char *tmpdir, int want_sitl, int want_metal
     }
     /* The emitted program textually includes the SITL host when
      * -DKAZE_SITL_LINK is set; keep the fragment beside the headers. */
+    /* The dataset and checkpoint builtins are backed by two extra C modules.
+     * They are materialised beside the headers so a generated program that uses
+     * them links; a build that does not uses neither. */
+    if (embedded_write(inc_dir, "kaze_dataset.c") != 0 ||
+        embedded_write(inc_dir, "kaze_safetensors.c") != 0) {
+        fprintf(stderr, "kaze: cannot materialise the dataset runtime\n");
+        free(inc_dir);
+        return -1;
+    }
     if (want_sitl && embedded_write(inc_dir, "kaze_sitl_client.c") != 0) {
         fprintf(stderr, "kaze: cannot materialise the SITL client\n");
         free(inc_dir);
@@ -1649,11 +1700,15 @@ static int link_program_inputs(const StrVec *inputs, const char *tmpdir, const c
     char *libdir = find_lib_dir();
     int use_archives;
     int want_sitl = opts->sitl || getenv("KAZE_SITL") != NULL;
-    int want_metal = features->metal || opts->metal;
+    /* KAZE_GPU=1 opts a run into the Metal kernels; the module has to be
+     * linked for the hook table to be filled, so it is treated as a request
+     * for the Metal runtime on the hosts that can build it. */
+    int want_metal = metal_requested(features, opts);
     const char *cc = compiler_cc(opts);
     StrVec args;
     size_t i;
     int rc;
+    char *gpu_input = NULL;
 
     if (inc_dir == NULL) {
         if (prepare_include_dir(tmpdir, want_sitl, want_metal, &inc_dir) != 0) {
@@ -1672,6 +1727,17 @@ static int link_program_inputs(const StrVec *inputs, const char *tmpdir, const c
         free(metal_m);
     }
 
+    /* The Metal kernels live in an Objective-C translation unit that is not part
+     * of any archive, because only a run that opted into the GPU needs it. */
+    if (want_metal) {
+        char *metal_m = path_join(tmpdir, "kaze_metal.m");
+        if (is_regular(metal_m)) {
+            gpu_input = metal_m;
+        } else {
+            free(metal_m);
+        }
+    }
+
     use_archives = archives_ready(libdir, features, want_sitl);
     if (!use_archives) {
         if (mkdir_p(src_dir) != 0 || materialize_sources(src_dir, features, want_sitl) != 0) {
@@ -1686,6 +1752,7 @@ static int link_program_inputs(const StrVec *inputs, const char *tmpdir, const c
     vec_init(&args);
     push_cc_compile_flags(&args, cc, opts, inc_dir, want_sitl, features->metal);
     for (i = 0; i < inputs->len; i++) argv_push(&args, inputs->items[i]);
+    if (gpu_input != NULL) argv_push(&args, gpu_input);
     push_runtime_libs(&args, libdir, src_dir, features, want_sitl, use_archives, opts);
     argv_push(&args, "-o");
     argv_push(&args, output);
@@ -1705,6 +1772,7 @@ static int link_program_inputs(const StrVec *inputs, const char *tmpdir, const c
         vec_init(&args);
         push_cc_compile_flags(&args, cc, opts, inc_dir, want_sitl, features->metal);
         for (i = 0; i < inputs->len; i++) argv_push(&args, inputs->items[i]);
+        if (gpu_input != NULL) argv_push(&args, gpu_input);
         push_runtime_libs(&args, libdir, src_dir, features, want_sitl, 0, opts);
         argv_push(&args, "-o");
         argv_push(&args, output);
@@ -2137,15 +2205,21 @@ static int build_source_cached(const char *source, const BuildOpts *opts, const 
 static int build_source_ex(const char *source, const BuildOpts *opts, const char *tmpdir,
                            const char *output, int allow_cache, BuildStats *stats) {
     Buf diag;
-    int check_rc;
+    int rc;
     if (stats != NULL) memset(stats, 0, sizeof *stats);
 
     /* The checker is part of compilation: refuse a program with a hard
      * diagnostic rather than compiling whatever the parser recovered. The
-     * compiler resolves imports itself, so the entry path goes in unchanged. */
+     * compiler resolves imports itself, so the entry path goes in unchanged.
+     *
+     * This is a second front-end pass, and removing it is Plan 17.3's remaining
+     * step: `compiler_emit_c_checked` exists and returns the C plus the
+     * diagnostics in one call, but using it here also means *threading that C
+     * into the builder* instead of letting build_source_* emit again -- which is
+     * the refactor, not a one-line swap. */
     buf_init(&diag);
-    check_rc = compiler_check(source, &diag);
-    if (check_rc != 0 || has_diagnostics(diag.data)) {
+    rc = compiler_check(source, &diag);
+    if (rc != 0 || has_diagnostics(diag.data)) {
         fwrite(diag.data, 1, diag.len, stdout);
         buf_free(&diag);
         return KAZE_EXIT_DIAG;
@@ -2191,6 +2265,7 @@ static void usage(FILE *fp) {
         "  fmt [options] <paths...> Format .kaze files deterministically\n"
         "    -w, --write              Modify files in place\n"
         "    --check                  Exit 1 when a file is not formatted\n"
+        "    --preserve-lines         Rewrite legacy spelling without re-flowing lines\n"
         "\n"
         "TOOLCHAIN & INTEROP:\n"
         "  emit-c <file.kaze>       Print generated ANSI C99 source\n"
@@ -2925,7 +3000,7 @@ static int cmd_check(int argc, char **argv) {
             vec_free(&files);
             return KAZE_EXIT_USAGE;
         } else {
-            vec_push(&files, argv[i]);
+            svec_push(&files, argv[i]);
         }
     }
     if (files.len == 0) {
@@ -3016,7 +3091,7 @@ static void collect_kaze_files(const char *path, StrVec *out, int skip_hw) {
     if (is_regular(path)) {
         /* An explicit path is a file the caller named, even when it has no
          * .kaze suffix (the formatter round-trip gate feeds one back in). */
-        vec_push(out, path);
+        svec_push(out, path);
         return;
     }
     if (!is_dir(path)) return;
@@ -3043,6 +3118,7 @@ static void collect_kaze_files(const char *path, StrVec *out, int skip_hw) {
 static int cmd_fmt(int argc, char **argv) {
     int write_in_place = 0;
     int check = 0;
+    int preserve_lines = 0;
     StrVec paths;
     StrVec files;
     int i;
@@ -3052,15 +3128,16 @@ static int cmd_fmt(int argc, char **argv) {
     for (i = 0; i < argc; i++) {
         if (strcmp(argv[i], "-w") == 0 || strcmp(argv[i], "--write") == 0 || strcmp(argv[i], "--migrate") == 0) write_in_place = 1;
         else if (strcmp(argv[i], "--check") == 0) check = 1;
+        else if (strcmp(argv[i], "--preserve-lines") == 0) preserve_lines = 1;
         else if (argv[i][0] == '-' && argv[i][1] != 0) {
             fprintf(stderr, "kaze fmt: unknown option %s\n", argv[i]);
             vec_free(&paths);
             vec_free(&files);
             return KAZE_EXIT_USAGE;
-        } else vec_push(&paths, argv[i]);
+        } else svec_push(&paths, argv[i]);
     }
     if (paths.len == 0) {
-        fputs("usage: kaze fmt [-w|--migrate|--check] <paths...>\n", stderr);
+        fputs("usage: kaze fmt [-w|--migrate|--check|--preserve-lines] <paths...>\n", stderr);
         vec_free(&paths);
         vec_free(&files);
         return KAZE_EXIT_USAGE;
@@ -3085,7 +3162,10 @@ static int cmd_fmt(int argc, char **argv) {
         Buf out;
         Buf original;
         av[0] = (char *)"kaze";
-        av[1] = (char *)"fmt";
+        /* --preserve-lines rewrites only the legacy spelling of a clause and
+         * leaves every line where it was, which the strict diagnostic fixtures
+         * need because they assert exact source lines. */
+        av[1] = preserve_lines ? (char *)"migrate" : (char *)"fmt";
         av[2] = files.items[i];
         av[3] = NULL;
         buf_init(&out);
@@ -3263,7 +3343,7 @@ static int parse_build_opts(int argc, char **argv, BuildOpts *opts, const char *
         if (strcmp(a, "--") == 0) {
             i++;
             while (i < argc) {
-                if (allow_rest) vec_push(rest, argv[i]);
+                if (allow_rest) svec_push(rest, argv[i]);
                 else {
                     fprintf(stderr, "kaze: unexpected argument %s\n", argv[i]);
                     return KAZE_EXIT_USAGE;
@@ -3292,7 +3372,7 @@ static int parse_build_opts(int argc, char **argv, BuildOpts *opts, const char *
             opts->debug = (a[2] == '0');
         } else if (a[0] == '-' && a[1] != 0) {
             if (seen_source && allow_rest) {
-                vec_push(rest, a);
+                svec_push(rest, a);
             } else {
                 fprintf(stderr, "kaze: unknown option %s\n", a);
                 return KAZE_EXIT_USAGE;
@@ -3301,7 +3381,7 @@ static int parse_build_opts(int argc, char **argv, BuildOpts *opts, const char *
             *source = a;
             seen_source = 1;
         } else if (allow_rest) {
-            vec_push(rest, a);
+            svec_push(rest, a);
         } else {
             fprintf(stderr, "kaze: unexpected argument %s\n", a);
             return KAZE_EXIT_USAGE;
@@ -3434,8 +3514,8 @@ static int cmd_run(int argc, char **argv) {
         StrVec run;
         size_t i;
         vec_init(&run);
-        vec_push(&run, output);
-        for (i = 0; i < rest.len; i++) vec_push(&run, rest.items[i]);
+        svec_push(&run, output);
+        for (i = 0; i < rest.len; i++) svec_push(&run, rest.items[i]);
         vec_push_owned(&run, NULL);
         if (g_verbose) {
             size_t k;
@@ -3569,7 +3649,7 @@ static int cmd_test(int argc, char **argv) {
                         strncmp(body.data, "pub test \"", 10) == 0) has = 1;
                 }
                 buf_free(&body);
-                if (has) vec_push(&files, xstrdup(libs.items[li]));
+                if (has) svec_push(&files, xstrdup(libs.items[li]));
             }
             vec_free(&libs);
         }
@@ -4329,7 +4409,24 @@ static void lsp_publish(const char *uri) {
     av[2] = (char *)check_path;
     av[3] = NULL;
     buf_init(&out);
+    /* Plan 17: check in process. The embedded library reports a status instead of
+     * exiting and holds its own arena, so an editing session does not fork a
+     * compiler per keystroke. It takes a path, so relative imports resolve
+     * exactly as the child did. */
+#if defined(KAZE_HAVE_EMBED) && KAZE_HAVE_EMBED
+    {
+        static kz_compiler_t *lsp_embed = NULL;
+        if (lsp_embed == NULL) lsp_embed = kz_embed_compiler_new(16u * 1024u * 1024u);
+        if (lsp_embed != NULL) {
+            kz_embed_result_t r = kz_embed_check_path(lsp_embed, check_path, strlen(check_path));
+            if (r.text != NULL && r.len > 0) buf_append(&out, r.text, r.len);
+        } else {
+            run_compiler(av, &out);
+        }
+    }
+#else
     run_compiler(av, &out);
+#endif
     if (unlink_after) unlink(check_path);
     json_escape_buf(safe_uri, sizeof safe_uri, uri);
     {

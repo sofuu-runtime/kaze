@@ -8,16 +8,15 @@
 # policy.json plus separate drone and log grants are required before calls.
 # Simulation results are not physical hardware results.
 
-needs: drone, log
-
+needs drone, log
 action patrol(points):
-    log "Starting automated perimeter patrol"
-    arm drone
-    takeoff to 15 meters
-    for each point in points:
-        fly to point at 15 meters
-    return to launch
+    log.info("Starting automated perimeter patrol")
+    drone.arm()
+    drone.takeoff(15 meters)
+    for point in points:
+        drone.goto(point, 15 meters)
+    drone.rtl()
 
-when battery < 20%:
-    log warning "Battery critical!"
-    return to launch
+when (battery < 20%):
+    log.warn("Battery critical!")
+    drone.rtl()

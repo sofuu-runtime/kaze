@@ -14,13 +14,16 @@
 typedef enum { KZ_VAL_NIL = 0, KZ_VAL_BOOL, KZ_VAL_NUM, KZ_VAL_STR, KZ_VAL_LIST, KZ_VAL_RECORD, KZ_VAL_POINT, KZ_VAL_CHAN, KZ_VAL_FIBER } KzValKind;
 struct KzValue;
 typedef struct { size_t len; size_t cap; struct KzValue* items; } KzList;
-typedef struct { const char* type_name; size_t field_count; const char** keys; struct KzValue* values; } KzRecord;
+typedef struct { const char* type_name; size_t field_count; const char** keys; } KzRecDesc;
+struct KzRecord;   /* defined after KzValue: its values are inline */
 typedef struct { const char* data; size_t len; } KzStr;
 typedef struct { kaze_float_t x, y, z; } KzPoint;
 typedef struct KzValue {
     KzValKind kind;
-    union { bool boolean; kaze_float_t number; KzStr str; KzList* list; KzRecord* record; KzPoint point; void* ptr; } as;
+    uint32_t aux_len;   /* text bytes; 0 for every other kind */
+    union { bool boolean; kaze_float_t number; const char* str; KzList* list; struct KzRecord* record; KzPoint* point; void* ptr; } as;
 } KzValue;
+typedef struct KzRecord { const KzRecDesc* desc; KzValue values[]; } KzRecord;
 typedef struct { const char* ptr; size_t len; } KzStrView;
 
 #define KZ_ABI_ASSERT(name, cond) typedef char kz_abi_##name[(cond) ? 1 : -1]
@@ -36,8 +39,17 @@ KZ_ABI_ASSERT(list_len, KZ_ABI_OFF(KzList, len) == 0);
 KZ_ABI_ASSERT(list_cap, KZ_ABI_OFF(KzList, cap) == sizeof(size_t));
 KZ_ABI_ASSERT(list_items, KZ_ABI_OFF(KzList, items) == 2 * sizeof(size_t));
 KZ_ABI_ASSERT(value_kind, KZ_ABI_OFF(KzValue, kind) == 0);
+KZ_ABI_ASSERT(value_aux_len, KZ_ABI_OFF(KzValue, aux_len) == 4);
 KZ_ABI_ASSERT(value_payload, KZ_ABI_OFF(KzValue, as) == 8);
-KZ_ABI_ASSERT(value_size, sizeof(KzValue) == 32);
+KZ_ABI_ASSERT(value_size, sizeof(KzValue) == 16);
+/* A record instance holds its values and a pointer to the per-type descriptor;
+ * the name, field count and keys live once per type. */
+KZ_ABI_ASSERT(record_desc, KZ_ABI_OFF(KzRecord, desc) == 0);
+KZ_ABI_ASSERT(record_values, KZ_ABI_OFF(KzRecord, values) == sizeof(void*));
+/* The values are a flexible array member: the header is just the descriptor
+ * pointer, and the field values follow it in the same allocation. */
+KZ_ABI_ASSERT(record_size, sizeof(KzRecord) == sizeof(void*));
+KZ_ABI_ASSERT(record_desc_fields, KZ_ABI_OFF(KzRecDesc, keys) == 2 * sizeof(void*));
 KZ_ABI_ASSERT(str_len, KZ_ABI_OFF(KzStr, len) == 8);
 KZ_ABI_ASSERT(str_view_len, KZ_ABI_OFF(KzStrView, len) == 8);
 

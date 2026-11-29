@@ -35,35 +35,35 @@
 # over a number outside a byte or outside 16 bits gets the defined low bits, not a
 # surprising shift.
 action crc16_ccitt_step(crc, byte, poly) -> num:
-    let c = (crc ^ ((byte & 255) << 8)) & 65535
+    let c = ((crc ^ ((byte & 255) << 8)) & 65535)
     let bit = 0
     while bit < 8 bounded 16:
         if (c & 32768) != 0:
-            set c to (((c << 1) ^ poly) & 65535)
-        otherwise:
-            set c to ((c << 1) & 65535)
-        set bit to bit + 1
+            c = (((c << 1) ^ poly) & 65535)
+        else:
+            c = ((c << 1) & 65535)
+        bit += 1
     return c
 
 # One byte through the LSB-first register. rpoly is the reflected form of the
 # polynomial: 0x8408 for the CCITT one, 0xA001 for the CRC-16/IBM (ARC) one.
 action crc16_reflected_step(crc, byte, rpoly) -> num:
-    let c = (crc ^ (byte & 255)) & 65535
+    let c = ((crc ^ (byte & 255)) & 65535)
     let bit = 0
     while bit < 8 bounded 16:
         if (c & 1) != 0:
-            set c to (((c >> 1) ^ rpoly) & 65535)
-        otherwise:
-            set c to ((c >> 1) & 65535)
-        set bit to bit + 1
+            c = (((c >> 1) ^ rpoly) & 65535)
+        else:
+            c = ((c >> 1) & 65535)
+        bit += 1
     return c
 
 # CRC-16 over a byte list, MSB-first, from an explicit starting register value. The
 # xorout is 0 for every parameter set here, so the register is returned as it stands.
 action crc16_ccitt(bytes, init, poly) -> num:
-    let c = init & 65535
-    for each b in bytes:
-        set c to crc16_ccitt_step(c, b, poly)
+    let c = (init & 65535)
+    for b in bytes:
+        c = crc16_ccitt_step(c, b, poly)
     return c
 
 # Feed more bytes to a register that already holds a partial CRC (MSB-first). This is
@@ -81,9 +81,9 @@ action crc16_xmodem(bytes) -> num:
 
 # CRC-16 over a byte list, LSB-first, from an explicit starting register value.
 action crc16_reflected(bytes, init, rpoly) -> num:
-    let c = init & 65535
-    for each b in bytes:
-        set c to crc16_reflected_step(c, b, rpoly)
+    let c = (init & 65535)
+    for b in bytes:
+        c = crc16_reflected_step(c, b, rpoly)
     return c
 
 # Continue a reflected CRC over a partial buffer.

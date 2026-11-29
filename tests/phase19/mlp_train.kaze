@@ -1,0 +1,34 @@
+use "std/nn.kaze"
+use "std/optim.kaze"
+needs log
+# Plan 19 gate 19.2 fixture: y = 2x + 1 through the tape, printed for the
+# PyTorch differential harness.
+action main() -> num:
+    let x = param_tensor([0.0, 1.0, 2.0, 3.0], [4, 1])
+    let y = param_tensor([1.0, 3.0, 5.0, 7.0], [4, 1])
+    let w = param_zeros([1, 1])
+    let b = param_zeros([1])
+    let mw = param_zeros([1, 1])
+    let vw = param_zeros([1, 1])
+    let mb = param_zeros([1])
+    let vb = param_zeros([1])
+    let tape = tape_new()
+    let step = 0
+    let first = 0.0
+    let last = 0.0
+    while step < 300 bounded 400:
+        tape_clear(tape)
+        let tw = tape_watch(tape, w)
+        let tb = tape_watch(tape, b)
+        let pred = linear(tape, x, tw, tb)
+        let loss = mse(tape, pred, y)
+        if step == 0:
+            first = tensor_get(loss, 0)
+        last = tensor_get(loss, 0)
+        tape_backward(tape, loss)
+        adamw_default(w, tape_grad(tape, tw), mw, vw, 0.05, (step + 1))
+        adamw_default(b, tape_grad(tape, tb), mb, vb, 0.05, (step + 1))
+        step += 1
+        tensor_step()
+    log.info(("RESULT first=" + first + " last=" + last + " w=" + tensor_get(w, 0) + " b=" + tensor_get(b, 0)))
+    return 0

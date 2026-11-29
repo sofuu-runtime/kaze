@@ -38,8 +38,7 @@
 # only mailbox 0 / FIFO 0. A DLC above 8 is refused rather than truncated,
 # because a truncated frame looks like a valid short one.
 
-needs: regs
-
+needs regs
 record CanFrame:
     ok: bool
     extended: bool
@@ -50,34 +49,34 @@ record CanFrame:
 
 # ---- register offsets from the base the BSP passes --------------------
 action can_reg_tsr(base) -> num:
-    return base + 8
+    return (base + 8)
 
 action can_reg_rf0r(base) -> num:
-    return base + 12
+    return (base + 12)
 
 action can_reg_tir(base) -> num:
-    return base + 384
+    return (base + 384)
 
 action can_reg_tdtr(base) -> num:
-    return base + 388
+    return (base + 388)
 
 action can_reg_tdlr(base) -> num:
-    return base + 392
+    return (base + 392)
 
 action can_reg_tdhr(base) -> num:
-    return base + 396
+    return (base + 396)
 
 action can_reg_rir(base) -> num:
-    return base + 432
+    return (base + 432)
 
 action can_reg_rdtr(base) -> num:
-    return base + 436
+    return (base + 436)
 
 action can_reg_rdlr(base) -> num:
-    return base + 440
+    return (base + 440)
 
 action can_reg_rdhr(base) -> num:
-    return base + 444
+    return (base + 444)
 
 # ---- bit fields -------------------------------------------------------
 action can_bit_rqcp0() -> num:
@@ -108,13 +107,13 @@ action can_ext_mask() -> num:
 # unsigned runtime type, so a value past 2^31 is not the undefined conversion a
 # signed mask would be.
 action can_bit(word, n) -> num:
-    return (word >> n) % 2
+    return ((word >> n) % 2)
 
 # One byte of a 32-bit register value, k = 0..3. The divisor is a literal, so
 # the checker does not need a divide-by-zero fallback, and "% 256" is the mask
 # without the signed truncation a "& 255" would do on a 32-bit target.
 action can_byte(word, k) -> num:
-    return (word >> (k * 8)) % 256
+    return ((word >> (k * 8)) % 256)
 
 # ---- frame construction ----------------------------------------------
 action can_failed(error) -> CanFrame:
@@ -124,15 +123,14 @@ action can_failed(error) -> CanFrame:
 # an id fits or a payload is too long. A refused frame has ok false and the
 # reason in error; the accept path keeps the caller's byte list.
 action can_frame(id, extended, data) -> CanFrame:
-    let dlc = length of data
+    let dlc = len(data)
     if dlc > 8:
-        return can_failed("data length " + dlc + " exceeds the 8-byte DLC limit")
+        return can_failed(("data length " + dlc + " exceeds the 8-byte DLC limit"))
     if extended == true:
-        if id < 0 or id > can_ext_mask():
-            return can_failed("extended id " + id + " does not fit 29 bits")
-    otherwise:
-        if id < 0 or id > can_std_mask():
-            return can_failed("standard id " + id + " does not fit 11 bits")
+        if (id < 0) or (id > can_ext_mask()):
+            return can_failed(("extended id " + id + " does not fit 29 bits"))
+    elif (id < 0) or (id > can_std_mask()):
+        return can_failed(("standard id " + id + " does not fit 11 bits"))
     return CanFrame(ok: true, extended: extended, id: id, dlc: dlc, data: data, error: "")
 
 action can_std(id, data) -> CanFrame:
@@ -145,12 +143,12 @@ action can_ext(id, data) -> CanFrame:
 # TIR for the frame. TXRQ is set for the transmit mailbox; a received copy
 # carries the same bit and the decoder ignores it.
 action can_tir_of(frame: CanFrame) -> num:
-    if frame.extended == true:
-        return (frame.id >> 18) * 2097152 + (frame.id % 262144) * 8 + can_bit_ide() + can_bit_txrq()
-    return (frame.id % 2048) * 2097152 + can_bit_txrq()
+    if (frame).extended == true:
+        return ((((frame).id >> 18) * 2097152) + ((frame).id % 262144 * 8) + can_bit_ide() + can_bit_txrq())
+    return (((frame).id % 2048 * 2097152) + can_bit_txrq())
 
 action can_tdtr_of(frame: CanFrame) -> num:
-    return frame.dlc % 16
+    return ((frame).dlc % 16)
 
 # Four data bytes packed little-endian into one 32-bit word, starting at byte
 # "first". Bytes past the end of the payload read as zero, so a short frame's
@@ -162,10 +160,10 @@ action can_data_word(data, first) -> num:
     let mult = 1
     let k = 0
     while k < 4 bounded 4:
-        if first + k < length of data:
-            set word to word + (((data[first + k] otherwise 0) % 256) * mult)
-        set mult to mult * 256
-        set k to k + 1
+        if (first + k) < len(data):
+            word += (((data)[(first + k)] otherwise 0) % 256 * mult)
+        mult *= 256
+        k += 1
     return word
 
 # ---- decoding ---------------------------------------------------------
@@ -177,26 +175,26 @@ action can_data_word(data, first) -> num:
 action can_decode(tir, tdtr, tdlr, tdhr) -> CanFrame:
     let ide = can_bit(tir, 2)
     let rtr = can_bit(tir, 1)
-    let dlc_code = tdtr % 16
+    let dlc_code = (tdtr % 16)
     let dlc = dlc_code
     if dlc > 8:
-        set dlc to 8
+        dlc = 8
     if rtr == 1:
         return can_failed("remote (RTR) frames are not decoded by this module")
     let id = 0
     if ide == 1:
-        set id to (((tir >> 21) % 2048) * 262144) + ((tir >> 3) % 262144)
-    otherwise:
-        set id to (tir >> 21) % 2048
+        id = (((tir >> 21) % 2048 * 262144) + ((tir >> 3) % 262144))
+    else:
+        id = ((tir >> 21) % 2048)
     let data = []
     let k = 0
     while k < dlc bounded 8:
         let word = tdlr
         if k >= 4:
-            set word to tdhr
-        set data to data + [can_byte(word, k % 4)]
-        set k to k + 1
-    return CanFrame(ok: true, extended: ide == 1, id: id, dlc: dlc, data: data, error: "")
+            word = tdhr
+        data += [can_byte(word, (k % 4))]
+        k += 1
+    return CanFrame(ok: true, extended: (ide == 1), id: id, dlc: dlc, data: data, error: "")
 
 # ---- mailbox 0 transmit ----------------------------------------------
 # spins is the caller's patience with the completion flag. It is clamped so a
@@ -204,9 +202,9 @@ action can_decode(tir, tdtr, tdlr, tdhr) -> CanFrame:
 action can_spin_limit(spins) -> num:
     let limit = spins
     if limit < 1:
-        set limit to 1
+        limit = 1
     if limit > 1024:
-        set limit to 1024
+        limit = 1024
     return limit
 
 action can_wait_bit(base, offset, bit, spins) -> num:
@@ -214,11 +212,11 @@ action can_wait_bit(base, offset, bit, spins) -> num:
     let i = 0
     let seen = 0
     while i < limit bounded 1024:
-        if can_bit(mmio_read32(base + offset), bit) == 1:
-            set seen to 1
-            set i to limit
-        otherwise:
-            set i to i + 1
+        if can_bit(mmio_read32((base + offset)), bit) == 1:
+            seen = 1
+            i = limit
+        else:
+            i += 1
     mmio_fence()
     return seen
 
@@ -226,12 +224,12 @@ action can_wait_bit(base, offset, bit, spins) -> num:
 # A frame that was refused at construction is returned untouched, so a caller
 # cannot accidentally put an invalid id or a 9-byte DLC on the bus.
 action can_transmit(base, frame: CanFrame, spins) -> CanFrame:
-    if frame.ok != true:
+    if (frame).ok != true:
         return frame
     mmio_write32(can_reg_tir(base), can_tir_of(frame))
     mmio_write32(can_reg_tdtr(base), can_tdtr_of(frame))
-    mmio_write32(can_reg_tdlr(base), can_data_word(frame.data, 0))
-    mmio_write32(can_reg_tdhr(base), can_data_word(frame.data, 4))
+    mmio_write32(can_reg_tdlr(base), can_data_word((frame).data, 0))
+    mmio_write32(can_reg_tdhr(base), can_data_word((frame).data, 4))
     mmio_fence()
     mmio_write32(can_reg_tsr(base), can_bit_rqcp0())
     mmio_fence()
@@ -243,7 +241,7 @@ action can_transmit(base, frame: CanFrame, spins) -> CanFrame:
 
 # ---- receive FIFO 0 ---------------------------------------------------
 action can_available(base) -> num:
-    return mmio_read32(can_reg_rf0r(base)) % 4
+    return (mmio_read32(can_reg_rf0r(base)) % 4)
 
 action can_release(base) -> num:
     mmio_write32(can_reg_rf0r(base), can_bit_rfom0())
@@ -258,11 +256,11 @@ action can_wait_pending(base, spins) -> num:
     let i = 0
     let seen = 0
     while i < limit bounded 1024:
-        if mmio_read32(can_reg_rf0r(base)) % 4 > 0:
-            set seen to 1
-            set i to limit
-        otherwise:
-            set i to i + 1
+        if (mmio_read32(can_reg_rf0r(base)) % 4) > 0:
+            seen = 1
+            i = limit
+        else:
+            i += 1
     mmio_fence()
     return seen
 

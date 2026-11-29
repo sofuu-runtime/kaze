@@ -1,7 +1,6 @@
-needs: drone
-
+needs drone
 action send_cmd(x):
-    needs: drone
+    needs drone
     drone.arm()
     return x
 

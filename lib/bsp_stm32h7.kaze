@@ -41,9 +41,7 @@
 # Bring-up order (bsp_stm32h7_init returns it as an ordered stage list):
 #   clocks -> gpio_pins -> timer -> spi -> i2c -> can -> uart -> dma
 
-needs: regs
-
-
+needs regs
 # ---- register bases ----------------------------------------------------
 # Decimal because the language has no hex literals. Each value is a base from
 # dist/kaze_board_sim.h.
@@ -75,7 +73,6 @@ action stm32h7_gpioa() -> num:
 action stm32h7_ram() -> num:
     return 603979776
 
-
 # ---- SIM_CTL offsets ---------------------------------------------------
 # The test-only control block. Only the offsets a BSP or a suite needs are named;
 # the remaining ones belong to the driver suites.
@@ -106,7 +103,6 @@ action stm32h7_ctl_sysclk_hz() -> num:
 
 action stm32h7_ctl_systick_real() -> num:
     return 56
-
 
 # ---- TIM2 offsets ------------------------------------------------------
 
@@ -154,7 +150,6 @@ action stm32h7_tim_ccr4() -> num:
 
 action stm32h7_tim_bdtr() -> num:
     return 68
-
 
 # ---- TIM2 bit fields ---------------------------------------------------
 
@@ -221,7 +216,6 @@ action stm32h7_tim_ccer_cc2e() -> num:
 action stm32h7_tim_bdtr_moe() -> num:
     return 32768
 
-
 # ---- I2C1 offsets ------------------------------------------------------
 
 action stm32h7_i2c_cr1() -> num:
@@ -247,7 +241,6 @@ action stm32h7_i2c_rxdr() -> num:
 
 action stm32h7_i2c_txdr() -> num:
     return 40
-
 
 # ---- I2C1 bit fields ---------------------------------------------------
 
@@ -293,7 +286,6 @@ action stm32h7_i2c_isr_tc() -> num:
 action stm32h7_i2c_isr_busy() -> num:
     return 32768
 
-
 # ---- CAN1 offsets ------------------------------------------------------
 
 action stm32h7_can_mcr() -> num:
@@ -331,7 +323,6 @@ action stm32h7_can_rdlr() -> num:
 
 action stm32h7_can_rdhr() -> num:
     return 444
-
 
 # ---- CAN1 bit fields ---------------------------------------------------
 
@@ -383,7 +374,6 @@ action stm32h7_can_tir_ide() -> num:
 action stm32h7_can_tdtr_dlc() -> num:
     return 15
 
-
 # ---- USART1 offsets ----------------------------------------------------
 
 action stm32h7_usart_cr1() -> num:
@@ -400,7 +390,6 @@ action stm32h7_usart_rdr() -> num:
 
 action stm32h7_usart_tdr() -> num:
     return 40
-
 
 # ---- USART1 bit fields -------------------------------------------------
 
@@ -431,7 +420,6 @@ action stm32h7_usart_isr_tc() -> num:
 action stm32h7_usart_isr_txe() -> num:
     return 128
 
-
 # ---- SPI1 offsets ------------------------------------------------------
 
 action stm32h7_spi_cr1() -> num:
@@ -445,7 +433,6 @@ action stm32h7_spi_sr() -> num:
 
 action stm32h7_spi_dr() -> num:
     return 12
-
 
 # ---- SPI1 bit fields ---------------------------------------------------
 
@@ -498,7 +485,6 @@ action stm32h7_spi_sr_bsy() -> num:
 action stm32h7_spi_sr_ovr() -> num:
     return 64
 
-
 # ---- DMA1 offsets ------------------------------------------------------
 
 action stm32h7_dma_lisr() -> num:
@@ -521,7 +507,6 @@ action stm32h7_dma_s0fcr() -> num:
 
 action stm32h7_dma_s1cr() -> num:
     return 40
-
 
 # ---- DMA1 bit fields ---------------------------------------------------
 # The virtual board reads the transfer width from S0CR bits 11:10, the direction
@@ -553,7 +538,6 @@ action stm32h7_dma_s0cr_pinc() -> num:
 action stm32h7_dma_s0cr_minc() -> num:
     return 1024
 
-
 # ---- GPIOA offsets -----------------------------------------------------
 
 action stm32h7_gpio_moder() -> num:
@@ -582,7 +566,6 @@ action stm32h7_gpio_afrl() -> num:
 
 action stm32h7_gpio_afrh() -> num:
     return 36
-
 
 # ---- GPIOA field values ------------------------------------------------
 
@@ -624,7 +607,6 @@ action stm32h7_gpio_pull_up() -> num:
 
 action stm32h7_gpio_pull_down() -> num:
     return 2
-
 
 # ---- pin plan ----------------------------------------------------------
 # The default plan places every peripheral on GPIOA, the one port the virtual
@@ -691,7 +673,6 @@ action stm32h7_af_usart1() -> num:
 action stm32h7_af_can1() -> num:
     return 9
 
-
 # ---- arithmetic helpers ------------------------------------------------
 # Kaze numbers are doubles and the metal runtime's integer is 32 bits wide, so
 # placing a field with bitwise operators would shift a 32-bit signed integer by
@@ -703,8 +684,8 @@ action stm32h7_pow2(n) -> num:
     let v = 1
     let i = 0
     while i < n bounded 64:
-        set v to v * 2
-        set i to i + 1
+        v *= 2
+        i += 1
     return v
 
 # Replace the field that starts at bit log2(unit), is span/unit bits wide and
@@ -712,39 +693,39 @@ action stm32h7_pow2(n) -> num:
 # survive.
 action stm32h7_field_replace(addr, unit, span, value) -> num:
     let old = mmio_read32(addr)
-    let hi = old % span otherwise 0
-    let rem = hi % unit otherwise 0
-    let next = old - (hi - rem) + value * unit
+    let hi = ((old % span) otherwise 0)
+    let rem = ((hi % unit) otherwise 0)
+    let next = (old - (hi - rem) + (value * unit))
     mmio_write32(addr, next)
     return mmio_read32(addr)
 
 # A two-bit field per pin: MODER, OSPEEDR and PUPDR all have this shape.
 action stm32h7_pin_two_bit(gpio, pin, mode) -> num:
-    let unit = stm32h7_pow2(pin * 2)
-    return stm32h7_field_replace(gpio, unit, unit * 4, mode)
+    let unit = stm32h7_pow2((pin * 2))
+    return stm32h7_field_replace(gpio, unit, (unit * 4), mode)
 
 # A four-bit alternate-function field: AFRL for pins 0..7, AFRH for 8..15.
 action stm32h7_pin_af(gpio, pin, af) -> num:
-    let reg = gpio + stm32h7_gpio_afrl()
-    let shift = pin * 4
+    let reg = (gpio + stm32h7_gpio_afrl())
+    let shift = (pin * 4)
     if pin >= 8:
-        set reg to gpio + stm32h7_gpio_afrh()
-        set shift to (pin - 8) * 4
+        reg = (gpio + stm32h7_gpio_afrh())
+        shift = ((pin - 8) * 4)
     let unit = stm32h7_pow2(shift)
-    return stm32h7_field_replace(reg, unit, unit * 16, af)
+    return stm32h7_field_replace(reg, unit, (unit * 16), af)
 
 action stm32h7_pin_mode(gpio, pin, mode) -> num:
     return stm32h7_pin_two_bit(gpio, pin, mode)
 
 action stm32h7_pin_otype(gpio, pin, kind) -> num:
     let unit = stm32h7_pow2(pin)
-    return stm32h7_field_replace(gpio + stm32h7_gpio_otyper(), unit, unit * 2, kind)
+    return stm32h7_field_replace((gpio + stm32h7_gpio_otyper()), unit, (unit * 2), kind)
 
 action stm32h7_pin_speed(gpio, pin, speed) -> num:
-    return stm32h7_pin_two_bit(gpio + stm32h7_gpio_ospeedr(), pin, speed)
+    return stm32h7_pin_two_bit((gpio + stm32h7_gpio_ospeedr()), pin, speed)
 
 action stm32h7_pin_pull(gpio, pin, pull) -> num:
-    return stm32h7_pin_two_bit(gpio + stm32h7_gpio_pupdr(), pin, pull)
+    return stm32h7_pin_two_bit((gpio + stm32h7_gpio_pupdr()), pin, pull)
 
 # Alternate function first, then the mode that hands the pin to the peripheral,
 # so the pin is never driving the peripheral's signal while still a GPIO.
@@ -764,9 +745,9 @@ action stm32h7_pin_set_output(gpio, pin, level) -> num:
     stm32h7_pin_mode(gpio, pin, stm32h7_gpio_mode_output())
     let bit = stm32h7_pow2(pin)
     if level == 0:
-        mmio_write32(gpio + stm32h7_gpio_bsrr(), bit * 65536)
-    otherwise:
-        mmio_write32(gpio + stm32h7_gpio_bsrr(), bit)
+        mmio_write32((gpio + stm32h7_gpio_bsrr()), (bit * 65536))
+    else:
+        mmio_write32((gpio + stm32h7_gpio_bsrr()), bit)
     return 0
 
 action bsp_stm32h7_pins_timer(gpio) -> num:
@@ -812,7 +793,6 @@ action bsp_stm32h7_pins_all(gpio) -> num:
     bsp_stm32h7_pins_can(gpio)
     bsp_stm32h7_pins_uart(gpio)
     return 0
-
 
 # ---- clock tree --------------------------------------------------------
 # H743 peak plan, all from a 25 MHz HSE:
@@ -879,7 +859,6 @@ action bsp_stm32h7_apb2_hz() -> num:
 
 action bsp_stm32h7_timer_hz() -> num:
     return 240000000
-
 
 # ---- RCC register map --------------------------------------------------
 
@@ -969,121 +948,116 @@ action stm32h7_rcc_d3cfgr_ppre_shift() -> num:
 action stm32h7_wait_bit(addr, mask) -> num:
     let ok = 0
     let i = 0
-    while i < 1000 and ok == 0 bounded 1000:
+    while (i < 1000) and (ok == 0) bounded 1000:
         let v = mmio_read32(addr)
         if (v & mask) != 0:
-            set ok to 1
-        set i to i + 1
+            ok = 1
+        i += 1
     return ok
 
 # Decode the prescaler fields back into a divider, so the derived frequencies
 # come from the registers rather than from the plan record.
 action stm32h7_ahb_div(d1cfgr) -> num:
-    let hpre = d1cfgr & 15
+    let hpre = (d1cfgr & 15)
     let div = 1
     if hpre == 8:
-        set div to 2
+        div = 2
     if hpre == 9:
-        set div to 4
+        div = 4
     if hpre == 10:
-        set div to 8
+        div = 8
     if hpre == 11:
-        set div to 16
+        div = 16
     if hpre == 12:
-        set div to 64
+        div = 64
     if hpre == 13:
-        set div to 128
+        div = 128
     if hpre == 14:
-        set div to 256
+        div = 256
     if hpre == 15:
-        set div to 512
+        div = 512
     return div
 
 action stm32h7_apb_div(ppre) -> num:
     let div = 1
     if ppre == 4:
-        set div to 2
+        div = 2
     if ppre == 5:
-        set div to 4
+        div = 4
     if ppre == 6:
-        set div to 8
+        div = 8
     if ppre == 7:
-        set div to 16
+        div = 16
     return div
 
 # The frequency is a function of the register file, not of the constants above.
 action bsp_stm32h7_clock_from_registers() -> Stm32h7Clock:
     let rcc = stm32h7_rcc_base()
-    let pllckselr = mmio_read32(rcc + stm32h7_rcc_pllckselr())
-    let pllcfgr = mmio_read32(rcc + stm32h7_rcc_pllcfgr())
-    let pll1divr = mmio_read32(rcc + stm32h7_rcc_pll1divr())
-    let d1 = mmio_read32(rcc + stm32h7_rcc_d1cfgr())
-    let d2 = mmio_read32(rcc + stm32h7_rcc_d2cfgr())
-    let d3 = mmio_read32(rcc + stm32h7_rcc_d3cfgr())
-    let cfgr = mmio_read32(rcc + stm32h7_rcc_cfgr())
+    let pllckselr = mmio_read32((rcc + stm32h7_rcc_pllckselr()))
+    let pllcfgr = mmio_read32((rcc + stm32h7_rcc_pllcfgr()))
+    let pll1divr = mmio_read32((rcc + stm32h7_rcc_pll1divr()))
+    let d1 = mmio_read32((rcc + stm32h7_rcc_d1cfgr()))
+    let d2 = mmio_read32((rcc + stm32h7_rcc_d2cfgr()))
+    let d3 = mmio_read32((rcc + stm32h7_rcc_d3cfgr()))
+    let cfgr = mmio_read32((rcc + stm32h7_rcc_cfgr()))
     let hse = 25000000
-    let divm = (pllckselr >> 4) & 63
-    let divn = (pll1divr & 511) + 1
-    let divp = ((pll1divr >> 9) & 127) + 1
-    let ref = hse / divm otherwise 0
-    let vco = ref * divn
-    let sys = vco / divp otherwise 0
+    let divm = ((pllckselr >> 4) & 63)
+    let divn = ((pll1divr & 511) + 1)
+    let divp = (((pll1divr >> 9) & 127) + 1)
+    let ref = ((hse / divm) otherwise 0)
+    let vco = (ref * divn)
+    let sys = ((vco / divp) otherwise 0)
     let ahb_div = stm32h7_ahb_div(d1)
-    let hclk = sys / ahb_div otherwise 0
-    let ppre1 = (d2 >> 4) & 7
-    let ppre2 = (d2 >> 8) & 7
-    let ppre3 = (d3 >> 4) & 7
+    let hclk = ((sys / ahb_div) otherwise 0)
+    let ppre1 = ((d2 >> 4) & 7)
+    let ppre2 = ((d2 >> 8) & 7)
+    let ppre3 = ((d3 >> 4) & 7)
     let apb1_div = stm32h7_apb_div(ppre1)
     let apb2_div = stm32h7_apb_div(ppre2)
     let apb3_div = stm32h7_apb_div(ppre3)
-    let apb1 = hclk / apb1_div otherwise 0
-    let apb2 = hclk / apb2_div otherwise 0
-    let apb3 = hclk / apb3_div otherwise 0
+    let apb1 = ((hclk / apb1_div) otherwise 0)
+    let apb2 = ((hclk / apb2_div) otherwise 0)
+    let apb3 = ((hclk / apb3_div) otherwise 0)
     let timer_div = 1
     if apb1_div > 1:
-        set timer_div to 2
-    let timer = apb1 * timer_div
+        timer_div = 2
+    let timer = (apb1 * timer_div)
     return Stm32h7Clock(hse_hz: hse, pll1_ref_hz: ref, pll1_divm: divm, pll1_divn: divn, pll1_divp: divp, pll1_vco_hz: vco, sysclk_hz: sys, hclk_hz: hclk, apb1_hz: apb1, apb2_hz: apb2, apb3_hz: apb3, apb4_hz: apb3, timer_hz: timer, ahb_prescaler: ahb_div, apb_prescaler: apb1_div, pllckselr_value: pllckselr, pllcfgr_value: pllcfgr, pll1divr_value: pll1divr, d1cfgr_value: d1, d2cfgr_value: d2, d3cfgr_value: d3, cfgr_value: cfgr)
 
 action bsp_stm32h7_clock_init() -> num:
     let plan = bsp_stm32h7_clock_plan()
     let rcc = stm32h7_rcc_base()
     let ctl = stm32h7_sim_ctl()
-
     # PLL source and dividers first, then power the PLL and wait for ready.
-    mmio_write32(rcc + stm32h7_rcc_pllckselr(), plan.pllckselr_value)
-    mmio_write32(rcc + stm32h7_rcc_pllcfgr(), plan.pllcfgr_value)
-    mmio_write32(rcc + stm32h7_rcc_pll1divr(), plan.pll1divr_value)
-    mmio_write32(rcc + stm32h7_rcc_cr(), stm32h7_rcc_cr_pll1on())
-    let ready = stm32h7_wait_bit(rcc + stm32h7_rcc_cr(), stm32h7_rcc_cr_pll1rdy())
+    mmio_write32((rcc + stm32h7_rcc_pllckselr()), (plan).pllckselr_value)
+    mmio_write32((rcc + stm32h7_rcc_pllcfgr()), (plan).pllcfgr_value)
+    mmio_write32((rcc + stm32h7_rcc_pll1divr()), (plan).pll1divr_value)
+    mmio_write32((rcc + stm32h7_rcc_cr()), stm32h7_rcc_cr_pll1on())
+    let ready = stm32h7_wait_bit((rcc + stm32h7_rcc_cr()), stm32h7_rcc_cr_pll1rdy())
     if ready == 0:
         return 0
-
     # Bus prescalers before the switch, then switch SYSCLK to PLL1.
-    mmio_write32(rcc + stm32h7_rcc_d1cfgr(), plan.d1cfgr_value)
-    mmio_write32(rcc + stm32h7_rcc_d2cfgr(), plan.d2cfgr_value)
-    mmio_write32(rcc + stm32h7_rcc_d3cfgr(), plan.d3cfgr_value)
-    mmio_write32(rcc + stm32h7_rcc_cfgr(), plan.cfgr_value)
+    mmio_write32((rcc + stm32h7_rcc_d1cfgr()), (plan).d1cfgr_value)
+    mmio_write32((rcc + stm32h7_rcc_d2cfgr()), (plan).d2cfgr_value)
+    mmio_write32((rcc + stm32h7_rcc_d3cfgr()), (plan).d3cfgr_value)
+    mmio_write32((rcc + stm32h7_rcc_cfgr()), (plan).cfgr_value)
     mmio_fence()
-
     # Derive the clocks from what was actually read back and compare the plan.
     let back = bsp_stm32h7_clock_from_registers()
-    if back.sysclk_hz != plan.sysclk_hz:
+    if (back).sysclk_hz != (plan).sysclk_hz:
         return 0
-    if back.hclk_hz != plan.hclk_hz:
+    if (back).hclk_hz != (plan).hclk_hz:
         return 0
-    if back.apb1_hz != plan.apb1_hz:
+    if (back).apb1_hz != (plan).apb1_hz:
         return 0
-    if back.timer_hz != plan.timer_hz:
+    if (back).timer_hz != (plan).timer_hz:
         return 0
-
-    mmio_write32(ctl + stm32h7_ctl_sysclk_hz(), back.sysclk_hz)
+    mmio_write32((ctl + stm32h7_ctl_sysclk_hz()), (back).sysclk_hz)
     mmio_fence()
-    let published = mmio_read32(ctl + stm32h7_ctl_sysclk_hz())
-    if published != back.sysclk_hz:
+    let published = mmio_read32((ctl + stm32h7_ctl_sysclk_hz()))
+    if published != (back).sysclk_hz:
         return 0
-    return back.sysclk_hz
-
+    return (back).sysclk_hz
 
 # ---- the board record --------------------------------------------------
 # The record a driver takes apart and passes to its own routines. core_hz is the
@@ -1103,13 +1077,12 @@ record Stm32h7Board:
 action bsp_stm32h7_core_hz() -> num:
     let plan = bsp_stm32h7_clock_plan()
     let live = bsp_stm32h7_clock_from_registers()
-    if live.sysclk_hz == plan.sysclk_hz:
-        return live.sysclk_hz
-    return plan.sysclk_hz
+    if (live).sysclk_hz == (plan).sysclk_hz:
+        return (live).sysclk_hz
+    return (plan).sysclk_hz
 
 action bsp_stm32h7_board() -> Stm32h7Board:
     return Stm32h7Board(base_spi: stm32h7_spi1(), base_i2c: stm32h7_i2c1(), base_can: stm32h7_can1(), base_uart: stm32h7_usart1(), base_dma: stm32h7_dma1(), base_timer: stm32h7_tim2(), core_hz: bsp_stm32h7_core_hz())
-
 
 # ---- bring-up ----------------------------------------------------------
 
@@ -1122,84 +1095,75 @@ action bsp_stm32h7_init() -> Stm32h7Init:
     let board = bsp_stm32h7_board()
     let gpio = stm32h7_gpioa()
     let ctl = stm32h7_sim_ctl()
-
     # 1. clocks
     let core = bsp_stm32h7_clock_init()
-
     # 2. GPIO alternate functions and pads
     let pins = bsp_stm32h7_pins_all(gpio)
-
     # 3. timer: 1 MHz counter kernel (240 MHz / 240), 20 ms period, running.
-    let timer = board.base_timer
-    mmio_write32(timer + stm32h7_tim_cr1(), 0)
-    mmio_write32(timer + stm32h7_tim_psc(), 239)
-    mmio_write32(timer + stm32h7_tim_arr(), 19999)
-    mmio_write32(timer + stm32h7_tim_egr(), stm32h7_tim_egr_ug())
-    mmio_write32(timer + stm32h7_tim_cr1(), stm32h7_tim_cr1_cen())
-    let timer_psc = mmio_read32(timer + stm32h7_tim_psc())
-    let timer_arr = mmio_read32(timer + stm32h7_tim_arr())
-    let timer_cr1 = mmio_read32(timer + stm32h7_tim_cr1())
-
+    let timer = (board).base_timer
+    mmio_write32((timer + stm32h7_tim_cr1()), 0)
+    mmio_write32((timer + stm32h7_tim_psc()), 239)
+    mmio_write32((timer + stm32h7_tim_arr()), 19999)
+    mmio_write32((timer + stm32h7_tim_egr()), stm32h7_tim_egr_ug())
+    mmio_write32((timer + stm32h7_tim_cr1()), stm32h7_tim_cr1_cen())
+    let timer_psc = mmio_read32((timer + stm32h7_tim_psc()))
+    let timer_arr = mmio_read32((timer + stm32h7_tim_arr()))
+    let timer_cr1 = mmio_read32((timer + stm32h7_tim_cr1()))
     # 4. SPI1: master, software slave select, fPCLK/64, mode 0. SPE is set last.
-    let spi = board.base_spi
-    let spi_cfg = stm32h7_spi_cr1_mstr() + stm32h7_spi_cr1_ssm() + stm32h7_spi_cr1_ssi() + stm32h7_spi_cr1_br_div64()
-    mmio_write32(spi + stm32h7_spi_cr1(), spi_cfg)
-    mmio_write32(spi + stm32h7_spi_cr2(), 0)
-    mmio_write32(spi + stm32h7_spi_cr1(), spi_cfg + stm32h7_spi_cr1_spe())
-    let spi_cr1 = mmio_read32(spi + stm32h7_spi_cr1())
-
+    let spi = (board).base_spi
+    let spi_cfg = (stm32h7_spi_cr1_mstr() + stm32h7_spi_cr1_ssm() + stm32h7_spi_cr1_ssi() + stm32h7_spi_cr1_br_div64())
+    mmio_write32((spi + stm32h7_spi_cr1()), spi_cfg)
+    mmio_write32((spi + stm32h7_spi_cr2()), 0)
+    mmio_write32((spi + stm32h7_spi_cr1()), (spi_cfg + stm32h7_spi_cr1_spe()))
+    let spi_cr1 = mmio_read32((spi + stm32h7_spi_cr1()))
     # 5. I2C1: 400 kHz at the 120 MHz APB1 kernel, then enable the peripheral.
-    let i2c = board.base_i2c
-    mmio_write32(i2c + stm32h7_i2c_cr1(), 0)
-    mmio_write32(i2c + stm32h7_i2c_timingr(), 4363669)
-    mmio_write32(i2c + stm32h7_i2c_cr1(), stm32h7_i2c_cr1_pe())
-    let i2c_timing = mmio_read32(i2c + stm32h7_i2c_timingr())
-    let i2c_cr1 = mmio_read32(i2c + stm32h7_i2c_cr1())
-
+    let i2c = (board).base_i2c
+    mmio_write32((i2c + stm32h7_i2c_cr1()), 0)
+    mmio_write32((i2c + stm32h7_i2c_timingr()), 4363669)
+    mmio_write32((i2c + stm32h7_i2c_cr1()), stm32h7_i2c_cr1_pe())
+    let i2c_timing = mmio_read32((i2c + stm32h7_i2c_timingr()))
+    let i2c_cr1 = mmio_read32((i2c + stm32h7_i2c_cr1()))
     # 6. CAN1: enter and leave initialisation. The model has no init-ack
     # handshake, so this is the register order only; on silicon the same writes
     # would be followed by a bounded wait for MSR.INAK and MSR.SLAK.
-    let can = board.base_can
-    mmio_write32(can + stm32h7_can_mcr(), stm32h7_can_mcr_inrq())
-    let can_mcr_in = mmio_read32(can + stm32h7_can_mcr())
-    mmio_write32(can + stm32h7_can_mcr(), 0)
-    let can_mcr_out = mmio_read32(can + stm32h7_can_mcr())
-
+    let can = (board).base_can
+    mmio_write32((can + stm32h7_can_mcr()), stm32h7_can_mcr_inrq())
+    let can_mcr_in = mmio_read32((can + stm32h7_can_mcr()))
+    mmio_write32((can + stm32h7_can_mcr()), 0)
+    let can_mcr_out = mmio_read32((can + stm32h7_can_mcr()))
     # 7. USART1: 115200 8N1 from the 120 MHz APB2 kernel (BRR = 16667).
-    let uart = board.base_uart
-    mmio_write32(uart + stm32h7_usart_cr1(), 0)
-    mmio_write32(uart + stm32h7_usart_brr(), 16667)
-    mmio_write32(uart + stm32h7_usart_cr1(), stm32h7_usart_cr1_ue() + stm32h7_usart_cr1_te() + stm32h7_usart_cr1_re())
-    let uart_brr = mmio_read32(uart + stm32h7_usart_brr())
-    let uart_cr1 = mmio_read32(uart + stm32h7_usart_cr1())
-
+    let uart = (board).base_uart
+    mmio_write32((uart + stm32h7_usart_cr1()), 0)
+    mmio_write32((uart + stm32h7_usart_brr()), 16667)
+    mmio_write32((uart + stm32h7_usart_cr1()), (stm32h7_usart_cr1_ue() + stm32h7_usart_cr1_te() + stm32h7_usart_cr1_re()))
+    let uart_brr = mmio_read32((uart + stm32h7_usart_brr()))
+    let uart_cr1 = mmio_read32((uart + stm32h7_usart_cr1()))
     # 8. DMA1 stream 0 moves a three-byte greeting from the RAM window to the
     # USART1 data register. EN|DIR(memory->peripheral)|MINC: the peripheral
     # address does not advance, the memory pointer does.
-    let dma = board.base_dma
+    let dma = (board).base_dma
     let ram = stm32h7_ram()
     mmio_write8(ram, 83)
-    mmio_write8(ram + 1, 84)
-    mmio_write8(ram + 2, 77)
-    mmio_write32(dma + stm32h7_dma_s0cr(), 0)
-    mmio_write32(dma + stm32h7_dma_s0par(), uart + stm32h7_usart_tdr())
-    mmio_write32(dma + stm32h7_dma_s0m0ar(), ram)
-    mmio_write32(dma + stm32h7_dma_s0ndtr(), 3)
-    mmio_write32(dma + stm32h7_dma_s0cr(), 17)
+    mmio_write8((ram + 1), 84)
+    mmio_write8((ram + 2), 77)
+    mmio_write32((dma + stm32h7_dma_s0cr()), 0)
+    mmio_write32((dma + stm32h7_dma_s0par()), (uart + stm32h7_usart_tdr()))
+    mmio_write32((dma + stm32h7_dma_s0m0ar()), ram)
+    mmio_write32((dma + stm32h7_dma_s0ndtr()), 3)
+    mmio_write32((dma + stm32h7_dma_s0cr()), 17)
     mmio_fence()
-    let dma_par = mmio_read32(dma + stm32h7_dma_s0par())
-    let dma_cr = mmio_read32(dma + stm32h7_dma_s0cr())
-    let dma_lisr = mmio_read32(dma + stm32h7_dma_lisr())
-    let uart_len = mmio_read32(ctl + stm32h7_ctl_uart_len())
-
-    let ok = core == 480000000 and pins == 0
-    set ok to ok and timer_psc == 239 and timer_arr == 19999 and timer_cr1 == 1
-    set ok to ok and spi_cr1 == 876
-    set ok to ok and i2c_timing == 4363669 and i2c_cr1 == 1
-    set ok to ok and can_mcr_in == 1 and can_mcr_out == 0
-    set ok to ok and uart_brr == 16667 and uart_cr1 == 13
-    set ok to ok and dma_par == uart + stm32h7_usart_tdr()
-    set ok to ok and dma_cr == 16 and (dma_lisr & 1) == 1
-    set ok to ok and uart_len == 3
+    let dma_par = mmio_read32((dma + stm32h7_dma_s0par()))
+    let dma_cr = mmio_read32((dma + stm32h7_dma_s0cr()))
+    let dma_lisr = mmio_read32((dma + stm32h7_dma_lisr()))
+    let uart_len = mmio_read32((ctl + stm32h7_ctl_uart_len()))
+    let ok = ((core == 480000000) and (pins == 0))
+    ok = (ok and (timer_psc == 239) and (timer_arr == 19999) and (timer_cr1 == 1))
+    ok = (ok and (spi_cr1 == 876))
+    ok = (ok and (i2c_timing == 4363669) and (i2c_cr1 == 1))
+    ok = (ok and (can_mcr_in == 1) and (can_mcr_out == 0))
+    ok = (ok and (uart_brr == 16667) and (uart_cr1 == 13))
+    ok = (ok and (dma_par == (uart + stm32h7_usart_tdr())))
+    ok = (ok and (dma_cr == 16) and ((dma_lisr & 1) == 1))
+    ok = (ok and (uart_len == 3))
     let stages = ["clocks", "gpio_pins", "timer", "spi", "i2c", "can", "uart", "dma"]
     return Stm32h7Init(ok: ok, stages: stages, sysclk_hz: core)

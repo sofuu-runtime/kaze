@@ -7,10 +7,8 @@
 # inlined before this file's own, and the compiled artifact has no imports.
 
 use "lib/sensors.kaze"
-
-needs: drone, log, sensor
-
+needs drone, log, sensor
 action main():
-    log "mission starting"
-    arm drone
-    takeoff to 10 meters
+    log.info("mission starting")
+    drone.arm()
+    drone.takeoff(10 meters)

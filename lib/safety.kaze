@@ -4,18 +4,17 @@
 # Battery and link-loss hooks are deliberately best-effort: the recovery RTL can
 # itself fail when the link is gone, so it is wrapped in `try ... otherwise`.
 
-needs: drone, log
-
-when battery < 20%:
-    log warning "battery low; returning to launch"
+needs drone, log
+when (battery < 20%):
+    log.warn("battery low; returning to launch")
     try:
-        return to launch
+        drone.rtl()
     otherwise with err:
-        log warning err.code
+        log.warn((err).code)
 
-when link lost for 3 seconds:
-    log warning "link lost; returning to launch"
+when link_lost(3 seconds):
+    log.warn("link lost; returning to launch")
     try:
-        return to launch
+        drone.rtl()
     otherwise with err:
-        log warning err.code
+        log.warn((err).code)

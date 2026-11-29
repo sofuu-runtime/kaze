@@ -150,8 +150,20 @@ fi
 # lldb's -s runs the command file and then exits, so interactive mode is a
 # plain `lldb -- prog`; the file is only needed for breakpoints, and it is
 # loaded with -s in both modes. In interactive mode lldb stays open after run.
+# A debugger that never returns must not wedge a gate run. Batch mode -- the mode
+# the tooling gate uses -- is time-boxed (KAZE_DEBUG_TIMEOUT, 120 s by default);
+# interactive mode is left alone because a human is watching it.
+boxed() {
+    perl -e 'alarm shift; exec @ARGV' "$1" "${@:2}"
+}
 if [ "$batch" -eq 1 ]; then
-    "$LLDB" -b -s "$cmd" -- "$bin"
+    dbg_timeout=${KAZE_DEBUG_TIMEOUT:-120}
+    boxed "$dbg_timeout" "$LLDB" -b -s "$cmd" -- "$bin"
+    status=$?
+    if [ "$status" -ne 0 ]; then
+        echo "kaze-debug: lldb exited $status (time-boxed at ${dbg_timeout}s)" >&2
+        exit "$status"
+    fi
 else
     echo "kaze-debug: generated C at $cfile, binary at $bin"
     echo "kaze-debug: lldb commands in $cmd (breakpoints above); :quit or Ctrl-D leaves."

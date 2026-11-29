@@ -4,11 +4,10 @@
 # A filter must end every path in allow or reject. The checks are structural,
 # not a model: they are an auditable first line, not a complete content policy.
 
-needs: policy
-
+needs policy
 filter user_prompt(prompt):
-    if length of prompt > 2000:
-        reject with "prompt exceeds the maximum length"
-    if policy detects secrets in prompt:
-        reject with "prompt contains private credentials"
-    allow prompt
+    if len(prompt) > 2000:
+        policy.reject("prompt exceeds the maximum length")
+    if policy.detects("secrets", prompt):
+        policy.reject("prompt contains private credentials")
+    policy.allow(prompt)

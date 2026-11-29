@@ -1,3 +1,4 @@
+use "./i2c.kaze"
 # lib/baro.kaze -- a barometric pressure/temperature sensor on the I2C bus.
 #
 # The board models one device on the I2C bus with this register map:
@@ -40,10 +41,7 @@
 # no calibration registers), no oversampling or IIR configuration, no FIFO, no
 # interrupt pin and no altitude conversion. It probes, samples and converts.
 
-needs: regs
-
-use "./i2c.kaze"
-
+needs regs
 record BaroSample:
     ok: bool
     chip: number
@@ -81,18 +79,18 @@ action baro_failed(chip, error) -> BaroSample:
 # 24 bits, low byte first. A short list is refused with -1 instead of being
 # padded: a two-byte "pressure" is a caller bug, not a small pressure.
 action baro_pressure_raw(bytes) -> num:
-    if length of bytes < 3:
-        return 0 - 1
-    return (bytes[0] otherwise 0) + ((bytes[1] otherwise 0) * 256) + ((bytes[2] otherwise 0) * 65536)
+    if len(bytes) < 3:
+        return (0 - 1)
+    return (((bytes)[0] otherwise 0) + (((bytes)[1] otherwise 0) * 256) + (((bytes)[2] otherwise 0) * 65536))
 
 # 16 bits, low byte first, sign-extended from two's complement. A short list is
 # refused with 0 - 99999, which cannot be a valid temperature.
 action baro_temperature_raw(bytes) -> num:
-    if length of bytes < 2:
-        return 0 - 99999
-    let raw = (bytes[0] otherwise 0) + ((bytes[1] otherwise 0) * 256)
+    if len(bytes) < 2:
+        return (0 - 99999)
+    let raw = (((bytes)[0] otherwise 0) + (((bytes)[1] otherwise 0) * 256))
     if raw >= 32768:
-        return raw - 65536
+        return (raw - 65536)
     return raw
 
 # ---- the documented integer conversion --------------------------------
@@ -100,24 +98,24 @@ action baro_temperature_raw(bytes) -> num:
 # caller that hands over -1 gets the value of the all-ones register rather than
 # a negative pressure.
 action baro_pressure_pa(raw) -> num:
-    let v = raw % 16777216
+    let v = (raw % 16777216)
     if v < 0:
-        set v to v + 16777216
-    let whole_hpa = v >> 12
-    let remainder = v % 4096
-    return (whole_hpa * 100) + ((remainder * 100) >> 12)
+        v += 16777216
+    let whole_hpa = (v >> 12)
+    let remainder = (v % 4096)
+    return ((whole_hpa * 100) + ((remainder * 100) >> 12))
 
 # Whole hPa, truncated. Kept separate because a controller that only needs a
 # flight level should not carry the pascal remainder.
 action baro_pressure_hpa(raw) -> num:
-    let v = raw % 16777216
+    let v = (raw % 16777216)
     if v < 0:
-        set v to v + 16777216
-    return v >> 12
+        v += 16777216
+    return (v >> 12)
 
 # Signed hundredths of a degree in, milli-Celsius out.
 action baro_temperature_milli_c(raw) -> num:
-    return raw * 10
+    return (raw * 10)
 
 # ---- device access ----------------------------------------------------
 action baro_chip_ok(chip) -> bool:
@@ -129,9 +127,9 @@ action baro_chip_ok(chip) -> bool:
 # yes/no uses baro_present.
 action baro_chip(bus, addr7, spins) -> num:
     let read = i2c_read_reg(bus, addr7, baro_reg_chip_id(), spins)
-    if read.ok != true:
-        return 0 - 1
-    return read.value
+    if (read).ok != true:
+        return (0 - 1)
+    return (read).value
 
 action baro_present(bus, addr7, spins) -> bool:
     return baro_chip_ok(baro_chip(bus, addr7, spins))
@@ -144,13 +142,13 @@ action baro_sample(bus, addr7, spins) -> BaroSample:
     if chip < 0:
         return baro_failed(0, "chip id read failed")
     if baro_chip_ok(chip) != true:
-        return baro_failed(chip, "chip id " + chip + " is not the expected " + baro_chip_id())
+        return baro_failed(chip, ("chip id " + chip + " is not the expected " + baro_chip_id()))
     let p = i2c_burst_read(bus, addr7, baro_reg_pressure(), baro_pressure_bytes(), spins)
-    if p.ok != true:
-        return baro_failed(chip, "pressure burst failed: " + p.error)
+    if (p).ok != true:
+        return baro_failed(chip, ("pressure burst failed: " + (p).error))
     let t = i2c_burst_read(bus, addr7, baro_reg_temperature(), baro_temperature_bytes(), spins)
-    if t.ok != true:
-        return baro_failed(chip, "temperature burst failed: " + t.error)
-    let praw = baro_pressure_raw(p.bytes)
-    let traw = baro_temperature_raw(t.bytes)
+    if (t).ok != true:
+        return baro_failed(chip, ("temperature burst failed: " + (t).error))
+    let praw = baro_pressure_raw((p).bytes)
+    let traw = baro_temperature_raw((t).bytes)
     return BaroSample(ok: true, chip: chip, pressure_raw: praw, pressure_pa: baro_pressure_pa(praw), temperature_raw: traw, temperature_milli_c: baro_temperature_milli_c(traw), error: "")

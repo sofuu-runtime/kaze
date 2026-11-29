@@ -1,3 +1,4 @@
+use "./regs.kaze"
 # lib/dma.kaze -- a DMA stream controller for the board's DMA1 window.
 #
 # The peripheral is an STM32H7-style DMA block: a shared status register at the base and
@@ -44,10 +45,7 @@
 # the refusal below checks the enable bit and also the caller's software claim, and the
 # suite exercises both.
 
-needs: regs
-
-use "./regs.kaze"
-
+needs regs
 # One stream: its base, its index, the poll ceiling every wait uses, and a software
 # claim. in_use is how a non-blocking caller marks a stream it owns; configure refuses a
 # claimed stream even when the model has already cleared the hardware enable bit.
@@ -144,28 +142,28 @@ action dma_status_text(status) -> text:
 action dma_channel(base, index, limit) -> DmaChannel:
     let lim = limit
     if lim < 1:
-        set lim to 1
+        lim = 1
     if lim > 1000000:
-        set lim to 1000000
+        lim = 1000000
     return DmaChannel(base: base, index: index, limit: lim, in_use: 0)
 
 # Software claim and release. They answer a new record; Kaze has no mutable globals, so
 # the holder threads the claimed channel through its own calls and the driver never
 # guesses who owns a stream.
 action dma_claim(ch: DmaChannel) -> DmaChannel:
-    return DmaChannel(base: ch.base, index: ch.index, limit: ch.limit, in_use: 1)
+    return DmaChannel(base: (ch).base, index: (ch).index, limit: (ch).limit, in_use: 1)
 
 action dma_release(ch: DmaChannel) -> DmaChannel:
-    return DmaChannel(base: ch.base, index: ch.index, limit: ch.limit, in_use: 0)
+    return DmaChannel(base: (ch).base, index: (ch).index, limit: (ch).limit, in_use: 0)
 
 # The stream's first register (CR), or 0 when the channel names a stream this block does
 # not model. Two streams are modelled: S0 and S1.
 action dma_block(ch: DmaChannel) -> num:
-    if ch.base < 1:
+    if (ch).base < 1:
         return 0
-    if ch.index < 0 or ch.index > 1:
+    if ((ch).index < 0) or ((ch).index > 1):
         return 0
-    return ch.base + dma_ch_cr_off() + ch.index * dma_ch_stride()
+    return ((ch).base + dma_ch_cr_off() + ((ch).index * dma_ch_stride()))
 
 # ---- channel registers --------------------------------------------------
 action dma_cr(ch: DmaChannel) -> num:
@@ -178,25 +176,25 @@ action dma_ndtr(ch: DmaChannel) -> num:
     let block = dma_block(ch)
     if block == 0:
         return 0
-    return mmio_read32(block + 4)
+    return mmio_read32((block + 4))
 
 action dma_par(ch: DmaChannel) -> num:
     let block = dma_block(ch)
     if block == 0:
         return 0
-    return mmio_read32(block + 8)
+    return mmio_read32((block + 8))
 
 action dma_m0ar(ch: DmaChannel) -> num:
     let block = dma_block(ch)
     if block == 0:
         return 0
-    return mmio_read32(block + 12)
+    return mmio_read32((block + 12))
 
 # 1 when the control register says the stream is enabled. On this board a transfer
 # completes inside the enable write, so this reads 0 once the write returns; on silicon
 # it stays 1 until the transfer finishes, which is why configure checks it first.
 action dma_enabled(ch: DmaChannel) -> bool:
-    return reg_bit(dma_cr(ch), 0) == 1
+    return (reg_bit(dma_cr(ch), 0) == 1)
 
 # The width encoding of the CR size field, or -1 for a width the model cannot move.
 action dma_width_bits(width) -> num:
@@ -206,26 +204,26 @@ action dma_width_bits(width) -> num:
         return dma_cr_size_16()
     if width == 32:
         return dma_cr_size_32()
-    return 0 - 1
+    return (0 - 1)
 
 # The shadow bits of LISR above the two modelled streams, shifted down to a small
 # number so no 32-bit mask is needed: this model never sets them, and a real block's
 # error flags need board-specific decoding.
 action dma_error_word(lisr) -> num:
-    let low = (lisr % 65536) otherwise 0
-    return (lisr - low) / 65536
+    let low = ((lisr % 65536) otherwise 0)
+    return ((lisr - low) / 65536)
 
 # The LISR completion bit for one stream. Only the two modelled streams can answer true.
 action dma_channel_done(status, index) -> bool:
-    if index < 0 or index > 1:
+    if (index < 0) or (index > 1):
         return false
-    return reg_bit(status, index) == 1
+    return (reg_bit(status, index) == 1)
 
 action dma_completed(ch: DmaChannel) -> bool:
     let block = dma_block(ch)
     if block == 0:
         return false
-    return dma_channel_done(mmio_read32(ch.base + dma_lisr_off()), ch.index)
+    return dma_channel_done(mmio_read32(((ch).base + dma_lisr_off())), (ch).index)
 
 # The error word clipped out of this block's LISR. Zero on the model; nonzero on a real
 # part whose stream reported a fault, at which point the caller should not trust the
@@ -233,10 +231,10 @@ action dma_completed(ch: DmaChannel) -> bool:
 action dma_errors(base) -> num:
     if base < 1:
         return 0
-    return dma_error_word(mmio_read32(base + dma_lisr_off()))
+    return dma_error_word(mmio_read32((base + dma_lisr_off())))
 
 action dma_has_error(base) -> bool:
-    return dma_errors(base) != 0
+    return (dma_errors(base) != 0)
 
 # Program one stream without starting it: NDTR, PAR, M0AR, then CR with the direction
 # and width but EN clear. Written in that order because the count and addresses must be
@@ -248,25 +246,25 @@ action dma_configure(ch: DmaChannel, periph, mem, count, width, to_periph) -> nu
     let block = dma_block(ch)
     if block == 0:
         return dma_bad_args()
-    if count < 1 or count > 65535:
+    if (count < 1) or (count > 65535):
         return dma_bad_args()
-    if periph < 1 or mem < 1:
+    if (periph < 1) or (mem < 1):
         return dma_bad_args()
     let bits = dma_width_bits(width)
     if bits < 0:
         return dma_bad_args()
-    if to_periph != 0 and to_periph != 1:
+    if (to_periph != 0) and (to_periph != 1):
         return dma_bad_args()
     if dma_enabled(ch):
         return dma_busy()
-    if ch.in_use == 1:
+    if (ch).in_use == 1:
         return dma_busy()
     let cr = bits
     if to_periph == 1:
-        set cr to cr + dma_cr_dir()
-    mmio_write32(block + 4, count)
-    mmio_write32(block + 8, periph)
-    mmio_write32(block + 12, mem)
+        cr += dma_cr_dir()
+    mmio_write32((block + 4), count)
+    mmio_write32((block + 8), periph)
+    mmio_write32((block + 12), mem)
     mmio_write32(block, cr)
     mmio_fence()
     return dma_ok()
@@ -281,9 +279,9 @@ action dma_start(ch: DmaChannel) -> num:
     let cr = mmio_read32(block)
     if reg_bit(cr, 0) == 1:
         return dma_busy()
-    if mmio_read32(block + 4) < 1:
+    if mmio_read32((block + 4)) < 1:
         return dma_bad_args()
-    mmio_write32(block, cr + dma_cr_en())
+    mmio_write32(block, (cr + dma_cr_en()))
     mmio_fence()
     return dma_ok()
 
@@ -295,7 +293,7 @@ action dma_stop(ch: DmaChannel) -> num:
         return dma_bad_args()
     let cr = mmio_read32(block)
     if reg_bit(cr, 0) == 1:
-        mmio_write32(block, cr - dma_cr_en())
+        mmio_write32(block, (cr - dma_cr_en()))
         mmio_fence()
     return dma_ok()
 
@@ -310,13 +308,13 @@ action dma_wait(ch: DmaChannel) -> num:
     if block == 0:
         return dma_bad_args()
     let polls = 0
-    while polls < ch.limit bounded 1000000:
-        let lisr = mmio_read32(ch.base + dma_lisr_off())
+    while polls < (ch).limit bounded 1000000:
+        let lisr = mmio_read32(((ch).base + dma_lisr_off()))
         if dma_error_word(lisr) != 0:
             return dma_error()
-        if dma_channel_done(lisr, ch.index):
+        if dma_channel_done(lisr, (ch).index):
             return dma_ok()
-        set polls to polls + 1
+        polls += 1
     return dma_timeout()
 
 # The three calls a blocking transfer needs, in order, with the first failure returned.

@@ -1,0 +1,364 @@
+use "std/ml.kaze"
+# tests/phase19/ml_test.kaze -- self-checking suite for lib/ml.kaze.
+#
+# Fixed datasets are built in code and every expectation is a closed-form number:
+# a line whose slope and intercept are known, a two-feature plane, a separable
+# classification, three well-separated blobs, a covariance whose eigenvalues are
+# 10 and 0, and metrics whose answers can be counted on one hand. The trees are
+# pinned the same way: four rows split at the midpoint of 2 and 3, a conjunction
+# that needs two features, a stump at depth zero, and a forest whose vote must
+# agree with the majority of its own trees. The tolerance is 1e-6 for the exact
+# algebra and 1e-3 for the iterated models, which is what the numerical recipes
+# here are worth.
+#
+# The NumPy differential harness lives in scripts/phase19/parity_ml.py; this file
+# is the fast, dependency-free gate. It prints every failure and ends with
+# "OK ml: <n> checks" only when all of them held.
+
+needs log
+action close(a, b) -> bool:
+    let d = (a - b)
+    if d < 0:
+        d = (0 - d)
+    return (d <= 0.000001)
+
+action loose(a, b) -> bool:
+    let d = (a - b)
+    if d < 0:
+        d = (0 - d)
+    return (d <= 0.001)
+
+action check(label, ok, failures) -> num:
+    if ok:
+        return failures
+    log.info(("FAIL " + label))
+    return (failures + 1)
+
+# xs with position i incremented; a local copy of the vector rule because a test
+# imports only the module under test.
+action bump(xs, i) -> list:
+    let out = []
+    let k = 0
+    for x in xs:
+        if k == i:
+            out += [(x + 1)]
+        else:
+            out += [x]
+        k += 1
+    return out
+
+action main() -> num:
+    let failures = 0
+    # ---- numeric core ----------------------------------------------------------
+    failures = check("ml_exp matches e", close(ml_exp(1), 2.718281828459045), failures)
+    failures = check("ml_exp of zero is one", close(ml_exp(0), 1), failures)
+    failures = check("ml_ln inverts ml_exp", close(ml_ln(ml_exp(3)), 3), failures)
+    failures = check("ml_ln of one is zero", close(ml_ln(1), 0), failures)
+    failures = check("ml_ln of a non-positive number is finite", close(ml_ln(0), (0 - 700)), failures)
+    failures = check("ml_sigmoid at zero is one half", close(ml_sigmoid(0), 0.5), failures)
+    failures = check("ml_sigmoid saturates without overflowing", ((ml_sigmoid(800) > 0.99) and (ml_sigmoid((0 - 800)) < 0.01)), failures)
+    # ---- standard scaler -------------------------------------------------------
+    let sx = [[1, 2], [3, 4], [5, 6]]
+    let ss = standard_scaler_fit(sx)
+    failures = check("standard_scaler_fit means", (close((((ss).means)[0] otherwise 0), 3) and close((((ss).means)[1] otherwise 0), 4)), failures)
+    failures = check("standard_scaler_fit population std", close((((ss).stds)[0] otherwise 0), 1.6329931618554521), failures)
+    let sz = standard_scaler_transform(sx, ss)
+    let sz0 = ((sz)[0] otherwise [])
+    let sz1 = ((sz)[1] otherwise [])
+    let sz2 = ((sz)[2] otherwise [])
+    failures = check("standard_scaler_transform centres the low row", (close(((sz0)[0] otherwise 0), (0 - 1.2247448713915891)) and close(((sz0)[1] otherwise 0), (0 - 1.2247448713915891))), failures)
+    failures = check("standard_scaler_transform fixes the mean row", (close(((sz1)[0] otherwise 0), 0) and close(((sz1)[1] otherwise 0), 0)), failures)
+    failures = check("standard_scaler_transform scales the high row", close(((sz2)[0] otherwise 0), 1.2247448713915891), failures)
+    let constx = [[5, 1], [5, 2], [5, 3]]
+    let consts = standard_scaler_fit(constx)
+    failures = check("a constant column has std zero", close((((consts).stds)[0] otherwise 0), 0), failures)
+    let constz = standard_scaler_transform(constx, consts)
+    let constz0 = ((constz)[0] otherwise [])
+    failures = check("a zero std does not divide", (close(((constz0)[0] otherwise 0), 0) and close(((constz0)[1] otherwise 0), (0 - 1.2247448713915891))), failures)
+    # ---- min-max scaler --------------------------------------------------------
+    let ms = minmax_scaler_fit(sx)
+    failures = check("minmax_scaler_fit bounds", (close((((ms).lows)[0] otherwise 0), 1) and close((((ms).highs)[0] otherwise 0), 5) and close((((ms).lows)[1] otherwise 0), 2) and close((((ms).highs)[1] otherwise 0), 6)), failures)
+    let mz = minmax_scaler_transform(sx, ms)
+    let mz0 = ((mz)[0] otherwise [])
+    let mz1 = ((mz)[1] otherwise [])
+    let mz2 = ((mz)[2] otherwise [])
+    failures = check("minmax_scaler_transform maps the low row to zero", (close(((mz0)[0] otherwise 0), 0) and close(((mz0)[1] otherwise 0), 0)), failures)
+    failures = check("minmax_scaler_transform maps the middle row to one half", (close(((mz1)[0] otherwise 0), 0.5) and close(((mz1)[1] otherwise 0), 0.5)), failures)
+    failures = check("minmax_scaler_transform maps the high row to one", (close(((mz2)[0] otherwise 0), 1) and close(((mz2)[1] otherwise 0), 1)), failures)
+    let flat = minmax_scaler_fit([[7, 7], [7, 7]])
+    let flatz = minmax_scaler_transform([[7, 7], [7, 7]], flat)
+    let flatz0 = ((flatz)[0] otherwise [])
+    failures = check("a zero-width column maps to zero", close(((flatz0)[0] otherwise 0), 0), failures)
+    # ---- one-hot ---------------------------------------------------------------
+    let hot = one_hot(1, 3)
+    failures = check("one_hot marks exactly one class", ((((hot)[0] otherwise 9) == 0) and (((hot)[1] otherwise 9) == 1) and (((hot)[2] otherwise 9) == 0)), failures)
+    let hot_bad = one_hot(3, 3)
+    failures = check("one_hot out of range is all zero", ((((hot_bad)[0] otherwise 9) == 0) and (((hot_bad)[1] otherwise 9) == 0) and (((hot_bad)[2] otherwise 9) == 0)), failures)
+    failures = check("one_hot of zero classes is empty", (len(one_hot(0, 0)) == 0), failures)
+    # ---- split and folds -------------------------------------------------------
+    let split = train_test_split_indices(10, 0.3, 42)
+    let train = ((split)[0] otherwise [])
+    let test = ((split)[1] otherwise [])
+    failures = check("train_test_split_indices sizes", ((len(train) == 7) and (len(test) == 3)), failures)
+    let seen = []
+    let s = 0
+    while s < 10 bounded 16:
+        seen += [0]
+        s += 1
+    for idx in train:
+        seen = bump(seen, idx)
+    for idx in test:
+        seen = bump(seen, idx)
+    let covered = 1
+    let s2 = 0
+    while s2 < 10 bounded 16:
+        if ((seen)[s2] otherwise 0) != 1:
+            covered = 0
+        s2 += 1
+    failures = check("train_test_split_indices is a partition of 0..n-1", (covered == 1), failures)
+    let split2 = train_test_split_indices(10, 0.3, 42)
+    let train2 = ((split2)[0] otherwise [])
+    let same = 1
+    let s3 = 0
+    while s3 < len(train) bounded 16:
+        if ((train)[s3] otherwise 0) != ((train2)[s3] otherwise 0):
+            same = 0
+        s3 += 1
+    failures = check("train_test_split_indices is seeded", (same == 1), failures)
+    let split3 = train_test_split_indices(10, 0.3, 43)
+    let train3 = ((split3)[0] otherwise [])
+    let differs = 0
+    let s4 = 0
+    while s4 < len(train) bounded 16:
+        if ((train)[s4] otherwise 0) != ((train3)[s4] otherwise 0):
+            differs = 1
+        s4 += 1
+    failures = check("a different seed moves the split", (differs == 1), failures)
+    let folds = kfold_indices(10, 3)
+    let f0 = ((folds)[0] otherwise [])
+    let f1 = ((folds)[1] otherwise [])
+    let f2 = ((folds)[2] otherwise [])
+    failures = check("kfold_indices makes k folds", (len(folds) == 3), failures)
+    failures = check("kfold_indices spreads the remainder first", ((len(f0) == 4) and (len(f1) == 3) and (len(f2) == 3)), failures)
+    failures = check("kfold_indices keeps the indices contiguous", ((((f0)[0] otherwise 9) == 0) and (((f0)[3] otherwise 9) == 3) and (((f1)[0] otherwise 9) == 4) and (((f2)[2] otherwise 9) == 9)), failures)
+    # ---- ordinary least squares ------------------------------------------------
+    let lx = [[1], [2], [3], [4]]
+    let ly = [3, 5, 7, 9]
+    let lw = ols_fit(lx, ly)
+    failures = check("ols_fit recovers a known line", (close(((lw)[0] otherwise 0), 1) and close(((lw)[1] otherwise 0), 2)), failures)
+    let lpred = []
+    for row in lx:
+        let xv = ((row)[0] otherwise 0)
+        lpred += [(((lw)[0] otherwise 0) + (((lw)[1] otherwise 0) * xv))]
+    failures = check("ols_fit predictions have no residual", (mse(ly, lpred) < 0.000001), failures)
+    failures = check("ols_fit explains the variance", close(r2_score(ly, lpred), 1), failures)
+    let fx = [[1, 1], [2, 1], [3, 2], [4, 3], [5, 5]]
+    let fy = [2.5, 4.5, 5.5, 6.5, 6.5]
+    let fw = ols_fit(fx, fy)
+    failures = check("ols_fit recovers two features", (close(((fw)[0] otherwise 0), 1.5) and close(((fw)[1] otherwise 0), 2) and close(((fw)[2] otherwise 0), (0 - 1))), failures)
+    let sing = ols_fit([[1], [1], [1]], [2, 2, 2])
+    failures = check("ols_fit falls back on a singular design", close((((sing)[0] otherwise 0) + ((sing)[1] otherwise 0)), 2), failures)
+    let none = ols_fit([], [])
+    failures = check("ols_fit of no rows is one zero", ((len(none) == 1) and close(((none)[0] otherwise 9), 0)), failures)
+    # ---- ridge -----------------------------------------------------------------
+    let r0 = ridge_fit(lx, ly, 0)
+    failures = check("ridge_fit at zero penalty is ols_fit", (close(((r0)[0] otherwise 9), ((lw)[0] otherwise 0)) and close(((r0)[1] otherwise 9), ((lw)[1] otherwise 0))), failures)
+    let r1 = ridge_fit(lx, ly, 1)
+    let r10 = ridge_fit(lx, ly, 10)
+    failures = check("ridge_fit shrinks as the penalty grows", ((((r1)[1] otherwise 9) < 2) and (((r10)[1] otherwise 9) < ((r1)[1] otherwise 9))), failures)
+    failures = check("ridge_fit matches the closed form", (close(((r10)[0] otherwise 0), 4.333333333333333) and close(((r10)[1] otherwise 0), 0.6666666666666666)), failures)
+    # ---- logistic regression ---------------------------------------------------
+    let cx = [[0], [1], [2], [3], [4], [5]]
+    let cy = [0, 0, 0, 1, 1, 1]
+    let cw = logistic_fit(cx, cy, 0.5, 2000)
+    failures = check("logistic_fit descends to the expected weights", (loose(((cw)[0] otherwise 0), (0 - 12.612839643320553)) and loose(((cw)[1] otherwise 0), 5.121203115547391)), failures)
+    let p2 = ml_sigmoid((((cw)[0] otherwise 0) + (((cw)[1] otherwise 0) * 2)))
+    let p3 = ml_sigmoid((((cw)[0] otherwise 0) + (((cw)[1] otherwise 0) * 3)))
+    failures = check("logistic_fit separates at the midpoint", ((p2 < 0.5) and (p3 > 0.5)), failures)
+    let cpred = []
+    for row in cx:
+        let xv = ((row)[0] otherwise 0)
+        let cut = ml_sigmoid((((cw)[0] otherwise 0) + (((cw)[1] otherwise 0) * xv)))
+        let label = 0
+        if cut >= 0.5:
+            label = 1
+        cpred += [label]
+    failures = check("logistic_fit classifies its training set", close(accuracy(cy, cpred), 1), failures)
+    let cw0 = logistic_fit(cx, cy, 0.5, 0)
+    failures = check("logistic_fit with no steps keeps zero weights", (close(((cw0)[0] otherwise 9), 0) and close(((cw0)[1] otherwise 9), 0)), failures)
+    # ---- k-means ---------------------------------------------------------------
+    let pts = [[0, 0], [0.5, 0], [0, 0.5], [10, 10], [10.5, 10], [10, 10.5], [5, 0], [5, 0.2], [5, (0 - 0.2)]]
+    let km = kmeans_fit(pts, 3, 20, 7)
+    let a = (km).assignments
+    let a0 = ((a)[0] otherwise 0)
+    let a1 = ((a)[1] otherwise 0)
+    let a2 = ((a)[2] otherwise 0)
+    let a3 = ((a)[3] otherwise 0)
+    let a4 = ((a)[4] otherwise 0)
+    let a5 = ((a)[5] otherwise 0)
+    let a6 = ((a)[6] otherwise 0)
+    let a7 = ((a)[7] otherwise 0)
+    let a8 = ((a)[8] otherwise 0)
+    failures = check("kmeans_fit groups each blob", ((a0 == a1) and (a1 == a2) and (a3 == a4) and (a4 == a5) and (a6 == a7) and (a7 == a8)), failures)
+    failures = check("kmeans_fit separates the blobs", ((a0 != a3) and (a3 != a6) and (a0 != a6)), failures)
+    let cluster = 0
+    while cluster < 3 bounded 4:
+        let sum0 = 0
+        let sum1 = 0
+        let members = 0
+        let i = 0
+        while i < 9 bounded 16:
+            let label = ((a)[i] otherwise 0)
+            if label == cluster:
+                sum0 += ml_cell(pts, i, 0)
+                sum1 += ml_cell(pts, i, 1)
+                members += 1
+            i += 1
+        if members > 0:
+            let ctr = (((km).centroids)[cluster] otherwise [])
+            let m0 = ((sum0 / members) otherwise 0)
+            let m1 = ((sum1 / members) otherwise 0)
+            failures = check("kmeans_fit centre is its cluster mean", (close(((ctr)[0] otherwise 0), m0) and close(((ctr)[1] otherwise 0), m1)), failures)
+        cluster += 1
+    let km2 = kmeans_fit(pts, 3, 20, 7)
+    let b = (km2).assignments
+    failures = check("kmeans_fit is seeded", ((((a)[0] otherwise 9) == ((b)[0] otherwise 9)) and (((a)[4] otherwise 9) == ((b)[4] otherwise 9)) and (((a)[8] otherwise 9) == ((b)[8] otherwise 9))), failures)
+    let emptykm = kmeans_fit([], 2, 5, 1)
+    failures = check("kmeans_fit of no points is empty", ((len((emptykm).centroids) == 0) and (len((emptykm).assignments) == 0)), failures)
+    # ---- k nearest neighbours --------------------------------------------------
+    let tx = [[0, 0], [1, 0], [0, 1], [5, 5], [6, 5], [5, 6]]
+    let ty = [0, 0, 0, 1, 1, 1]
+    failures = check("knn_predict votes for the near blob", (knn_predict(tx, ty, [0.2, 0.2], 3) == 0), failures)
+    failures = check("knn_predict votes for the far blob", (knn_predict(tx, ty, [5.5, 5.5], 3) == 1), failures)
+    failures = check("knn_predict with k=1 follows the nearest point", (knn_predict(tx, ty, [0.9, 0.1], 1) == 0), failures)
+    failures = check("knn_predict of no training points is 0", (knn_predict([], [], [1, 1], 3) == 0), failures)
+    # ---- principal components --------------------------------------------------
+    let px = [[1, 1], [2, 1.5], [3, 2.2], [4, 2.6], [5, 3.9], [6, 4.1]]
+    let pca = pca_power_iter(px, 2, 200)
+    let pc0 = (((pca).components)[0] otherwise [])
+    let pc1 = (((pca).components)[1] otherwise [])
+    failures = check("pca_power_iter eigenvalues", (loose((((pca).eigenvalues)[0] otherwise 0), 4.198974926279758) and loose((((pca).eigenvalues)[1] otherwise 0), 0.026858407053575405)), failures)
+    failures = check("pca_power_iter top component", (close(((pc0)[0] otherwise 0), 0.8322547826252724) and close(((pc0)[1] otherwise 0), 0.5543933412274726)), failures)
+    let pnorm = ((((pc0)[0] otherwise 0) * ((pc0)[0] otherwise 0)) + (((pc0)[1] otherwise 0) * ((pc0)[1] otherwise 0)))
+    failures = check("pca_power_iter components are unit length", close(pnorm, 1), failures)
+    let porth = ((((pc0)[0] otherwise 0) * ((pc1)[0] otherwise 0)) + (((pc0)[1] otherwise 0) * ((pc1)[1] otherwise 0)))
+    failures = check("pca_power_iter components are orthogonal", close(porth, 0), failures)
+    let rank1 = pca_power_iter([[1, 2], [2, 4], [3, 6], [4, 8], [5, 10]], 2, 100)
+    let rc0 = (((rank1).components)[0] otherwise [])
+    let rc1 = (((rank1).components)[1] otherwise [])
+    let rorth = ((((rc0)[0] otherwise 0) * ((rc1)[0] otherwise 0)) + (((rc0)[1] otherwise 0) * ((rc1)[1] otherwise 0)))
+    failures = check("pca_power_iter handles a rank-one covariance", (close(rorth, 0) and close((((rank1).eigenvalues)[1] otherwise 9), 0)), failures)
+    let emptypca = pca_power_iter([], 2, 10)
+    failures = check("pca_power_iter of no rows is empty", (len((emptypca).components) == 0), failures)
+    # ---- decision trees --------------------------------------------------------
+    # Four rows, one feature, labels 0,0,1,1: the only split that separates them is
+    # the midpoint of 2 and 3, and both sides are then pure.
+    let ttx = [[1], [2], [3], [4]]
+    let tty = [0, 0, 1, 1]
+    let ttm = tree_fit(ttx, tty, 4, 1, 0)
+    let ttp = tree_predict(ttm, ttx)
+    failures = check("tree_fit separates two labels at the midpoint", ((((ttp)[0] otherwise 9) == 0) and (((ttp)[1] otherwise 9) == 0) and (((ttp)[2] otherwise 9) == 1) and (((ttp)[3] otherwise 9) == 1)), failures)
+    let ttr = tree_rules(ttm)
+    failures = check("tree_fit grows one split on a separable set", (len(ttr) == 1), failures)
+    let ttr0 = ((ttr)[0] otherwise [])
+    failures = check("tree_fit splits on the only feature", (((ttr0)[0] otherwise 9) == 0), failures)
+    failures = check("tree_fit splits at the midpoint of 2 and 3", close(((ttr0)[1] otherwise 0), 2.5), failures)
+    let ttq = tree_predict(ttm, [[1.2], [3.9]])
+    failures = check("tree_predict sends an unseen row down the split", ((((ttq)[0] otherwise 9) == 0) and (((ttq)[1] otherwise 9) == 1)), failures)
+    let rry = [1, 1, 3, 3]
+    let rrm = tree_fit(ttx, rry, 4, 1, 1)
+    let rrp = tree_predict(rrm, ttx)
+    failures = check("tree_fit regression answers the leaf mean", (close(((rrp)[0] otherwise 9), 1) and close(((rrp)[1] otherwise 9), 1) and close(((rrp)[2] otherwise 9), 3) and close(((rrp)[3] otherwise 9), 3)), failures)
+    let stump = tree_fit(ttx, rry, 0, 1, 1)
+    let stumpp = tree_predict(stump, [[1], [4]])
+    failures = check("a depth-zero tree is the mean", ((len(tree_rules(stump)) == 0) and close(((stumpp)[0] otherwise 9), 2) and close(((stumpp)[1] otherwise 9), 2)), failures)
+    let wide = tree_fit(ttx, rry, 4, 3, 1)
+    failures = check("min_samples above half the rows forbids a split", ((len(tree_rules(wide)) == 0) and close(((tree_predict(wide, [[4]]))[0] otherwise 9), 2)), failures)
+    let again = tree_fit(ttx, tty, 4, 1, 0)
+    let againp = tree_predict(again, ttx)
+    failures = check("tree_fit is deterministic", ((((againp)[0] otherwise 9) == ((ttp)[0] otherwise 9)) and (((againp)[2] otherwise 9) == ((ttp)[2] otherwise 9)) and (len(tree_rules(again)) == len(ttr))), failures)
+    let consty = tree_fit(ttx, [2, 2, 2, 2], 4, 1, 0)
+    failures = check("a constant target grows no split", ((len(tree_rules(consty)) == 0) and close(((tree_predict(consty, [[3]]))[0] otherwise 9), 2)), failures)
+    # A conjunction needs both features: one split isolates the positive corner,
+    # a second separates it from the third row. Equal gains at the root go to the
+    # lower feature, so the two rules are pinned.
+    let conx = [[0, 0], [0, 1], [1, 0], [1, 1]]
+    let conm = tree_fit(conx, [0, 0, 0, 1], 3, 1, 0)
+    let conp = tree_predict(conm, conx)
+    failures = check("tree_fit uses both features when one is not enough", ((((conp)[0] otherwise 9) == 0) and (((conp)[1] otherwise 9) == 0) and (((conp)[2] otherwise 9) == 0) and (((conp)[3] otherwise 9) == 1)), failures)
+    let conr = tree_rules(conm)
+    let cr0 = ((conr)[0] otherwise [])
+    let cr1 = ((conr)[1] otherwise [])
+    failures = check("tree_fit keeps the lower feature on an equal gain", ((len(conr) == 2) and (((cr0)[0] otherwise 9) == 0) and close(((cr0)[1] otherwise 0), 0.5) and (((cr1)[0] otherwise 9) == 1) and close(((cr1)[1] otherwise 0), 0.5)), failures)
+    let emptyt = tree_fit([], [], 3, 1, 0)
+    let emptyp = tree_predict(emptyt, [[1], [2]])
+    failures = check("tree_fit of no rows predicts zero", ((len(emptyp) == 2) and close(((emptyp)[0] otherwise 9), 0) and close(((emptyp)[1] otherwise 9), 0)), failures)
+    failures = check("tree_predict of no rows is empty", (len(tree_predict(ttm, [])) == 0), failures)
+    # ---- random forests --------------------------------------------------------
+    let bx = [[0, 0], [0.2, 0.1], [0.1, 0.4], [0.3, 0.3], [5, 5], [5.2, 5.1], [5.1, 5.4], [5.3, 5.3]]
+    let by = [0, 0, 0, 0, 1, 1, 1, 1]
+    let fm = random_forest_fit(bx, by, 8, 3, 1, 0, 42)
+    let fp = random_forest_predict(fm, bx)
+    failures = check("random_forest_predict classifies both blobs", ((((fp)[0] otherwise 9) == 0) and (((fp)[1] otherwise 9) == 0) and (((fp)[2] otherwise 9) == 0) and (((fp)[3] otherwise 9) == 0) and (((fp)[4] otherwise 9) == 1) and (((fp)[5] otherwise 9) == 1) and (((fp)[6] otherwise 9) == 1) and (((fp)[7] otherwise 9) == 1)), failures)
+    let fm2 = random_forest_fit(bx, by, 8, 3, 1, 0, 42)
+    let fp2 = random_forest_predict(fm2, bx)
+    failures = check("random_forest_fit is seeded", (close(((fp)[0] otherwise 9), ((fp2)[0] otherwise 9)) and close(((fp)[4] otherwise 9), ((fp2)[4] otherwise 9)) and close(((fp)[7] otherwise 9), ((fp2)[7] otherwise 9))), failures)
+    let votes = []
+    let ti = 0
+    while ti < 8 bounded 16:
+        let tp = random_forest_tree_predict(fm, bx, ti)
+        votes += [((tp)[4] otherwise 9)]
+        ti += 1
+    let ones = 0
+    for v in votes:
+        if v == 1:
+            ones += 1
+    failures = check("random_forest_predict is the majority of its trees", (((ones >= 5) and (((fp)[4] otherwise 9) == 1)) or ((ones < 5) and (((fp)[4] otherwise 9) == 0))), failures)
+    let one_tree = random_forest_fit(bx, by, 1, 3, 1, 0, 5)
+    let zero_tree = random_forest_fit(bx, by, 0, 3, 1, 0, 5)
+    let op = random_forest_predict(one_tree, bx)
+    let zp = random_forest_predict(zero_tree, bx)
+    failures = check("random_forest_fit clamps n_trees to one", ((len(zp) == len(op)) and close(((zp)[0] otherwise 9), ((op)[0] otherwise 9)) and close(((zp)[7] otherwise 9), ((op)[7] otherwise 9))), failures)
+    let rx = [[1], [2], [3], [4], [5], [6], [7], [8]]
+    let ry = [1, 1, 2, 3, 3, 4, 5, 5]
+    let fr = random_forest_fit(rx, ry, 6, 4, 1, 1, 11)
+    let frp = random_forest_predict(fr, rx)
+    failures = check("random_forest_predict regression has one value per row", (len(frp) == 8), failures)
+    let acc = 0
+    let ti2 = 0
+    while ti2 < 6 bounded 16:
+        let tp2 = random_forest_tree_predict(fr, rx, ti2)
+        acc += ((tp2)[0] otherwise 0)
+        ti2 += 1
+    let mean0 = ((acc / 6) otherwise 0)
+    failures = check("random_forest_predict averages its trees", close(mean0, ((frp)[0] otherwise 9)), failures)
+    failures = check("random_forest_predict regression follows the target", ((((frp)[0] otherwise 9) <= 2) and (((frp)[7] otherwise 9) >= 4) and (((frp)[0] otherwise 9) < ((frp)[7] otherwise 9))), failures)
+    let ek = random_forest_fit([], [], 4, 2, 1, 0, 3)
+    let ekp = random_forest_predict(ek, [[1], [2]])
+    failures = check("random_forest_predict of no training rows is zero", ((len(ekp) == 2) and close(((ekp)[0] otherwise 9), 0) and close(((ekp)[1] otherwise 9), 0)), failures)
+    # ---- metrics ---------------------------------------------------------------
+    failures = check("mse counts squared error", close(mse([1, 2], [2, 4]), 2.5), failures)
+    failures = check("mse of a perfect fit is zero", close(mse([1, 2, 3], [1, 2, 3]), 0), failures)
+    failures = check("mse of nothing is zero", close(mse([], []), 0), failures)
+    failures = check("mae counts absolute error", close(mae([1, 2], [2, 4]), 1.5), failures)
+    failures = check("r2_score of the mean predictor is zero", close(r2_score([1, 2, 3], [2, 2, 2]), 0), failures)
+    failures = check("r2_score of a perfect fit is one", close(r2_score([1, 2, 3], [1, 2, 3]), 1), failures)
+    failures = check("r2_score of a constant series is defined", (close(r2_score([4, 4, 4], [4, 4, 4]), 1) and close(r2_score([4, 4, 4], [5, 5, 5]), 0)), failures)
+    failures = check("accuracy counts hits", close(accuracy([1, 0, 1, 1], [1, 0, 0, 1]), 0.75), failures)
+    let cm = confusion_matrix([1, 0, 1, 1], [1, 0, 0, 1])
+    let cm0 = ((cm)[0] otherwise [])
+    let cm1 = ((cm)[1] otherwise [])
+    failures = check("confusion_matrix counts tn fp fn tp", ((((cm0)[0] otherwise 9) == 1) and (((cm0)[1] otherwise 9) == 0) and (((cm1)[0] otherwise 9) == 1) and (((cm1)[1] otherwise 9) == 2)), failures)
+    failures = check("precision is tp over predicted positive", close(precision([1, 0, 1, 1], [1, 0, 0, 1]), 1), failures)
+    failures = check("recall is tp over actual positive", close(recall([1, 0, 1, 1], [1, 0, 0, 1]), 0.6666666666666666), failures)
+    failures = check("f1_score is the harmonic mean", close(f1_score([1, 0, 1, 1], [1, 0, 0, 1]), 0.8), failures)
+    failures = check("precision without predictions is zero", close(precision([1, 1], [0, 0]), 0), failures)
+    failures = check("recall without positives is zero", close(recall([0, 0], [0, 0]), 0), failures)
+    failures = check("f1_score without positives is zero", close(f1_score([0, 0], [0, 0]), 0), failures)
+    failures = check("log_loss of a confident pair", close(log_loss([1, 0], [0.9, 0.1]), 0.10536051565782628), failures)
+    failures = check("log_loss of a wrong pair", loose(log_loss([1, 0, 1, 1], [0.9, 0.2, 0.6, 0.4]), 0.4389051056530455), failures)
+    failures = check("log_loss clips a saturated probability", loose(log_loss([1], [0]), 34.538776394910684), failures)
+    failures = check("metrics over unequal lengths use the overlap", close(mse([1, 2, 3], [1, 2]), 0), failures)
+    if failures == 0:
+        log.info("OK ml: 100 checks")
+    return failures

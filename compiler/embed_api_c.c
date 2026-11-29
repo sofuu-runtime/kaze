@@ -106,7 +106,7 @@ static int kz_embed_copy(kz_compiler_t *c, const char *p, size_t n)
 static int kz_embed_copy_value(kz_compiler_t *c, KzValue v)
 {
     if (v.kind == KZ_VAL_STR && v.as.str.data != NULL) {
-        return kz_embed_copy(c, v.as.str.data, v.as.str.len);
+        return kz_embed_copy(c, v.as.str.data, (size_t)v.as.str.len);
     }
     {
         const char *s = kz_to_string(v);
@@ -190,7 +190,9 @@ kz_compiler_t *kz_embed_compiler_new(size_t arena_bytes)
         return NULL;
     }
     if (arena_bytes == 0) {
-        arena_bytes = (size_t)256 * 1024u * 1024u;
+        /* Blocks chain geometrically, so a modest first block is enough and a
+         * host embedding many handles does not reserve 256 MiB each. */
+        arena_bytes = (size_t)16 * 1024u * 1024u;
     }
     if (!kaze_arena_init_heap(&c->arena, arena_bytes)) {
         free(c);
@@ -227,7 +229,7 @@ kz_embed_result_t kz_embed_check(kz_compiler_t *c, const char *src, size_t len)
     }
     kz_embed_enter(c, &saved);
     v = kaze_fn_api_check(kz_str(copy));
-    ok = (v.kind == KZ_VAL_STR && v.as.str.len >= 9u &&
+    ok = (v.kind == KZ_VAL_STR && v.as.str.len >= 9 &&
           memcmp(v.as.str.data, "check: ok", 9u) == 0);
     (void)kz_embed_copy_value(c, v);
     kz_embed_leave(c, &saved);
@@ -236,6 +238,53 @@ kz_embed_result_t kz_embed_check(kz_compiler_t *c, const char *src, size_t len)
         ok = 0;
     }
     return kz_embed_answer(c, ok, "E_KAZE_CHECK");
+}
+
+kz_embed_result_t kz_embed_check_path(kz_compiler_t *c, const char *path, size_t len)
+{
+    char *copy;
+    char *text;
+    long n;
+    FILE *f;
+    kz_embed_result_t result;
+    if (c == NULL) {
+        return kz_embed_empty("E_KAZE_STATE");
+    }
+    copy = kz_embed_source_copy(path, len);
+    if (copy == NULL) {
+        return kz_embed_empty("E_KAZE_MEMORY");
+    }
+    /* There is no separate Kaze routine for a path: read the file here and hand
+       the text to the same check the buffer entry uses, so the two entries can
+       never disagree about what checking means. */
+    f = fopen(copy, "rb");
+    if (f == NULL) {
+        free(copy);
+        return kz_embed_empty("E_KAZE_IO");
+    }
+    if (fseek(f, 0, SEEK_END) != 0 || (n = ftell(f)) < 0 || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        free(copy);
+        return kz_embed_empty("E_KAZE_IO");
+    }
+    text = (char *)malloc((size_t)n + 1u);
+    if (text == NULL) {
+        fclose(f);
+        free(copy);
+        return kz_embed_empty("E_KAZE_MEMORY");
+    }
+    if (n > 0 && fread(text, 1u, (size_t)n, f) != (size_t)n) {
+        fclose(f);
+        free(text);
+        free(copy);
+        return kz_embed_empty("E_KAZE_IO");
+    }
+    fclose(f);
+    free(copy);
+    text[n] = 0;
+    result = kz_embed_check(c, text, (size_t)n);
+    free(text);
+    return result;
 }
 
 kz_embed_result_t kz_embed_compile(kz_compiler_t *c, const char *src, size_t len)

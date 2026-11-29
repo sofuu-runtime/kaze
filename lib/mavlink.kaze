@@ -44,7 +44,6 @@
 # a short read is otherwise indistinguishable from a length byte that drifted.
 
 use "./crc.kaze"
-
 record MavlinkFrame:
     ok: bool
     msgid: number
@@ -65,20 +64,16 @@ action mavlink2_failed(reason) -> MavlinkFrame:
 action mavlink2_crc_extra(msgid) -> num:
     if msgid == 0:
         return 50
-    otherwise:
-        if msgid == 4:
-            return 237
-        otherwise:
-            if msgid == 30:
-                return 39
-            otherwise:
-                if msgid == 33:
-                    return 104
-                otherwise:
-                    if msgid == 76:
-                        return 152
-                    otherwise:
-                        return 0 - 1
+    elif msgid == 4:
+        return 237
+    elif msgid == 30:
+        return 39
+    elif msgid == 33:
+        return 104
+    elif msgid == 76:
+        return 152
+    else:
+        return (0 - 1)
 
 # Assemble a MAVLink 2.0 frame. The payload is a byte list of at most 255 entries and
 # the message id has to fit in 24 bits; anything else returns an empty list, because a
@@ -86,54 +81,51 @@ action mavlink2_crc_extra(msgid) -> num:
 # masked to a byte, so a caller counting past 255 does not corrupt the header.
 action mavlink2_frame(msgid, payload, seq, sysid, compid, crc_extra) -> list:
     let out = []
-    let n = length of payload
+    let n = len(payload)
     if n > 255:
         return out
-    if msgid < 0 or msgid > 16777215:
+    if (msgid < 0) or (msgid > 16777215):
         return out
     # Offsets 1..9: everything the CRC covers before the payload starts.
     let body = [n, 0, 0, (seq & 255), (sysid & 255), (compid & 255), (msgid & 255), ((msgid >> 8) & 255), ((msgid >> 16) & 255)]
-    set body to body + payload
-    let crc = crc16_mcrf4xx(body + [(crc_extra & 255)])
-    set out to out + [253]
-    set out to out + body
-    set out to out + [(crc & 255), ((crc >> 8) & 255)]
+    body += payload
+    let crc = crc16_mcrf4xx((body + [(crc_extra & 255)]))
+    out += [253]
+    out += body
+    out += [(crc & 255), ((crc >> 8) & 255)]
     return out
 
 # Parse exactly one MAVLink 2.0 frame. Every rejection path returns ok false with the
 # reason in error: a short buffer, a wrong magic, a length that does not match the
 # buffer, an unknown message id, or a CRC that does not agree.
 action mavlink2_parse(bytes) -> MavlinkFrame:
-    let n = length of bytes
+    let n = len(bytes)
     if n < 12:
         return mavlink2_failed("frame shorter than 12 bytes")
-    if (bytes[0] otherwise 0) != 253:
+    if ((bytes)[0] otherwise 0) != 253:
         return mavlink2_failed("bad magic: expected 253")
-    let len = bytes[1] otherwise 0
-    if n != 12 + len:
-        return mavlink2_failed("bad length: length byte " + len + " needs " + (12 + len) + " bytes, got " + n)
-    if (bytes[2] otherwise 0) != 0:
-        return mavlink2_failed("unsupported incompat flags " + (bytes[2] otherwise 0) + ": signing is not implemented")
-
-    let msgid = (bytes[7] otherwise 0) + ((bytes[8] otherwise 0) * 256) + ((bytes[9] otherwise 0) * 65536)
+    let len = ((bytes)[1] otherwise 0)
+    if n != (12 + len):
+        return mavlink2_failed(("bad length: length byte " + len + " needs " + (12 + len) + " bytes, got " + n))
+    if ((bytes)[2] otherwise 0) != 0:
+        return mavlink2_failed(("unsupported incompat flags " + ((bytes)[2] otherwise 0) + ": signing is not implemented"))
+    let msgid = (((bytes)[7] otherwise 0) + (((bytes)[8] otherwise 0) * 256) + (((bytes)[9] otherwise 0) * 65536))
     let extra = mavlink2_crc_extra(msgid)
     if extra < 0:
-        return mavlink2_failed("unknown message id " + msgid + ": no CRC_EXTRA in this table")
-
+        return mavlink2_failed(("unknown message id " + msgid + ": no CRC_EXTRA in this table"))
     # The covered span: offsets 1 through 10 + len - 1, then the CRC_EXTRA byte.
     let span = []
     let i = 1
-    while i < 10 + len bounded 300:
-        set span to span + [bytes[i] otherwise 0]
-        set i to i + 1
-    let computed = crc16_mcrf4xx(span + [extra])
-    let received = (bytes[n - 2] otherwise 0) + ((bytes[n - 1] otherwise 0) * 256)
+    while i < (10 + len) bounded 300:
+        span += [((bytes)[i] otherwise 0)]
+        i += 1
+    let computed = crc16_mcrf4xx((span + [extra]))
+    let received = (((bytes)[(n - 2)] otherwise 0) + (((bytes)[(n - 1)] otherwise 0) * 256))
     if computed != received:
-        return mavlink2_failed("crc mismatch: frame says " + received + ", header and payload give " + computed)
-
+        return mavlink2_failed(("crc mismatch: frame says " + received + ", header and payload give " + computed))
     let payload = []
     let p = 0
     while p < len bounded 300:
-        set payload to payload + [bytes[10 + p] otherwise 0]
-        set p to p + 1
-    return MavlinkFrame(ok: true, msgid: msgid, seq: bytes[4] otherwise 0, sysid: bytes[5] otherwise 0, compid: bytes[6] otherwise 0, payload: payload, crc: computed, error: "")
+        payload += [((bytes)[(10 + p)] otherwise 0)]
+        p += 1
+    return MavlinkFrame(ok: true, msgid: msgid, seq: ((bytes)[4] otherwise 0), sysid: ((bytes)[5] otherwise 0), compid: ((bytes)[6] otherwise 0), payload: payload, crc: computed, error: "")

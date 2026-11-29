@@ -1,3 +1,5 @@
+use "./crc.kaze"
+use "./can.kaze"
 # lib/dronecan.kaze -- DroneCAN (UAVCAN v0) message transfers on classic CAN.
 #
 # DroneCAN puts a 29-bit CAN id over classic 8-byte frames and streams a payload
@@ -35,11 +37,7 @@
 # appends to the CRC span when signatures are enabled. Only message transfers
 # are built and parsed.
 
-needs: regs
-
-use "./crc.kaze"
-use "./can.kaze"
-
+needs regs
 record DroneCanTransfer:
     ok: bool
     can_id: number
@@ -64,12 +62,12 @@ action dronecan_single_frame_bytes() -> num:
 # separate from dronecan_frames so a caller (and the suite) can ask without
 # allocating a payload-sized list.
 action dronecan_payload_ok(n) -> bool:
-    if n < 0 or n > dronecan_max_payload():
+    if (n < 0) or (n > dronecan_max_payload()):
         return false
     return true
 
 action dronecan_can_id_ok(can_id) -> bool:
-    if can_id < 0 or can_id > 536870911:
+    if (can_id < 0) or (can_id > 536870911):
         return false
     return true
 
@@ -92,39 +90,39 @@ action dronecan_priority_lowest() -> num:
 # Each input is folded into its field width, so a caller cannot build an id
 # that overlaps the next field.
 action dronecan_can_id(priority, data_type_id, source_node_id) -> num:
-    return ((priority % 32) * 16777216) + ((data_type_id % 65536) * 256) + (source_node_id % 128)
+    return ((priority % 32 * 16777216) + (data_type_id % 65536 * 256) + (source_node_id % 128))
 
 action dronecan_priority(can_id) -> num:
-    return (can_id >> 24) % 32
+    return ((can_id >> 24) % 32)
 
 action dronecan_data_type_id(can_id) -> num:
-    return (can_id >> 8) % 65536
+    return ((can_id >> 8) % 65536)
 
 action dronecan_source_node_id(can_id) -> num:
-    return can_id % 128
+    return (can_id % 128)
 
 # ---- tail byte -------------------------------------------------------
 action dronecan_tail(start, end, toggle, transfer_id) -> num:
-    let tail = transfer_id % 32
+    let tail = (transfer_id % 32)
     if start == 1:
-        set tail to tail + 128
+        tail += 128
     if end == 1:
-        set tail to tail + 64
+        tail += 64
     if toggle == 1:
-        set tail to tail + 32
+        tail += 32
     return tail
 
 action dronecan_tail_start(tail) -> num:
-    return (tail >> 7) % 2
+    return ((tail >> 7) % 2)
 
 action dronecan_tail_end(tail) -> num:
-    return (tail >> 6) % 2
+    return ((tail >> 6) % 2)
 
 action dronecan_tail_toggle(tail) -> num:
-    return (tail >> 5) % 2
+    return ((tail >> 5) % 2)
 
 action dronecan_tail_transfer_id(tail) -> num:
-    return tail % 32
+    return (tail % 32)
 
 # ---- a refused transfer ----------------------------------------------
 action dronecan_failed(can_id, error) -> DroneCanTransfer:
@@ -134,9 +132,9 @@ action dronecan_failed(can_id, error) -> DroneCanTransfer:
 # One frame for a payload of at most seven bytes. The payload is copied, and
 # the tail is appended; can_ext validates the id width and the eight-byte DLC.
 action dronecan_single(can_id, transfer_id, payload) -> CanFrame:
-    if length of payload > dronecan_single_frame_bytes():
+    if len(payload) > dronecan_single_frame_bytes():
         return can_failed("a single frame carries at most 7 payload bytes")
-    let data = payload + [dronecan_tail(1, 1, 0, transfer_id)]
+    let data = (payload + [dronecan_tail(1, 1, 0, transfer_id)])
     return can_ext(can_id, data)
 
 # The frames of a transfer, in order. An empty list means the transfer could
@@ -145,42 +143,40 @@ action dronecan_single(can_id, transfer_id, payload) -> CanFrame:
 # dronecan_send below.
 action dronecan_frames(can_id, transfer_id, payload) -> list:
     let out = []
-    let n = length of payload
+    let n = len(payload)
     if dronecan_payload_ok(n) != true:
         return out
     if dronecan_can_id_ok(can_id) != true:
         return out
     if n <= dronecan_single_frame_bytes():
-        set out to out + [dronecan_single(can_id, transfer_id, payload)]
+        out += [dronecan_single(can_id, transfer_id, payload)]
         return out
-
     let crc = crc16_ccitt_false(payload)
     # First frame: two CRC bytes, then as much of the payload as fits, then the
     # tail with start set and end clear - unless the whole payload fits here,
     # which it cannot for n >= 8, so end is always clear on this frame.
-    let first = [crc % 256, (crc >> 8) % 256]
+    let first = [(crc % 256), ((crc >> 8) % 256)]
     let taken = 0
     while taken < 5 bounded 5:
-        set first to first + [(payload[taken] otherwise 0)]
-        set taken to taken + 1
-    set first to first + [dronecan_tail(1, 0, 0, transfer_id)]
-    set out to out + [can_ext(can_id, first)]
-
+        first += [((payload)[taken] otherwise 0)]
+        taken += 1
+    first += [dronecan_tail(1, 0, 0, transfer_id)]
+    out += [can_ext(can_id, first)]
     let index = taken
     let toggle = 1
     while index < n bounded 147:
         let data = []
         let k = 0
-        while k < 7 and index < n bounded 7:
-            set data to data + [(payload[index] otherwise 0)]
-            set index to index + 1
-            set k to k + 1
+        while (k < 7) and (index < n) bounded 7:
+            data += [((payload)[index] otherwise 0)]
+            index += 1
+            k += 1
         let end = 0
         if index >= n:
-            set end to 1
-        set data to data + [dronecan_tail(0, end, toggle, transfer_id)]
-        set out to out + [can_ext(can_id, data)]
-        set toggle to 1 - toggle
+            end = 1
+        data += [dronecan_tail(0, end, toggle, transfer_id)]
+        out += [can_ext(can_id, data)]
+        toggle = (1 - toggle)
     return out
 
 # ---- sending ----------------------------------------------------------
@@ -189,14 +185,14 @@ action dronecan_frames(can_id, transfer_id, payload) -> list:
 # loopback keeps only the most recent frame, so a sender that wants to observe
 # each frame should call can_transmit itself; this helper is for the radio.
 action dronecan_send(base, frames, spins) -> num:
-    let count = length of frames
+    let count = len(frames)
     let i = 0
     while i < count bounded 147:
-        let frame = frames[i] otherwise can_failed("frame " + i + " is missing")
+        let frame = ((frames)[i] otherwise can_failed(("frame " + i + " is missing")))
         let sent = can_transmit(base, frame, spins)
-        if sent.ok != true:
+        if (sent).ok != true:
             return 0
-        set i to i + 1
+        i += 1
     return count
 
 # Build and send one transfer. Returns the number of frames sent, or 0.
@@ -211,65 +207,63 @@ action dronecan_transmit(base, priority, data_type_id, source_node_id, transfer_
 # the expected toggle; a multi-frame payload is only accepted when its CRC
 # agrees. A failure names the frame that broke the transfer.
 action dronecan_assemble(frames) -> DroneCanTransfer:
-    let count = length of frames
+    let count = len(frames)
     if count < 1:
         return dronecan_failed(0, "no frames")
-    let first = frames[0] otherwise can_failed("no frames")
-    if first.ok != true:
-        return dronecan_failed(0, "first frame is invalid: " + first.error)
-    if first.extended != true:
-        return dronecan_failed(first.id, "DroneCAN frames are 29-bit; this one is not extended")
-    let first_len = length of first.data
+    let first = ((frames)[0] otherwise can_failed("no frames"))
+    if (first).ok != true:
+        return dronecan_failed(0, ("first frame is invalid: " + (first).error))
+    if (first).extended != true:
+        return dronecan_failed((first).id, "DroneCAN frames are 29-bit; this one is not extended")
+    let first_len = len((first).data)
     if first_len < 1:
-        return dronecan_failed(first.id, "first frame has no tail byte")
-    let can_id = first.id
-    let tail = (first.data[first_len - 1] otherwise 0)
+        return dronecan_failed((first).id, "first frame has no tail byte")
+    let can_id = (first).id
+    let tail = (((first).data)[(first_len - 1)] otherwise 0)
     let transfer_id = dronecan_tail_transfer_id(tail)
     let payload = []
     if dronecan_tail_start(tail) != 1:
         return dronecan_failed(can_id, "first frame does not start a transfer")
-
     if dronecan_tail_end(tail) == 1:
         let k = 0
-        while k < first_len - 1 bounded 8:
-            set payload to payload + [(first.data[k] otherwise 0)]
-            set k to k + 1
+        while k < (first_len - 1) bounded 8:
+            payload += [(((first).data)[k] otherwise 0)]
+            k += 1
         return DroneCanTransfer(ok: true, can_id: can_id, priority: dronecan_priority(can_id), data_type_id: dronecan_data_type_id(can_id), source_node_id: dronecan_source_node_id(can_id), transfer_id: transfer_id, payload: payload, error: "")
-
     # Multi-frame: the first frame's data starts with the payload's CRC.
-    let crc_received = (first.data[0] otherwise 0) + ((first.data[1] otherwise 0) * 256)
+    let crc_received = ((((first).data)[0] otherwise 0) + ((((first).data)[1] otherwise 0) * 256))
     let k = 2
-    while k < first_len - 1 bounded 8:
-        set payload to payload + [(first.data[k] otherwise 0)]
-        set k to k + 1
+    while k < (first_len - 1) bounded 8:
+        payload += [(((first).data)[k] otherwise 0)]
+        k += 1
     let index = 1
     let expect_toggle = 1
     let done = 0
-    while index < count and done == 0 bounded 147:
-        let frame = frames[index] otherwise can_failed("frame " + index + " is missing")
-        if frame.ok != true:
-            return dronecan_failed(can_id, "frame " + index + " is invalid: " + frame.error)
-        if frame.extended != true or frame.id != can_id:
-            return dronecan_failed(can_id, "frame " + index + " does not belong to this transfer")
-        let flen = length of frame.data
+    while (index < count) and (done == 0) bounded 147:
+        let frame = ((frames)[index] otherwise can_failed(("frame " + index + " is missing")))
+        if (frame).ok != true:
+            return dronecan_failed(can_id, ("frame " + index + " is invalid: " + (frame).error))
+        if ((frame).extended != true) or ((frame).id != can_id):
+            return dronecan_failed(can_id, ("frame " + index + " does not belong to this transfer"))
+        let flen = len((frame).data)
         if flen < 1:
-            return dronecan_failed(can_id, "frame " + index + " has no tail byte")
-        let ftail = (frame.data[flen - 1] otherwise 0)
+            return dronecan_failed(can_id, ("frame " + index + " has no tail byte"))
+        let ftail = (((frame).data)[(flen - 1)] otherwise 0)
         if dronecan_tail_transfer_id(ftail) != transfer_id:
-            return dronecan_failed(can_id, "frame " + index + " has a different transfer id")
+            return dronecan_failed(can_id, ("frame " + index + " has a different transfer id"))
         if dronecan_tail_toggle(ftail) != expect_toggle:
-            return dronecan_failed(can_id, "frame " + index + " has the wrong toggle")
+            return dronecan_failed(can_id, ("frame " + index + " has the wrong toggle"))
         let j = 0
-        while j < flen - 1 bounded 8:
-            set payload to payload + [(frame.data[j] otherwise 0)]
-            set j to j + 1
+        while j < (flen - 1) bounded 8:
+            payload += [(((frame).data)[j] otherwise 0)]
+            j += 1
         if dronecan_tail_end(ftail) == 1:
-            set done to 1
-        set expect_toggle to 1 - expect_toggle
-        set index to index + 1
+            done = 1
+        expect_toggle = (1 - expect_toggle)
+        index += 1
     if done != 1:
         return dronecan_failed(can_id, "the transfer did not end")
     let crc = crc16_ccitt_false(payload)
     if crc != crc_received:
-        return dronecan_failed(can_id, "crc mismatch: frame says " + crc_received + ", payload gives " + crc)
+        return dronecan_failed(can_id, ("crc mismatch: frame says " + crc_received + ", payload gives " + crc))
     return DroneCanTransfer(ok: true, can_id: can_id, priority: dronecan_priority(can_id), data_type_id: dronecan_data_type_id(can_id), source_node_id: dronecan_source_node_id(can_id), transfer_id: transfer_id, payload: payload, error: "")

@@ -25,7 +25,14 @@ run() {
     else
         FAILED=$((FAILED + 1))
         echo 'FAIL'
+        # Keep the whole output: the last five lines are rarely the reason, and a
+        # flaky gate cannot be diagnosed from a truncation.
+        LOGDIR=${KAZE_GATE_LOGS:-/tmp/kaze-gates}
+        mkdir -p "$LOGDIR" 2>/dev/null || true
+        log="$LOGDIR/$(printf '%s' "$name" | tr -c 'a-zA-Z0-9._-' '_').log"
+        printf '%s\n' "$out" > "$log" 2>/dev/null || true
         printf '%s\n' "$out" | tail -5 | sed 's/^/    /'
+        printf '    (full output: %s)\n' "$log"
     fi
 }
 
@@ -48,6 +55,8 @@ run 'json vs cpython (rfc 8259)' python3 scripts/json-conformance-diff.py
 run 'hardware buses (phase 14)' bash scripts/phase14-gates.sh
 run 'formal verification (phase 16)' bash scripts/phase16-gates.sh
 run 'unboxing, views, dce (phase 17)' env KAZE_P17_SKIP_FIXPOINT=1 bash scripts/phase17-gates.sh
+run 'memory budgets (plan 17)' bash scripts/memory-gates.sh
+run 'python parity (plan 19)' bash scripts/phase19/phase19-gates.sh
 run 'formatter' bash scripts/fmt-check.sh
 run 'human syntax (phase 15)' bash scripts/phase15-syntax-gates.sh
 run 'native backend' bash scripts/backend-diff.sh --full

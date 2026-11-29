@@ -27,9 +27,9 @@
 # cannot leave the exact-integer range, but it still has to be masked: the shifted value
 # is not a 32-bit word any more.
 action sha256_rr(x, n) -> num:
-    let high = x >> n
-    let low = (x << (32 - n)) & 4294967295
-    return (high | low) & 4294967295
+    let high = (x >> n)
+    let low = ((x << (32 - n)) & 4294967295)
+    return ((high | low) & 4294967295)
 
 # The 64 round constants: the first 32 bits of the fractional parts of the cube roots of
 # the first 64 primes. A list lookup beats a 64-way if-chain inside the round loop. The
@@ -40,7 +40,7 @@ action sha256_round_constants() -> list:
     let part2 = [3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986, 2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895]
     let part3 = [666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037, 2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344]
     let part4 = [430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779, 1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298]
-    return part1 + part2 + part3 + part4
+    return (part1 + part2 + part3 + part4)
 
 # The eight initial hash words: fractional parts of the square roots of the first 8
 # primes, in FIPS 180-4 order.
@@ -51,10 +51,10 @@ action sha256_initial_state() -> list:
 action sha256_message_bytes(t) -> list:
     let out = []
     let i = 0
-    let n = length of t
+    let n = len(t)
     while i < n bounded 50000000:
-        set out to out + [(code(t[i]) otherwise 0) & 255]
-        set i to i + 1
+        out += [((code((t)[i]) otherwise 0) & 255)]
+        i += 1
     return out
 
 # A list of k zero bytes. k is at most 63, so the append loop costs nothing.
@@ -62,16 +62,15 @@ action sha256_zeros(k) -> list:
     let out = []
     let i = 0
     while i < k bounded 64:
-        set out to out + [0]
-        set i to i + 1
+        out += [0]
+        i += 1
     return out
 
 # SHA-256 of a list of byte values, each expected in 0..255. Everything else in this
 # file funnels through here. Byte values are used as given; the text front door masks
 # them, and so does HMAC.
 action sha256_of_bytes(bytes) -> list:
-    let n = length of bytes
-
+    let n = len(bytes)
     # Padding: the message, one 0x80 byte, zero bytes up to 56 modulo 64, then the
     # message length in bits as a big-endian 64-bit number.
     #
@@ -79,10 +78,9 @@ action sha256_of_bytes(bytes) -> list:
     # byte. A list that is appended to and also indexed cannot use the emitter's
     # in-place append, so a per-byte loop would copy the whole buffer on every byte and
     # make hashing quadratic in the message size; three concatenations keep it linear.
-    let fill = 56 - ((n + 1) % 64)
+    let fill = (56 - ((n + 1) % 64))
     if fill < 0:
-        set fill to fill + 64
-
+        fill += 64
     # The bit length as two 32-bit halves, so the field is right for any length a double
     # can count. The high half is n / 2^29 rounded down, written with one modulo rather
     # than floor() because the C emitter lowers floor to a nil stub; nil coerces to 0,
@@ -90,22 +88,20 @@ action sha256_of_bytes(bytes) -> list:
     # more. The loop ceiling makes that unreachable today, but the arithmetic should not
     # depend on it. n, the remainder and the difference are exact integers, so the
     # division is exact.
-    let high = ((n - ((n) % 536870912)) / 536870912) otherwise 0
-    let low = (n * 8) - (high * 4294967296)
-    let padded = bytes + [128] + sha256_zeros(fill) + [((high >> 24) & 255), ((high >> 16) & 255), ((high >> 8) & 255), (high & 255), ((low >> 24) & 255), ((low >> 16) & 255), ((low >> 8) & 255), (low & 255)]
-
+    let high = (((n - (n % 536870912)) / 536870912) otherwise 0)
+    let low = ((n * 8) - (high * 4294967296))
+    let padded = (bytes + [128] + sha256_zeros(fill) + [((high >> 24) & 255), ((high >> 16) & 255), ((high >> 8) & 255), (high & 255), ((low >> 24) & 255), ((low >> 16) & 255), ((low >> 8) & 255), (low & 255)])
     let k = sha256_round_constants()
     let state = sha256_initial_state()
-    let h0 = state[0] otherwise 0
-    let h1 = state[1] otherwise 0
-    let h2 = state[2] otherwise 0
-    let h3 = state[3] otherwise 0
-    let h4 = state[4] otherwise 0
-    let h5 = state[5] otherwise 0
-    let h6 = state[6] otherwise 0
-    let h7 = state[7] otherwise 0
-    let blocks = ((length of padded) / 64) otherwise 0
-
+    let h0 = ((state)[0] otherwise 0)
+    let h1 = ((state)[1] otherwise 0)
+    let h2 = ((state)[2] otherwise 0)
+    let h3 = ((state)[3] otherwise 0)
+    let h4 = ((state)[4] otherwise 0)
+    let h5 = ((state)[5] otherwise 0)
+    let h6 = ((state)[6] otherwise 0)
+    let h7 = ((state)[7] otherwise 0)
+    let blocks = ((len(padded) / 64) otherwise 0)
     let block = 0
     while block < blocks bounded 1000000:
         # Message schedule: 16 big-endian words straight from the block, then 48
@@ -114,19 +110,18 @@ action sha256_of_bytes(bytes) -> list:
         let w = []
         let t = 0
         while t < 16 bounded 100:
-            let at = (block * 64) + (t * 4)
-            let word = ((padded[at] otherwise 0) * 16777216) + ((padded[at + 1] otherwise 0) * 65536) + ((padded[at + 2] otherwise 0) * 256) + (padded[at + 3] otherwise 0)
-            set w to w + [word]
-            set t to t + 1
+            let at = ((block * 64) + (t * 4))
+            let word = ((((padded)[at] otherwise 0) * 16777216) + (((padded)[(at + 1)] otherwise 0) * 65536) + (((padded)[(at + 2)] otherwise 0) * 256) + ((padded)[(at + 3)] otherwise 0))
+            w += [word]
+            t += 1
         while t < 64 bounded 100:
-            let x = w[t - 15] otherwise 0
-            let y = w[t - 2] otherwise 0
-            let small0 = sha256_rr(x, 7) ^ sha256_rr(x, 18) ^ (x >> 3)
-            let small1 = sha256_rr(y, 17) ^ sha256_rr(y, 19) ^ (y >> 10)
-            let next = ((w[t - 16] otherwise 0) + small0 + (w[t - 7] otherwise 0) + small1) & 4294967295
-            set w to w + [next]
-            set t to t + 1
-
+            let x = ((w)[(t - 15)] otherwise 0)
+            let y = ((w)[(t - 2)] otherwise 0)
+            let small0 = (sha256_rr(x, 7) ^ sha256_rr(x, 18) ^ (x >> 3))
+            let small1 = (sha256_rr(y, 17) ^ sha256_rr(y, 19) ^ (y >> 10))
+            let next = ((((w)[(t - 16)] otherwise 0) + small0 + ((w)[(t - 7)] otherwise 0) + small1) & 4294967295)
+            w += [next]
+            t += 1
         # Compression: eight working words, 64 rounds, then add the result back into the
         # running state. The shifts and rotations cannot be hoisted out of the loop
         # because every round rewrites the whole working set.
@@ -140,35 +135,34 @@ action sha256_of_bytes(bytes) -> list:
         let hh = h7
         let r = 0
         while r < 64 bounded 100:
-            let big1 = (sha256_rr(e, 6) ^ sha256_rr(e, 11) ^ sha256_rr(e, 25)) & 4294967295
-            let ch = ((e & f) ^ ((e ^ 4294967295) & g)) & 4294967295
-            let t1 = (hh + big1 + ch + (k[r] otherwise 0) + (w[r] otherwise 0)) & 4294967295
-            let big0 = (sha256_rr(a, 2) ^ sha256_rr(a, 13) ^ sha256_rr(a, 22)) & 4294967295
-            let maj = ((a & b) ^ (a & c) ^ (b & c)) & 4294967295
-            let t2 = (big0 + maj) & 4294967295
-            set hh to g
-            set g to f
-            set f to e
-            set e to ((d + t1) & 4294967295)
-            set d to c
-            set c to b
-            set b to a
-            set a to ((t1 + t2) & 4294967295)
-            set r to r + 1
-        set h0 to ((h0 + a) & 4294967295)
-        set h1 to ((h1 + b) & 4294967295)
-        set h2 to ((h2 + c) & 4294967295)
-        set h3 to ((h3 + d) & 4294967295)
-        set h4 to ((h4 + e) & 4294967295)
-        set h5 to ((h5 + f) & 4294967295)
-        set h6 to ((h6 + g) & 4294967295)
-        set h7 to ((h7 + hh) & 4294967295)
-        set block to block + 1
-
+            let big1 = ((sha256_rr(e, 6) ^ sha256_rr(e, 11) ^ sha256_rr(e, 25)) & 4294967295)
+            let ch = (((e & f) ^ ((e ^ 4294967295) & g)) & 4294967295)
+            let t1 = ((hh + big1 + ch + ((k)[r] otherwise 0) + ((w)[r] otherwise 0)) & 4294967295)
+            let big0 = ((sha256_rr(a, 2) ^ sha256_rr(a, 13) ^ sha256_rr(a, 22)) & 4294967295)
+            let maj = (((a & b) ^ (a & c) ^ (b & c)) & 4294967295)
+            let t2 = ((big0 + maj) & 4294967295)
+            hh = g
+            g = f
+            f = e
+            e = ((d + t1) & 4294967295)
+            d = c
+            c = b
+            b = a
+            a = ((t1 + t2) & 4294967295)
+            r += 1
+        h0 = ((h0 + a) & 4294967295)
+        h1 = ((h1 + b) & 4294967295)
+        h2 = ((h2 + c) & 4294967295)
+        h3 = ((h3 + d) & 4294967295)
+        h4 = ((h4 + e) & 4294967295)
+        h5 = ((h5 + f) & 4294967295)
+        h6 = ((h6 + g) & 4294967295)
+        h7 = ((h7 + hh) & 4294967295)
+        block += 1
     # The state is eight words; the digest is those words big-endian, 32 bytes.
     let out = []
-    for each word in [h0, h1, h2, h3, h4, h5, h6, h7]:
-        set out to out + [((word >> 24) & 255), ((word >> 16) & 255), ((word >> 8) & 255), (word & 255)]
+    for word in [h0, h1, h2, h3, h4, h5, h6, h7]:
+        out += [((word >> 24) & 255), ((word >> 16) & 255), ((word >> 8) & 255), (word & 255)]
     return out
 
 # SHA-256 of a text as a list of 32 bytes.
@@ -180,10 +174,10 @@ action sha256(t) -> list:
 action sha256_hex_of_bytes(bytes) -> text:
     let digits = "0123456789abcdef"
     let out = ""
-    for each b in bytes:
-        let hi = (b >> 4) & 15
-        let lo = b & 15
-        set out to out + (digits[hi] otherwise "0") + (digits[lo] otherwise "0")
+    for b in bytes:
+        let hi = ((b >> 4) & 15)
+        let lo = (b & 15)
+        out = (out + ((digits)[hi] otherwise "0") + ((digits)[lo] otherwise "0"))
     return out
 
 # SHA-256 of a text as 64 lowercase hex characters.

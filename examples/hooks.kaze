@@ -6,16 +6,15 @@
 #     kaze run examples/hooks.kaze --ticks 3
 #
 #   The interpreter and the compiled binary produce the same output.
-needs: log
-
+needs log
 action main():
-    log "mission start"
+    log.info("mission start")
     return 0
 
-when 1 > 0:
-    log "guard: still holding"
+when (1 > 0):
+    log.info("guard: still holding")
 
 every 100 ms:
     let reading = 42
-    log "tick reading"
-    log reading
+    log.info("tick reading")
+    log.info(reading)

@@ -33,7 +33,6 @@
 # file.
 
 use "./sha512.kaze"
-
 # ---- field elements: 16 limbs of 16 bits, little-endian ----------------------
 
 action p_limb(i) -> num:
@@ -53,29 +52,29 @@ action f_one() -> list:
 action f_eq(a, b) -> bool:
     let i = 0
     while i < 16 bounded 20:
-        if (a[i] otherwise 0) != (b[i] otherwise 0):
+        if ((a)[i] otherwise 0) != ((b)[i] otherwise 0):
             return false
-        set i to i + 1
+        i += 1
     return true
 
 action f_is_zero(a) -> bool:
     let i = 0
     while i < 16 bounded 20:
-        if (a[i] otherwise 0) != 0:
+        if ((a)[i] otherwise 0) != 0:
             return false
-        set i to i + 1
+        i += 1
     return true
 
 # The value at position zero replaced, used only to fold a carry back into limb 0.
 action bump0(xs, v) -> list:
     let out = []
     let i = 0
-    for each limb in xs:
+    for limb in xs:
         if i == 0:
-            set out to out + [limb + v]
-        otherwise:
-            set out to out + [limb]
-        set i to i + 1
+            out += [(limb + v)]
+        else:
+            out += [limb]
+        i += 1
     return out
 
 # Reduce 16 limbs, each non-negative and under 2^44, to the canonical range [0, p).
@@ -85,42 +84,42 @@ action f_reduce(x) -> list:
     let out = []
     let i = 0
     while i < 16 bounded 20:
-        set out to out + [x[i] otherwise 0]
-        set i to i + 1
+        out += [((x)[i] otherwise 0)]
+        i += 1
     let carry = 1
     while carry != 0 bounded 100:
         let next = []
         let c = 0
         let k = 0
         while k < 16 bounded 20:
-            let v = (out[k] otherwise 0) + c
-            set next to next + [v & 65535]
-            set c to v >> 16
-            set k to k + 1
-        set out to next
-        set carry to c
+            let v = (((out)[k] otherwise 0) + c)
+            next += [(v & 65535)]
+            c = (v >> 16)
+            k += 1
+        out = next
+        carry = c
         if carry != 0:
-            set out to bump0(out, 38 * carry)
+            out = bump0(out, (38 * carry))
     # out < 2^256 and p > 2^254, so at most two subtractions are needed; the flag
     # form makes the loop honest about when it stops.
     let again = 1
     while again != 0 bounded 4:
-        set again to 0
+        again = 0
         if ge_p(out):
-            set out to sub_p(out)
-            set again to 1
+            out = sub_p(out)
+            again = 1
     return out
 
 action ge_p(a) -> bool:
     let i = 15
     while i >= 0 bounded 20:
-        let av = a[i] otherwise 0
+        let av = ((a)[i] otherwise 0)
         let pv = p_limb(i)
         if av > pv:
             return true
         if av < pv:
             return false
-        set i to i - 1
+        i -= 1
     return true
 
 action sub_p(a) -> list:
@@ -128,14 +127,14 @@ action sub_p(a) -> list:
     let borrow = 0
     let i = 0
     while i < 16 bounded 20:
-        let v = (a[i] otherwise 0) - p_limb(i) - borrow
+        let v = (((a)[i] otherwise 0) - p_limb(i) - borrow)
         if v < 0:
-            set v to v + 65536
-            set borrow to 1
-        otherwise:
-            set borrow to 0
-        set out to out + [v]
-        set i to i + 1
+            v += 65536
+            borrow = 1
+        else:
+            borrow = 0
+        out += [v]
+        i += 1
     return out
 
 # a + b mod p. Limb sums reach 2^17, well inside the exact range.
@@ -143,8 +142,8 @@ action f_add(a, b) -> list:
     let out = []
     let i = 0
     while i < 16 bounded 20:
-        set out to out + [(a[i] otherwise 0) + (b[i] otherwise 0)]
-        set i to i + 1
+        out += [(((a)[i] otherwise 0) + ((b)[i] otherwise 0))]
+        i += 1
     return f_reduce(out)
 
 # a - b mod p. Every limb of p is at least every limb of a canonical b, so the
@@ -153,8 +152,8 @@ action f_sub(a, b) -> list:
     let out = []
     let i = 0
     while i < 16 bounded 20:
-        set out to out + [(a[i] otherwise 0) + p_limb(i) - (b[i] otherwise 0)]
-        set i to i + 1
+        out += [(((a)[i] otherwise 0) + p_limb(i) - ((b)[i] otherwise 0))]
+        i += 1
     return f_reduce(out)
 
 # Schoolbook product. Coefficient m of the product is the sum over i+j = m, computed
@@ -167,19 +166,19 @@ action f_mul(a, b) -> list:
         let s = 0
         let i = 0
         while i < 16 bounded 20:
-            let j = m - i
-            if j >= 0 and j < 16:
-                set s to s + (a[i] otherwise 0) * (b[j] otherwise 0)
-            set i to i + 1
-        set t to t + [s]
-        set m to m + 1
+            let j = (m - i)
+            if (j >= 0) and (j < 16):
+                s += (((a)[i] otherwise 0) * ((b)[j] otherwise 0))
+            i += 1
+        t += [s]
+        m += 1
     # 2^256 = 38 (mod p), so coefficients 16..30 fold back onto 0..15. Coefficient
     # 15 has no partner above it, which is why the loop runs to 16 and not 15.
     let u = []
     let q = 0
     while q < 16 bounded 20:
-        set u to u + [(t[q] otherwise 0) + 38 * (t[q + 16] otherwise 0)]
-        set q to q + 1
+        u += [(((t)[q] otherwise 0) + (38 * ((t)[(q + 16)] otherwise 0)))]
+        q += 1
     return f_reduce(u)
 
 action f_sqr(a) -> list:
@@ -191,11 +190,11 @@ action f_pow(a, e) -> list:
     let acc = f_one()
     let i = 255
     while i >= 0 bounded 300:
-        set acc to f_sqr(acc)
-        let limb = e[i >> 4] otherwise 0
+        acc = f_sqr(acc)
+        let limb = ((e)[(i >> 4)] otherwise 0)
         if ((limb >> (i & 15)) & 1) == 1:
-            set acc to f_mul(acc, a)
-        set i to i - 1
+            acc = f_mul(acc, a)
+        i -= 1
     return acc
 
 # ---- curve constants ---------------------------------------------------------
@@ -227,14 +226,14 @@ action point_identity() -> list:
 
 # add-2008-hwcd-3: one formula for adding two points, no exceptional cases for a=-1.
 action point_add(p, q) -> list:
-    let x1 = p[0] otherwise f_zero()
-    let y1 = p[1] otherwise f_one()
-    let z1 = p[2] otherwise f_one()
-    let t1 = p[3] otherwise f_zero()
-    let x2 = q[0] otherwise f_zero()
-    let y2 = q[1] otherwise f_one()
-    let z2 = q[2] otherwise f_one()
-    let t2 = q[3] otherwise f_zero()
+    let x1 = ((p)[0] otherwise f_zero())
+    let y1 = ((p)[1] otherwise f_one())
+    let z1 = ((p)[2] otherwise f_one())
+    let t1 = ((p)[3] otherwise f_zero())
+    let x2 = ((q)[0] otherwise f_zero())
+    let y2 = ((q)[1] otherwise f_one())
+    let z2 = ((q)[2] otherwise f_one())
+    let t2 = ((q)[3] otherwise f_zero())
     let a = f_mul(f_sub(y1, x1), f_sub(y2, x2))
     let b = f_mul(f_add(y1, x1), f_add(y2, x2))
     let c = f_mul(f_mul(t1, t2), f_two_d())
@@ -247,9 +246,9 @@ action point_add(p, q) -> list:
 
 # dbl-2008-hwcd: doubling, with a = -1 so D = -A.
 action point_double(p) -> list:
-    let x1 = p[0] otherwise f_zero()
-    let y1 = p[1] otherwise f_one()
-    let z1 = p[2] otherwise f_one()
+    let x1 = ((p)[0] otherwise f_zero())
+    let y1 = ((p)[1] otherwise f_one())
+    let z1 = ((p)[2] otherwise f_one())
     let a = f_sqr(x1)
     let b = f_sqr(y1)
     let c = f_add(f_sqr(z1), f_sqr(z1))
@@ -266,22 +265,22 @@ action point_scalar_mul(p, limbs) -> list:
     let acc = point_identity()
     let i = 255
     while i >= 0 bounded 300:
-        set acc to point_double(acc)
-        let limb = limbs[i >> 4] otherwise 0
+        acc = point_double(acc)
+        let limb = ((limbs)[(i >> 4)] otherwise 0)
         if ((limb >> (i & 15)) & 1) == 1:
-            set acc to point_add(acc, p)
-        set i to i - 1
+            acc = point_add(acc, p)
+        i -= 1
     return acc
 
 # Projective equality: equal when the cross products match. Z is never zero for a
 # decoded point, and it stays non-zero through this addition chain.
 action point_eq(p, q) -> bool:
-    let x1 = p[0] otherwise f_zero()
-    let y1 = p[1] otherwise f_one()
-    let z1 = p[2] otherwise f_one()
-    let x2 = q[0] otherwise f_zero()
-    let y2 = q[1] otherwise f_one()
-    let z2 = q[2] otherwise f_one()
+    let x1 = ((p)[0] otherwise f_zero())
+    let y1 = ((p)[1] otherwise f_one())
+    let z1 = ((p)[2] otherwise f_one())
+    let x2 = ((q)[0] otherwise f_zero())
+    let y2 = ((q)[1] otherwise f_one())
+    let z2 = ((q)[2] otherwise f_one())
     if f_eq(f_mul(x1, z2), f_mul(x2, z1)) == false:
         return false
     return f_eq(f_mul(y1, z2), f_mul(y2, z1))
@@ -298,18 +297,18 @@ action ed25519_base_point() -> list:
 # the standard one: x = u*v^3*(u*v^7)^((p-5)/8) with u = y^2-1 and v = d*y^2+1, then
 # multiply by sqrt(-1) if that root squares back to -u instead of u.
 action ed25519_point_decode(bytes) -> list:
-    if (length of bytes) != 32:
+    if len(bytes) != 32:
         return [0, point_identity()]
-    let sign = (bytes[31] otherwise 0) >> 7
+    let sign = (((bytes)[31] otherwise 0) >> 7)
     let y = []
     let i = 0
     while i < 16 bounded 20:
-        let lo = bytes[i * 2] otherwise 0
-        let hi = bytes[i * 2 + 1] otherwise 0
+        let lo = ((bytes)[(i * 2)] otherwise 0)
+        let hi = ((bytes)[((i * 2) + 1)] otherwise 0)
         if i == 15:
-            set hi to hi & 127
-        set y to y + [lo + hi * 256]
-        set i to i + 1
+            hi = (hi & 127)
+        y += [(lo + (hi * 256))]
+        i += 1
     # RFC 8032 requires the canonical y, so anything at or above p is rejected.
     if ge_p(y):
         return [0, point_identity()]
@@ -323,20 +322,20 @@ action ed25519_point_decode(bytes) -> list:
     let chk = f_mul(f_sqr(x), v)
     let ok = 0
     if f_eq(chk, u):
-        set ok to 1
+        ok = 1
     if ok == 0:
         let neg_u = f_sub(f_zero(), u)
         if f_eq(chk, neg_u):
-            set x to f_mul(x, f_sqrtm1())
-            set chk to f_mul(f_sqr(x), v)
+            x = f_mul(x, f_sqrtm1())
+            chk = f_mul(f_sqr(x), v)
             if f_eq(chk, u):
-                set ok to 1
+                ok = 1
     if ok == 0:
         return [0, point_identity()]
-    if f_is_zero(x) and sign == 1:
+    if f_is_zero(x) and (sign == 1):
         return [0, point_identity()]
-    if ((x[0] otherwise 0) & 1) != sign:
-        set x to f_sub(f_zero(), x)
+    if (((x)[0] otherwise 0) & 1) != sign:
+        x = f_sub(f_zero(), x)
     return [1, [x, y, f_one(), f_mul(x, y)]]
 
 # ---- scalars mod L -----------------------------------------------------------
@@ -351,13 +350,13 @@ action scalar_zero() -> list:
 action scalar_ge(x, y) -> bool:
     let i = 15
     while i >= 0 bounded 20:
-        let xv = x[i] otherwise 0
-        let yv = y[i] otherwise 0
+        let xv = ((x)[i] otherwise 0)
+        let yv = ((y)[i] otherwise 0)
         if xv > yv:
             return true
         if xv < yv:
             return false
-        set i to i - 1
+        i -= 1
     return true
 
 action scalar_sub(x, y) -> list:
@@ -365,14 +364,14 @@ action scalar_sub(x, y) -> list:
     let borrow = 0
     let i = 0
     while i < 16 bounded 20:
-        let v = (x[i] otherwise 0) - (y[i] otherwise 0) - borrow
+        let v = (((x)[i] otherwise 0) - ((y)[i] otherwise 0) - borrow)
         if v < 0:
-            set v to v + 65536
-            set borrow to 1
-        otherwise:
-            set borrow to 0
-        set out to out + [v]
-        set i to i + 1
+            v += 65536
+            borrow = 1
+        else:
+            borrow = 0
+        out += [v]
+        i += 1
     return out
 
 # 2*x. The caller only ever doubles a value below L, so no limb can overflow.
@@ -381,10 +380,10 @@ action scalar_double(x) -> list:
     let c = 0
     let i = 0
     while i < 16 bounded 20:
-        let v = (x[i] otherwise 0) * 2 + c
-        set out to out + [v & 65535]
-        set c to v >> 16
-        set i to i + 1
+        let v = ((((x)[i] otherwise 0) * 2) + c)
+        out += [(v & 65535)]
+        c = (v >> 16)
+        i += 1
     return out
 
 action scalar_add_small(x, addend) -> list:
@@ -392,20 +391,20 @@ action scalar_add_small(x, addend) -> list:
     let c = addend
     let i = 0
     while i < 16 bounded 20:
-        let v = (x[i] otherwise 0) + c
-        set out to out + [v & 65535]
-        set c to v >> 16
-        set i to i + 1
+        let v = (((x)[i] otherwise 0) + c)
+        out += [(v & 65535)]
+        c = (v >> 16)
+        i += 1
     return out
 
 action scalar_from_bytes(bytes) -> list:
     let out = []
     let i = 0
     while i < 16 bounded 20:
-        let lo = bytes[i * 2] otherwise 0
-        let hi = bytes[i * 2 + 1] otherwise 0
-        set out to out + [lo + hi * 256]
-        set i to i + 1
+        let lo = ((bytes)[(i * 2)] otherwise 0)
+        let hi = ((bytes)[((i * 2) + 1)] otherwise 0)
+        out += [(lo + (hi * 256))]
+        i += 1
     return out
 
 # The 512-bit hash reduced mod L, one bit at a time: rem stays below L, so after
@@ -417,58 +416,58 @@ action scalar_from_hash(hash_bytes) -> list:
     let l = f_l()
     let i = 511
     while i >= 0 bounded 600:
-        set rem to scalar_double(rem)
-        let bit = ((hash_bytes[i >> 3] otherwise 0) >> (i & 7)) & 1
+        rem = scalar_double(rem)
+        let bit = ((((hash_bytes)[(i >> 3)] otherwise 0) >> (i & 7)) & 1)
         if bit == 1:
-            set rem to scalar_add_small(rem, 1)
+            rem = scalar_add_small(rem, 1)
         if scalar_ge(rem, l):
-            set rem to scalar_sub(rem, l)
-        set i to i - 1
+            rem = scalar_sub(rem, l)
+        i -= 1
     return rem
 
 # ---- hex helpers -------------------------------------------------------------
 
 action ed25519_hex_val(c) -> num:
-    let v = code(c) & 255
-    if v >= 48 and v <= 57:
-        return v - 48
-    if v >= 97 and v <= 102:
-        return v - 87
-    if v >= 65 and v <= 70:
-        return v - 55
-    return 0 - 1
+    let v = (code(c) & 255)
+    if (v >= 48) and (v <= 57):
+        return (v - 48)
+    if (v >= 97) and (v <= 102):
+        return (v - 87)
+    if (v >= 65) and (v <= 70):
+        return (v - 55)
+    return (0 - 1)
 
 # A list of bytes, or an empty list when the text is not an even number of hex
 # digits. Every caller checks the length it expects, so an empty answer is always
 # caught.
 action ed25519_hex_to_bytes(hex_text) -> list:
-    let n = length of hex_text
+    let n = len(hex_text)
     if (n % 2) != 0:
         return []
     let out = []
     let bad = 0
     let i = 0
     while i < n bounded 100000:
-        let hi = ed25519_hex_val(hex_text[i] otherwise "0")
-        let lo = ed25519_hex_val(hex_text[i + 1] otherwise "0")
-        if hi < 0 or lo < 0:
-            set bad to 1
-        otherwise:
-            set out to out + [hi * 16 + lo]
-        set i to i + 2
+        let hi = ed25519_hex_val(((hex_text)[i] otherwise "0"))
+        let lo = ed25519_hex_val(((hex_text)[(i + 1)] otherwise "0"))
+        if (hi < 0) or (lo < 0):
+            bad = 1
+        else:
+            out += [((hi * 16) + lo)]
+        i += 2
     if bad == 1:
         return []
     return out
 
 action ed25519_hex_digit(n) -> text:
     if n < 10:
-        return character(48 + n)
-    return character(87 + n)
+        return character((48 + n))
+    return character((87 + n))
 
 action ed25519_bytes_to_hex(bytes) -> text:
     let out = ""
-    for each b in bytes:
-        set out to out + ed25519_hex_digit((b >> 4) & 15) + ed25519_hex_digit(b & 15)
+    for b in bytes:
+        out = (out + ed25519_hex_digit(((b >> 4) & 15)) + ed25519_hex_digit((b & 15)))
     return out
 
 # ---- verification ------------------------------------------------------------
@@ -477,8 +476,8 @@ action ed25519_first(bytes, from, count) -> list:
     let out = []
     let i = 0
     while i < count bounded 100000:
-        set out to out + [bytes[from + i] otherwise 0]
-        set i to i + 1
+        out += [((bytes)[(from + i)] otherwise 0)]
+        i += 1
     return out
 
 # The verification core, over byte lists. A message is a byte string; Kaze text only
@@ -487,27 +486,27 @@ action ed25519_first(bytes, from, count) -> list:
 # of msg_bytes must be 0..255; sha512_of_bytes hashes the bytes as given.
 # 1 when the signature is valid for the message under the public key, 0 otherwise.
 action ed25519_verify_bytes(pk, msg_bytes, sig) -> num:
-    if (length of pk) != 32:
+    if len(pk) != 32:
         return 0
-    if (length of sig) != 64:
+    if len(sig) != 64:
         return 0
     let a_dec = ed25519_point_decode(pk)
-    if (a_dec[0] otherwise 0) != 1:
+    if ((a_dec)[0] otherwise 0) != 1:
         return 0
     let r_bytes = ed25519_first(sig, 0, 32)
     let r_dec = ed25519_point_decode(r_bytes)
-    if (r_dec[0] otherwise 0) != 1:
+    if ((r_dec)[0] otherwise 0) != 1:
         return 0
     # S must be a canonical scalar: anything at or above the group order is rejected.
     let s_bytes = ed25519_first(sig, 32, 32)
     let s = scalar_from_bytes(s_bytes)
     if scalar_ge(s, f_l()):
         return 0
-    let k_hash = sha512_of_bytes(r_bytes + pk + msg_bytes)
+    let k_hash = sha512_of_bytes((r_bytes + pk + msg_bytes))
     let k = scalar_from_hash(k_hash)
     let lhs = point_scalar_mul(ed25519_base_point(), s)
-    let ka = point_scalar_mul(a_dec[1] otherwise point_identity(), k)
-    let rhs = point_add(r_dec[1] otherwise point_identity(), ka)
+    let ka = point_scalar_mul(((a_dec)[1] otherwise point_identity()), k)
+    let rhs = point_add(((r_dec)[1] otherwise point_identity()), ka)
     if point_eq(lhs, rhs):
         return 1
     return 0
@@ -515,14 +514,14 @@ action ed25519_verify_bytes(pk, msg_bytes, sig) -> num:
 # The text entry point: the public key and signature as hex, the message as text and
 # therefore as its UTF-8 bytes.
 action ed25519_verify(public_key_hex, message, signature_hex) -> num:
-    if (length of public_key_hex) != 64:
+    if len(public_key_hex) != 64:
         return 0
-    if (length of signature_hex) != 128:
+    if len(signature_hex) != 128:
         return 0
     let pk = ed25519_hex_to_bytes(public_key_hex)
     let sig = ed25519_hex_to_bytes(signature_hex)
-    if (length of pk) != 32:
+    if len(pk) != 32:
         return 0
-    if (length of sig) != 64:
+    if len(sig) != 64:
         return 0
     return ed25519_verify_bytes(pk, sha512_text_bytes(message), sig)

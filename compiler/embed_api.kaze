@@ -19,7 +19,6 @@ use "./codegen.kaze"
 use "./ir.kaze"
 use "./qbe_codegen.kaze"
 use "./main.kaze"
-
 # Front end only: parse + check. Returns "check: ok" or the rendered
 # diagnostics, exactly as `kaze check` does.
 action api_check(src: text) -> text:
@@ -38,10 +37,10 @@ action api_emit_c(src: text, standalone: bool) -> text:
         return emit_c_source(src)
     let program = parse_source(src)
     let path = root_path()
-    if program_has_uses(program) > 0 and path != "":
+    if (program_has_uses(program) > 0) and (path != ""):
         let prepared = mz_prepare(path)
-        let mods = prepared[0] otherwise []
-        if (length of mods) > 0:
+        let mods = ((prepared)[0] otherwise [])
+        if len(mods) > 0:
             return emit_c_program_impl(mz_merged_program(mods), [], 0, 0)
     return emit_c_program_impl(program, [], 0, 0)
 
