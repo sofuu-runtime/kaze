@@ -1,0 +1,22 @@
+# Fixture for the tensor step-arena gate: the plan's 500-step loop. Each step
+# allocates three tensors; with tensor_step() the step arena is released every
+# iteration, so memory stays flat, while the same program without the boundary
+# grows by roughly one step per iteration. 128x128 keeps the control run
+# affordable (500 x 3 x 64 KB = ~96 MB unstepped).
+needs: log
+
+action step() -> num:
+    let a = zeros([128, 128])
+    let b = matmul(a, a)
+    let c = tensor_add(b, a)
+    return tensor_sum(c)
+
+action main() -> num:
+    let i = 0
+    let total = 0
+    while i < 500 bounded 600:
+        set total to total + step()
+        tensor_step()
+        set i to i + 1
+    log "steps done " + i
+    return 0

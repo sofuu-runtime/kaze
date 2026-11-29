@@ -332,6 +332,89 @@ if [ "$rc" -eq 0 ]; then
 fi
 gate_end $rc
 
+# ── gate: text concatenation keeps operand grouping ────────────────────
+# Flattening a `+` chain must follow the left spine only. `"" + 1 + 2` is "12"
+# and `"" + (1 + 2)` is "3"; flattening the right side too turns both into "12".
+gate_begin "concat keeps operand grouping"
+rc=1
+cat > "$TMP/group.kaze" <<'KZEOF'
+needs: log
+
+action main() -> num:
+    log "" + 1 + 2
+    log "" + (1 + 2)
+    log "x" + (1 + 2) + "y"
+    log 1 + 2 + ""
+    return 0
+KZEOF
+if emit_build "$TMP/group.kaze" "$TMP/group" "-O2" >>"$GATE_OUT" 2>&1; then
+    out=$("$TMP/group" 2>/dev/null | tr -d "\r" | head -4)
+    want=$(printf '[info] 12\n[info] 3\n[info] x3y\n[info] 3')
+    if [ "$out" = "$want" ]; then
+        echo "12 / 3 / x3y / 3 as written"
+        rc=0
+    else
+        printf '%s\n' "$out" >> "$GATE_OUT"
+        echo "expected 12 / 3 / x3y / 3" >> "$GATE_OUT"
+    fi
+fi
+gate_end $rc
+# ── gate: a fallback runs only on failure ──────────────────────────────
+# The emitter makes the fallback of `xs[i] otherwise f()` a conditional arm, so
+# f() must not run when the index is in range. It used to be an argument, and C
+# evaluates arguments eagerly.
+gate_begin "fallback runs only on failure"
+rc=1
+cat > "$TMP/lazyfb.kaze" <<'KZEOF'
+needs: log
+
+action boom() -> text:
+    log "FALLBACK RAN"
+    return "fb"
+
+action main() -> num:
+    let xs = ["a", "b"]
+    let v = xs[0] otherwise boom()
+    log v
+    let w = xs[7] otherwise "out"
+    log w
+    return 0
+KZEOF
+if emit_build "$TMP/lazyfb.kaze" "$TMP/lazyfb" "-O2" >>"$GATE_OUT" 2>&1; then
+    out=$("$TMP/lazyfb" 2>/dev/null | head -4)
+    if printf '%s' "$out" | grep -q 'FALLBACK RAN'; then
+        echo "the fallback ran on a successful index" >> "$GATE_OUT"
+        printf '%s\n' "$out" >> "$GATE_OUT"
+    elif printf '%s' "$out" | grep -q '\[info\] a' && printf '%s' "$out" | grep -q '\[info\] out'; then
+        echo "in-range read never builds the fallback"
+        rc=0
+    else
+        printf '%s\n' "$out" >> "$GATE_OUT"
+    fi
+fi
+gate_end $rc
+gate_end $rc
+gate_end $rc
+# ── gate: a cacheless build is one front-end pass ──────────────────────
+# Plan 17.3: the path with no module cache parses, checks and emits in one
+# compiler call and still reports the checker diagnostics by name.
+gate_begin "cacheless build checks and emits in one pass"
+rc=1
+cat > "$TMP/one_pass_bad.kaze" <<'KZEOF'
+action main() -> num:
+    return nosuchname(1)
+KZEOF
+out=$(KAZE_NO_CACHE=1 ./bin/kaze build "$TMP/one_pass_bad.kaze" -o "$TMP/one_pass_bin" 2>&1 || true)
+case "$out" in
+*E_KAZE_UNKNOWN_NAME*) rc=0 ;;
+esac
+if [ "$rc" -eq 0 ]; then
+    echo "cacheless build reports the checker diagnostic"
+else
+    echo "a cacheless build of a broken program reported no diagnostic:" >> "$GATE_OUT"
+    printf '%s\n' "$out" | head -3 >> "$GATE_OUT"
+fi
+gate_end $rc
 # ── gate 9: bootstrap fixed point preserved ─────────────────────────────
 gate_begin "bootstrap fixed point preserved"
 skip=$(printenv KAZE_P17_SKIP_FIXPOINT 2>/dev/null || true)

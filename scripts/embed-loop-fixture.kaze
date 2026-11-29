@@ -1,0 +1,19 @@
+# Deterministic fixture for the embedded-loop memory gate: enough work that a
+# per-call leak would show, small enough that 100 iterations stay instant.
+needs: log
+
+action build(n: num) -> list:
+    let xs = []
+    let i = 0
+    while i < n bounded 1000:
+        set xs to xs + [i * 2]
+        set i to i + 1
+    return xs
+
+action main() -> num:
+    let xs = build(200)
+    let total = 0
+    for each x in xs:
+        set total to total + x
+    log "sum " + total
+    return total
