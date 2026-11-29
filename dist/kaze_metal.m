@@ -15,6 +15,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <math.h>
+#include <limits.h>
+
+#include "kaze_gpu.h"
+#include <inttypes.h>
+#include <pthread.h>
 
 #include "kaze_metal.h"
 
@@ -284,4 +292,726 @@ bool kaze_metal_matmul_msl(const float *a, const float *b, float *c,
         memcpy(c, buf_c.contents, (size_t)m * (size_t)n * sizeof(float));
         return true;
     }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Plan 19 training API                                                       */
+/*                                                                            */
+/* The MSL source lives in this file as a string and is compiled with         */
+/* newLibraryWithSource on first use, so the backend still ships as           */
+/* kaze_metal.m alone (no .metal resource file to install). Training buffers  */
+/* use MTLResourceStorageModeShared, which is what makes the unified-memory   */
+/* path free on Apple silicon: the copies below are memcpys into pages the GPU */
+/* already wrote, not device-to-host DMA.                                     */
+/* ------------------------------------------------------------------------- */
+
+/* Metal reports shader compile failures as multi-line source diagnostics, so
+ * the buffer holds a few hundred bytes more than a single line needs. */
+#define KAZE_METAL_ERR_MAX 4096
+
+static char g_metal_error[KAZE_METAL_ERR_MAX];
+static pthread_mutex_t g_metal_error_lock = PTHREAD_MUTEX_INITIALIZER;
+
+const char *kaze_metal_last_error(void)
+{
+    return g_metal_error;
+}
+
+void kaze_metal_clear_error(void)
+{
+    pthread_mutex_lock(&g_metal_error_lock);
+    g_metal_error[0] = '\0';
+    pthread_mutex_unlock(&g_metal_error_lock);
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 1, 2)))
+#endif
+static void kaze_metal_set_error(const char *fmt, ...)
+{
+    va_list ap;
+
+    pthread_mutex_lock(&g_metal_error_lock);
+    va_start(ap, fmt);
+    (void)vsnprintf(g_metal_error, sizeof g_metal_error, fmt, ap);
+    va_end(ap);
+    pthread_mutex_unlock(&g_metal_error_lock);
+}
+
+static void kaze_metal_set_nserror(const char *what, NSError *error)
+{
+    const char *detail = (error != nil) ? [[error localizedDescription] UTF8String] : NULL;
+
+    kaze_metal_set_error("%s: %s", what, (detail != NULL) ? detail : "Metal gave no detail");
+}
+
+/* The same file is expected to build both with and without -fobjc-arc (the
+ * build comment at the top shows the ARC form), so object release goes through
+ * this macro: a no-op under ARC, a real release under manual retain/release. */
+#if defined(__has_feature)
+#if __has_feature(objc_arc)
+#define KAZE_METAL_ARC 1
+#endif
+#endif
+#ifndef KAZE_METAL_ARC
+#define KAZE_METAL_ARC 0
+#endif
+#if KAZE_METAL_ARC
+#define KAZE_METAL_RELEASE(obj) ((void)(obj))
+#else
+#define KAZE_METAL_RELEASE(obj) [(obj) release]
+#endif
+
+static void kaze_metal_release_buffers(id<MTLBuffer> a, id<MTLBuffer> b,
+                                       id<MTLBuffer> c, id<MTLBuffer> d,
+                                       id<MTLBuffer> e)
+{
+    KAZE_METAL_RELEASE(a);
+    KAZE_METAL_RELEASE(b);
+    KAZE_METAL_RELEASE(c);
+    KAZE_METAL_RELEASE(d);
+    KAZE_METAL_RELEASE(e);
+}
+
+/* Size checks before any allocation: a negative or overflowing count must be
+ * an error with text, never a silent zero-length buffer. */
+static bool kaze_metal_bytes_for(int64_t count, size_t elem_size, size_t *out)
+{
+    if (count <= 0 || out == NULL) {
+        return false;
+    }
+    if ((uint64_t)count > (uint64_t)(SIZE_MAX / elem_size)) {
+        return false;
+    }
+    *out = (size_t)count * elem_size;
+    return true;
+}
+
+static bool kaze_metal_bytes_for2(int64_t a, int64_t b, size_t elem_size, size_t *out)
+{
+    uint64_t total;
+
+    if (a <= 0 || b <= 0 || out == NULL) {
+        return false;
+    }
+    total = (uint64_t)a * (uint64_t)b;
+    if (total > (uint64_t)(SIZE_MAX / elem_size)) {
+        return false;
+    }
+    *out = (size_t)total * elem_size;
+    return true;
+}
+
+/* One thread per output element, transposed operands selected by TA/TB. */
+static const char *kaze_train_msl_source =
+    "#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "\n"
+    "/* MSL ships no erf, so gelu uses the Abramowitz & Stegun 7.1.26 rational\n"
+    " * approximation (max absolute error 1.5e-7, far inside the 1e-3 gate).\n"
+    " * The CPU kernel in kaze_tensor.c calls libm erf directly. */\n"
+    "static inline float kaze_erf(float x)\n"
+    "{\n"
+    "    const float sign = (x < 0.0f) ? -1.0f : 1.0f;\n"
+    "    const float ax = fabs(x);\n"
+    "    const float t = 1.0f / (1.0f + 0.3275911f * ax);\n"
+    "    const float poly = t * (0.254829592f +\n"
+    "        t * (-0.284496736f + t * (1.421413741f +\n"
+    "        t * (-1.453152027f + t * 1.061405429f))));\n"
+    "    return sign * (1.0f - poly * exp(-ax * ax));\n"
+    "}\n"
+    "\n"
+    "/* C = op(A) @ op(B), row-major. TA/TB == 1 means that operand is stored\n"
+    " * transposed (A is [K,M], B is [N,K]), which is all the backward pass of\n"
+    " * Y = X @ W needs. */\n"
+    "kernel void kaze_gemm_naive(const device float *A [[buffer(0)]],\n"
+    "                            const device float *B [[buffer(1)]],\n"
+    "                            device float *C [[buffer(2)]],\n"
+    "                            constant int &M [[buffer(3)]],\n"
+    "                            constant int &N [[buffer(4)]],\n"
+    "                            constant int &K [[buffer(5)]],\n"
+    "                            constant int &TA [[buffer(6)]],\n"
+    "                            constant int &TB [[buffer(7)]],\n"
+    "                            uint2 gid [[thread_position_in_grid]])\n"
+    "{\n"
+    "    const int i = (int)gid.y;\n"
+    "    const int j = (int)gid.x;\n"
+    "    float acc = 0.0f;\n"
+    "    if (i >= M || j >= N) { return; }\n"
+    "    for (int k = 0; k < K; ++k) {\n"
+    "        const float a = TA ? A[(uint)k * (uint)M + (uint)i]\n"
+    "                          : A[(uint)i * (uint)K + (uint)k];\n"
+    "        const float b = TB ? B[(uint)j * (uint)K + (uint)k]\n"
+    "                          : B[(uint)k * (uint)N + (uint)j];\n"
+    "        acc += a * b;\n"
+    "    }\n"
+    "    C[(uint)i * (uint)N + (uint)j] = acc;\n"
+    "}\n"
+    "\n"
+    "/* Tiled GEMM: a 16x16 threadgroup covers a 16x16 output tile and stages a\n"
+    " * 16-wide K slab in threadgroup memory. Every thread computes one output,\n"
+    " * so the barriers are uniform. Used when M, N and K are all at least 16. */\n"
+    "#define KAZE_TS 16\n"
+    "kernel void kaze_gemm_tiled(const device float *A [[buffer(0)]],\n"
+    "                            const device float *B [[buffer(1)]],\n"
+    "                            device float *C [[buffer(2)]],\n"
+    "                            constant int &M [[buffer(3)]],\n"
+    "                            constant int &N [[buffer(4)]],\n"
+    "                            constant int &K [[buffer(5)]],\n"
+    "                            constant int &TA [[buffer(6)]],\n"
+    "                            constant int &TB [[buffer(7)]],\n"
+    "                            uint2 tgid [[threadgroup_position_in_grid]],\n"
+    "                            uint2 tid [[thread_position_in_threadgroup]])\n"
+    "{\n"
+    "    threadgroup float As[KAZE_TS][KAZE_TS];\n"
+    "    threadgroup float Bs[KAZE_TS][KAZE_TS];\n"
+    "    const int row0 = (int)(tgid.y * KAZE_TS);\n"
+    "    const int col0 = (int)(tgid.x * KAZE_TS);\n"
+    "    const int r = (int)tid.y;\n"
+    "    const int c = (int)tid.x;\n"
+    "    float acc = 0.0f;\n"
+    "    for (int k0 = 0; k0 < K; k0 += KAZE_TS) {\n"
+    "        const int ar = row0 + r;\n"
+    "        const int ak = k0 + c;\n"
+    "        As[r][c] = (ar < M && ak < K)\n"
+    "            ? (TA ? A[(uint)ak * (uint)M + (uint)ar]\n"
+    "                  : A[(uint)ar * (uint)K + (uint)ak])\n"
+    "            : 0.0f;\n"
+    "        const int bk = k0 + r;\n"
+    "        const int bc = col0 + c;\n"
+    "        Bs[r][c] = (bk < K && bc < N)\n"
+    "            ? (TB ? B[(uint)bc * (uint)K + (uint)bk]\n"
+    "                  : B[(uint)bk * (uint)N + (uint)bc])\n"
+    "            : 0.0f;\n"
+    "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+    "        for (int kk = 0; kk < KAZE_TS; ++kk) { acc += As[r][kk] * Bs[kk][c]; }\n"
+    "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+    "    }\n"
+    "    const int gr = row0 + r;\n"
+    "    const int gc = col0 + c;\n"
+    "    if (gr < M && gc < N) { C[(uint)gr * (uint)N + (uint)gc] = acc; }\n"
+    "}\n"
+    "\n"
+    "/* Seven floats then one int: the layout of kaze_metal_adamw_args in the\n"
+    " * host file, checked there with a compile-time size assertion. */\n"
+    "struct KazeAdamwArgs {\n"
+    "    float lr;\n"
+    "    float b1;\n"
+    "    float b2;\n"
+    "    float eps;\n"
+    "    float wd;\n"
+    "    float b1c;\n"
+    "    float b2c;\n"
+    "    int n;\n"
+    "};\n"
+    "\n"
+    "kernel void kaze_adamw(device float *p [[buffer(0)]],\n"
+    "                       const device float *g [[buffer(1)]],\n"
+    "                       device float *m [[buffer(2)]],\n"
+    "                       device float *v [[buffer(3)]],\n"
+    "                       constant KazeAdamwArgs &a [[buffer(4)]],\n"
+    "                       uint gid [[thread_position_in_grid]])\n"
+    "{\n"
+    "    if ((int)gid >= a.n) { return; }\n"
+    "    const float gi = g[gid];\n"
+    "    const float mi = a.b1 * m[gid] + (1.0f - a.b1) * gi;\n"
+    "    const float vi = a.b2 * v[gid] + (1.0f - a.b2) * gi * gi;\n"
+    "    const float mh = mi / a.b1c;\n"
+    "    const float vh = vi / a.b2c;\n"
+    "    const float pi = p[gid];\n"
+    "    const float upd = mh / (sqrt(vh) + a.eps) + a.wd * pi;\n"
+    "    m[gid] = mi;\n"
+    "    v[gid] = vi;\n"
+    "    p[gid] = pi - a.lr * upd;\n"
+    "}\n"
+    "\n"
+    "kernel void kaze_relu(const device float *x [[buffer(0)]],\n"
+    "                      device float *y [[buffer(1)]],\n"
+    "                      constant int &n [[buffer(2)]],\n"
+    "                      uint gid [[thread_position_in_grid]])\n"
+    "{\n"
+    "    if ((int)gid >= n) { return; }\n"
+    "    const float v = x[gid];\n"
+    "    y[gid] = (v > 0.0f) ? v : 0.0f;\n"
+    "}\n"
+    "\n"
+    "kernel void kaze_gelu(const device float *x [[buffer(0)]],\n"
+    "                      device float *y [[buffer(1)]],\n"
+    "                      constant int &n [[buffer(2)]],\n"
+    "                      uint gid [[thread_position_in_grid]])\n"
+    "{\n"
+    "    if ((int)gid >= n) { return; }\n"
+    "    const float v = x[gid];\n"
+    "    y[gid] = 0.5f * v * (1.0f + kaze_erf(v * 0.7071067811865476f));\n"
+    "}\n"
+    "\n"
+    "kernel void kaze_silu(const device float *x [[buffer(0)]],\n"
+    "                      device float *y [[buffer(1)]],\n"
+    "                      constant int &n [[buffer(2)]],\n"
+    "                      uint gid [[thread_position_in_grid]])\n"
+    "{\n"
+    "    if ((int)gid >= n) { return; }\n"
+    "    const float v = x[gid];\n"
+    "    y[gid] = v / (1.0f + exp(-v));\n"
+    "}\n";
+
+typedef struct {
+    id<MTLComputePipelineState> gemm_naive;
+    id<MTLComputePipelineState> gemm_tiled;
+    id<MTLComputePipelineState> adamw;
+    id<MTLComputePipelineState> relu;
+    id<MTLComputePipelineState> gelu;
+    id<MTLComputePipelineState> silu;
+} kaze_metal_train_pipelines;
+
+static kaze_metal_train_pipelines g_train;
+static id<MTLLibrary> g_train_library = nil;
+static int g_train_state = 0; /* 0 untried, 1 ready, -1 unavailable */
+
+static id<MTLComputePipelineState> kaze_metal_make_pipeline(id<MTLLibrary> library,
+                                                            const char *name)
+{
+    NSError *error = nil;
+    id<MTLFunction> function;
+    id<MTLComputePipelineState> pipeline;
+    char what[160];
+
+    function = [library newFunctionWithName:[NSString stringWithUTF8String:name]];
+    if (function == nil) {
+        kaze_metal_set_error("training shader '%s' is missing from the compiled library", name);
+        return nil;
+    }
+    pipeline = [g_device newComputePipelineStateWithFunction:function error:&error];
+    if (pipeline == nil) {
+        (void)snprintf(what, sizeof what, "pipeline for training shader '%s' failed", name);
+        kaze_metal_set_nserror(what, error);
+    }
+    KAZE_METAL_RELEASE(function);
+    return pipeline;
+}
+
+static bool kaze_metal_train_init(void)
+{
+    NSError *error = nil;
+    id<MTLLibrary> library;
+
+    if (g_train_state != 0) {
+        return g_train_state == 1;
+    }
+    g_train_state = -1; /* a failed build is not retried on every call */
+    kaze_metal_init_once();
+    if (g_device == nil || g_queue == nil) {
+        kaze_metal_set_error("no Metal device on this machine: MTLCreateSystemDefaultDevice"
+                             " returned nil, so the GPU training path cannot run");
+        return false;
+    }
+    library = [g_device newLibraryWithSource:[NSString stringWithUTF8String:kaze_train_msl_source]
+                                     options:nil
+                                       error:&error];
+    if (library == nil) {
+        kaze_metal_set_nserror("training shaders failed to compile from MSL source", error);
+        return false;
+    }
+    g_train_library = library;
+    g_train.gemm_naive = kaze_metal_make_pipeline(library, "kaze_gemm_naive");
+    g_train.gemm_tiled = kaze_metal_make_pipeline(library, "kaze_gemm_tiled");
+    g_train.adamw = kaze_metal_make_pipeline(library, "kaze_adamw");
+    g_train.relu = kaze_metal_make_pipeline(library, "kaze_relu");
+    g_train.gelu = kaze_metal_make_pipeline(library, "kaze_gelu");
+    g_train.silu = kaze_metal_make_pipeline(library, "kaze_silu");
+    if (g_train.gemm_naive == nil || g_train.gemm_tiled == nil || g_train.adamw == nil ||
+        g_train.relu == nil || g_train.gelu == nil || g_train.silu == nil) {
+        return false;
+    }
+    g_train_state = 1;
+    return true;
+}
+
+bool kaze_metal_train_available(void)
+{
+    @autoreleasepool {
+        return kaze_metal_train_init();
+    }
+}
+
+static bool kaze_metal_submit(id<MTLCommandBuffer> cmd, const char *what)
+{
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    if (cmd.status == MTLCommandBufferStatusCompleted) {
+        return true;
+    }
+    kaze_metal_set_nserror(what, [cmd error]);
+    return false;
+}
+
+static void kaze_metal_encode_gemm(id<MTLComputePipelineState> pipeline,
+                                   id<MTLComputeCommandEncoder> encoder,
+                                   id<MTLBuffer> a, id<MTLBuffer> b, id<MTLBuffer> c,
+                                   int m, int n, int k, int ta, int tb, bool tiled)
+{
+    [encoder setComputePipelineState:pipeline];
+    [encoder setBuffer:a offset:0 atIndex:0];
+    [encoder setBuffer:b offset:0 atIndex:1];
+    [encoder setBuffer:c offset:0 atIndex:2];
+    [encoder setBytes:&m length:sizeof m atIndex:3];
+    [encoder setBytes:&n length:sizeof n atIndex:4];
+    [encoder setBytes:&k length:sizeof k atIndex:5];
+    [encoder setBytes:&ta length:sizeof ta atIndex:6];
+    [encoder setBytes:&tb length:sizeof tb atIndex:7];
+    if (tiled) {
+        /* Uniform threadgroups: the kernel's barriers need every lane alive. */
+        MTLSize groups = MTLSizeMake((NSUInteger)((n + 15) / 16),
+                                     (NSUInteger)((m + 15) / 16), 1);
+        MTLSize threads = MTLSizeMake(16, 16, 1);
+        [encoder dispatchThreadgroups:groups threadsPerThreadgroup:threads];
+    } else {
+        /* Non-uniform grid: the driver launches exactly n*m threads. */
+        NSUInteger w = 16, h = 16;
+        MTLSize threads;
+        MTLSize group;
+
+        if (pipeline.maxTotalThreadsPerThreadgroup < (w * h)) {
+            w = 8;
+            h = 8;
+        }
+        threads = MTLSizeMake((NSUInteger)n, (NSUInteger)m, 1);
+        group = MTLSizeMake(w, h, 1);
+        [encoder dispatchThreads:threads threadsPerThreadgroup:group];
+    }
+}
+
+static void kaze_metal_encode_elementwise(id<MTLComputePipelineState> pipeline,
+                                          id<MTLComputeCommandEncoder> encoder,
+                                          id<MTLBuffer> x, id<MTLBuffer> y, int n)
+{
+    NSUInteger width = 64;
+
+    if (pipeline.maxTotalThreadsPerThreadgroup < width) {
+        width = pipeline.maxTotalThreadsPerThreadgroup;
+    }
+    if (width == 0) {
+        width = 1;
+    }
+    [encoder setComputePipelineState:pipeline];
+    [encoder setBuffer:x offset:0 atIndex:0];
+    [encoder setBuffer:y offset:0 atIndex:1];
+    [encoder setBytes:&n length:sizeof n atIndex:2];
+    [encoder dispatchThreads:MTLSizeMake((NSUInteger)n, 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(width, 1, 1)];
+}
+
+int kaze_metal_matmul_backward(const float *x, const float *w, const float *dy,
+                               float *dx, float *dw,
+                               int64_t B, int64_t D, int64_t H)
+{
+    @autoreleasepool {
+        size_t bytes_x = 0;
+        size_t bytes_w = 0;
+        size_t bytes_dy = 0;
+        bool tiled;
+        id<MTLBuffer> buf_x = nil;
+        id<MTLBuffer> buf_w = nil;
+        id<MTLBuffer> buf_dy = nil;
+        id<MTLBuffer> buf_dx = nil;
+        id<MTLBuffer> buf_dw = nil;
+        id<MTLCommandBuffer> cmd;
+        id<MTLComputeCommandEncoder> enc;
+
+        if (x == NULL || w == NULL || dy == NULL || dx == NULL || dw == NULL) {
+            kaze_metal_set_error("matmul_backward: null tensor pointer");
+            return -1;
+        }
+        if (B <= 0 || D <= 0 || H <= 0 ||
+            B > (int64_t)INT32_MAX || D > (int64_t)INT32_MAX || H > (int64_t)INT32_MAX) {
+            kaze_metal_set_error("matmul_backward: bad dims B=%" PRId64 " D=%" PRId64
+                                 " H=%" PRId64, B, D, H);
+            return -1;
+        }
+        if (!kaze_metal_bytes_for2(B, D, sizeof(float), &bytes_x) ||
+            !kaze_metal_bytes_for2(D, H, sizeof(float), &bytes_w) ||
+            !kaze_metal_bytes_for2(B, H, sizeof(float), &bytes_dy)) {
+            kaze_metal_set_error("matmul_backward: B=%" PRId64 " D=%" PRId64 " H=%" PRId64
+                                 " does not fit in size_t", B, D, H);
+            return -1;
+        }
+        if (!kaze_metal_train_init()) {
+            return -1;
+        }
+        /* Small shapes go one thread per output element; real layer shapes take
+         * the tiled kernel. The tiled kernel needs its full 16x16 threadgroup. */
+        tiled = (B >= 16 && D >= 16 && H >= 16 &&
+                 g_train.gemm_tiled.maxTotalThreadsPerThreadgroup >= 256);
+        buf_x = kaze_msl_buffer(g_device, x, bytes_x);
+        buf_w = kaze_msl_buffer(g_device, w, bytes_w);
+        buf_dy = kaze_msl_buffer(g_device, dy, bytes_dy);
+        buf_dx = kaze_msl_buffer(g_device, NULL, bytes_x);
+        buf_dw = kaze_msl_buffer(g_device, NULL, bytes_w);
+        if (buf_x == nil || buf_w == nil || buf_dy == nil || buf_dx == nil || buf_dw == nil) {
+            kaze_metal_set_error("matmul_backward: Metal could not allocate %zu + %zu + %zu"
+                                 " byte shared buffers", bytes_x, bytes_w, bytes_dy);
+            kaze_metal_release_buffers(buf_x, buf_w, buf_dy, buf_dx, buf_dw);
+            return -1;
+        }
+        cmd = [g_queue commandBuffer];
+        if (cmd == nil) {
+            kaze_metal_set_error("matmul_backward: the Metal command queue gave no command buffer");
+            kaze_metal_release_buffers(buf_x, buf_w, buf_dy, buf_dx, buf_dw);
+            return -1;
+        }
+
+        /* dX [B,D] = dY [B,H] @ W^T: W is stored [D,H], so it is the transposed
+         * operand of the GEMM. */
+        enc = [cmd computeCommandEncoder];
+        if (enc == nil) {
+            kaze_metal_set_error("matmul_backward: no compute encoder for dX");
+            kaze_metal_release_buffers(buf_x, buf_w, buf_dy, buf_dx, buf_dw);
+            return -1;
+        }
+        kaze_metal_encode_gemm(tiled ? g_train.gemm_tiled : g_train.gemm_naive, enc,
+                               buf_dy, buf_w, buf_dx, (int)B, (int)D, (int)H, 0, 1, tiled);
+        [enc endEncoding];
+
+        /* dW [D,H] = X^T @ dY: X is stored [B,D], so it is the transposed
+         * operand here. */
+        enc = [cmd computeCommandEncoder];
+        if (enc == nil) {
+            kaze_metal_set_error("matmul_backward: no compute encoder for dW");
+            kaze_metal_release_buffers(buf_x, buf_w, buf_dy, buf_dx, buf_dw);
+            return -1;
+        }
+        kaze_metal_encode_gemm(tiled ? g_train.gemm_tiled : g_train.gemm_naive, enc,
+                               buf_x, buf_dy, buf_dw, (int)D, (int)H, (int)B, 1, 0, tiled);
+        [enc endEncoding];
+
+        if (!kaze_metal_submit(cmd, "matmul_backward: GPU dispatch failed")) {
+            kaze_metal_release_buffers(buf_x, buf_w, buf_dy, buf_dx, buf_dw);
+            return -1;
+        }
+        memcpy(dx, buf_dx.contents, bytes_x);
+        memcpy(dw, buf_dw.contents, bytes_w);
+        kaze_metal_release_buffers(buf_x, buf_w, buf_dy, buf_dx, buf_dw);
+        return 0;
+    }
+}
+
+/* Seven floats then one int: a constant buffer layout the MSL struct mirrors.
+ * The assertion fails the build if a compiler ever pads this differently. */
+typedef struct {
+    float lr;
+    float b1;
+    float b2;
+    float eps;
+    float wd;
+    float b1c;
+    float b2c;
+    int n;
+} kaze_metal_adamw_args;
+
+typedef char kaze_metal_adamw_args_layout_check[
+    (sizeof(kaze_metal_adamw_args) == (8 * sizeof(float))) ? 1 : -1];
+
+int kaze_metal_adamw(float *p, const float *g, float *m, float *v, int64_t n,
+                     float lr, float b1, float b2, float eps, float wd,
+                     int64_t step)
+{
+    @autoreleasepool {
+        kaze_metal_adamw_args args;
+        size_t bytes = 0;
+        int elements;
+        id<MTLBuffer> buf_p = nil;
+        id<MTLBuffer> buf_g = nil;
+        id<MTLBuffer> buf_m = nil;
+        id<MTLBuffer> buf_v = nil;
+        id<MTLCommandBuffer> cmd;
+        id<MTLComputeCommandEncoder> enc;
+
+        if (p == NULL || g == NULL || m == NULL || v == NULL) {
+            kaze_metal_set_error("adamw: null tensor pointer");
+            return -1;
+        }
+        if (n <= 0 || n > (int64_t)INT32_MAX) {
+            kaze_metal_set_error("adamw: bad element count %" PRId64, n);
+            return -1;
+        }
+        if (step < 1) {
+            kaze_metal_set_error("adamw: step must start at 1 (got %" PRId64 ")", step);
+            return -1;
+        }
+        if (!kaze_metal_bytes_for(n, sizeof(float), &bytes)) {
+            kaze_metal_set_error("adamw: %" PRId64 " elements do not fit in size_t", n);
+            return -1;
+        }
+        if (!kaze_metal_train_init()) {
+            return -1;
+        }
+        elements = (int)n;
+        /* Bias corrections are the double precision values kaze_opt_adamw
+         * computes, rounded once to float for the kernel. */
+        args.lr = lr;
+        args.b1 = b1;
+        args.b2 = b2;
+        args.eps = eps;
+        args.wd = wd;
+        args.b1c = (float)(1.0 - pow((double)b1, (double)step));
+        args.b2c = (float)(1.0 - pow((double)b2, (double)step));
+        args.n = elements;
+        /* b1 or b2 at 1 makes the bias correction zero: reject the update
+         * instead of dividing by zero on the GPU. */
+        if (!(args.b1c > 0.0f) || !(args.b2c > 0.0f)) {
+            kaze_metal_set_error("adamw: beta1=%g and beta2=%g give a zero bias correction"
+                                 " at step %" PRId64, (double)b1, (double)b2, step);
+            return -1;
+        }
+        if (!isfinite((double)lr) || !isfinite((double)eps) || !isfinite((double)wd)) {
+            kaze_metal_set_error("adamw: lr, eps and weight decay must be finite"
+                                 " (lr=%g eps=%g wd=%g)", (double)lr, (double)eps, (double)wd);
+            return -1;
+        }
+
+        buf_p = kaze_msl_buffer(g_device, p, bytes);
+        buf_g = kaze_msl_buffer(g_device, g, bytes);
+        buf_m = kaze_msl_buffer(g_device, m, bytes);
+        buf_v = kaze_msl_buffer(g_device, v, bytes);
+        if (buf_p == nil || buf_g == nil || buf_m == nil || buf_v == nil) {
+            kaze_metal_set_error("adamw: Metal could not allocate four %zu byte shared"
+                                 " buffers", bytes);
+            kaze_metal_release_buffers(buf_p, buf_g, buf_m, buf_v, nil);
+            return -1;
+        }
+        cmd = [g_queue commandBuffer];
+        if (cmd == nil) {
+            kaze_metal_set_error("adamw: the Metal command queue gave no command buffer");
+            kaze_metal_release_buffers(buf_p, buf_g, buf_m, buf_v, nil);
+            return -1;
+        }
+        enc = [cmd computeCommandEncoder];
+        if (enc == nil) {
+            kaze_metal_set_error("adamw: no compute encoder");
+            kaze_metal_release_buffers(buf_p, buf_g, buf_m, buf_v, nil);
+            return -1;
+        }
+        [enc setComputePipelineState:g_train.adamw];
+        [enc setBuffer:buf_p offset:0 atIndex:0];
+        [enc setBuffer:buf_g offset:0 atIndex:1];
+        [enc setBuffer:buf_m offset:0 atIndex:2];
+        [enc setBuffer:buf_v offset:0 atIndex:3];
+        [enc setBytes:&args length:sizeof args atIndex:4];
+        {
+            NSUInteger width = 64;
+            if (g_train.adamw.maxTotalThreadsPerThreadgroup < width) {
+                width = g_train.adamw.maxTotalThreadsPerThreadgroup;
+            }
+            if (width == 0) {
+                width = 1;
+            }
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)n, 1, 1)
+                threadsPerThreadgroup:MTLSizeMake(width, 1, 1)];
+        }
+        [enc endEncoding];
+        if (!kaze_metal_submit(cmd, "adamw: GPU dispatch failed")) {
+            kaze_metal_release_buffers(buf_p, buf_g, buf_m, buf_v, nil);
+            return -1;
+        }
+        memcpy(p, buf_p.contents, bytes);
+        memcpy(m, buf_m.contents, bytes);
+        memcpy(v, buf_v.contents, bytes);
+        kaze_metal_release_buffers(buf_p, buf_g, buf_m, buf_v, nil);
+        return 0;
+    }
+}
+
+static id<MTLComputePipelineState> kaze_metal_elementwise_pipeline(const char *op)
+{
+    if (strcmp(op, "relu") == 0) {
+        return g_train.relu;
+    }
+    if (strcmp(op, "gelu") == 0) {
+        return g_train.gelu;
+    }
+    if (strcmp(op, "silu") == 0) {
+        return g_train.silu;
+    }
+    return nil;
+}
+
+int kaze_metal_elementwise(const char *op, const float *x, float *y, int64_t n)
+{
+    @autoreleasepool {
+        size_t bytes = 0;
+        int elements;
+        id<MTLComputePipelineState> pipeline;
+        id<MTLBuffer> buf_x = nil;
+        id<MTLBuffer> buf_y = nil;
+        id<MTLCommandBuffer> cmd;
+        id<MTLComputeCommandEncoder> enc;
+
+        if (op == NULL || x == NULL || y == NULL) {
+            kaze_metal_set_error("elementwise: null pointer (op or tensor)");
+            return -1;
+        }
+        if (n <= 0 || n > (int64_t)INT32_MAX) {
+            kaze_metal_set_error("elementwise: bad element count %" PRId64, n);
+            return -1;
+        }
+        if (!kaze_metal_bytes_for(n, sizeof(float), &bytes)) {
+            kaze_metal_set_error("elementwise: %" PRId64 " elements do not fit in size_t", n);
+            return -1;
+        }
+        if (!kaze_metal_train_init()) {
+            return -1;
+        }
+        pipeline = kaze_metal_elementwise_pipeline(op);
+        if (pipeline == nil) {
+            kaze_metal_set_error("elementwise: unsupported op '%s' (supported: relu, gelu, silu)",
+                                 op);
+            return -1;
+        }
+        elements = (int)n;
+        buf_x = kaze_msl_buffer(g_device, x, bytes);
+        buf_y = kaze_msl_buffer(g_device, NULL, bytes);
+        if (buf_x == nil || buf_y == nil) {
+            kaze_metal_set_error("elementwise: Metal could not allocate two %zu byte shared"
+                                 " buffers", bytes);
+            kaze_metal_release_buffers(buf_x, buf_y, nil, nil, nil);
+            return -1;
+        }
+        cmd = [g_queue commandBuffer];
+        if (cmd == nil) {
+            kaze_metal_set_error("elementwise: the Metal command queue gave no command buffer");
+            kaze_metal_release_buffers(buf_x, buf_y, nil, nil, nil);
+            return -1;
+        }
+        enc = [cmd computeCommandEncoder];
+        if (enc == nil) {
+            kaze_metal_set_error("elementwise: no compute encoder");
+            kaze_metal_release_buffers(buf_x, buf_y, nil, nil, nil);
+            return -1;
+        }
+        kaze_metal_encode_elementwise(pipeline, enc, buf_x, buf_y, elements);
+        [enc endEncoding];
+        if (!kaze_metal_submit(cmd, "elementwise: GPU dispatch failed")) {
+            kaze_metal_release_buffers(buf_x, buf_y, nil, nil, nil);
+            return -1;
+        }
+        memcpy(y, buf_y.contents, bytes);
+        kaze_metal_release_buffers(buf_x, buf_y, nil, nil, nil);
+        return 0;
+    }
+}
+
+/* Runs before main() when the Metal module is linked, so kaze_autograd.c and
+ * kaze_tensor.c can dispatch to these kernels without a compile-time #ifdef or
+ * a link-order dependency. A host that does not link this file keeps a zeroed
+ * hook table and stays on the portable C path. */
+__attribute__((constructor))
+static void kaze_metal_register_hooks(void)
+{
+    kaze_gpu_hooks_t hooks;
+
+    hooks.matmul_backward = kaze_metal_matmul_backward;
+    hooks.adamw = kaze_metal_adamw;
+    hooks.elementwise = kaze_metal_elementwise;
+    hooks.available = kaze_metal_train_available;
+    kaze_gpu_register(&hooks);
 }

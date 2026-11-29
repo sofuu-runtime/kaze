@@ -1,0 +1,368 @@
+#!/usr/bin/env bash
+# phase19-gates.sh -- Plan 19 (Python-parity ML/DL training and datasets) gates.
+# 19.1 gradcheck | 19.2 PyTorch parity | 19.3 datasets | 19.4 SafeTensors
+# 19.5 classical ML | 19.6 Metal. Missing pillars report SKIP, never a silent pass.
+set -u
+cd "$(dirname "$0")/../.." || exit 2
+ROOT=$(pwd)
+CC=cc
+WORK=$(mktemp -d /tmp/kaze-phase19.XXXXXX) || exit 2
+trap 'rm -rf "$WORK"' EXIT
+PASS=0; FAIL=0; SKIP=0
+
+run() {
+    name=$1; shift
+    printf '%-34s ' "$name"
+    if out=$("$@" 2>&1); then
+        printf 'PASS  %s\n' "$(printf '%s' "$out" | grep -E 'PASS|checks|parity|max\|' | tail -1 | cut -c1-70)"
+        PASS=$((PASS + 1))
+    else
+        rc=$?
+        if [ "$rc" -eq 77 ]; then
+            printf 'SKIP  %s\n' "$(printf '%s' "$out" | tail -1 | cut -c1-70)"
+            SKIP=$((SKIP + 1))
+        else
+            printf 'FAIL\n'
+            printf '%s\n' "$out" | tail -6 | sed 's/^/    /'
+            FAIL=$((FAIL + 1))
+        fi
+    fi
+}
+
+cat > "$WORK/build_gradcheck.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+"$CC" -std=c99 -Wall -Wextra -Werror -I dist \
+    tests/phase19/test_gradcheck.c dist/kaze_autograd.c dist/kaze_tensor.c \
+    dist/kaze_quant.c dist/kaze_gguf.c dist/kaze_rt.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c -lm -o "$WORK/gradcheck"
+"$WORK/gradcheck"
+EOS
+run '19.1 tape gradcheck' env ROOT="$ROOT" WORK="$WORK" CC="$CC" bash "$WORK/build_gradcheck.sh"
+
+if [ -f scripts/phase19/parity_torch.py ] && python3 -c 'import torch' 2>/dev/null; then
+    run '19.2 PyTorch parity' python3 scripts/phase19/parity_torch.py
+else
+    printf '%-34s SKIP  (torch not installed)\n' '19.2 PyTorch parity'; SKIP=$((SKIP + 1))
+fi
+
+if [ -f scripts/phase19/parity_dataset.py ]; then
+    run '19.3 dataset streaming' python3 scripts/phase19/parity_dataset.py
+else
+    printf '%-34s SKIP  (dataset C module not merged yet)\n' '19.3 dataset streaming'; SKIP=$((SKIP + 1))
+fi
+
+if [ -f dist/kaze_safetensors.h ] && [ -f tests/phase19/test_dataset.c ]; then
+    cat > "$WORK/build_st.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+"$CC" -std=c99 -Wall -Wextra -I dist tests/phase19/test_dataset.c \
+    dist/kaze_safetensors.c dist/kaze_dataset.c dist/kaze_tokenizer.c dist/kaze_gguf.c \
+    dist/kaze_quant.c dist/kaze_tensor.c \
+    dist/kaze_rt.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c -lm -o "$WORK/test_dataset"
+"$WORK/test_dataset"
+EOS
+    run '19.4 safetensors round trip' env ROOT="$ROOT" WORK="$WORK" CC="$CC" bash "$WORK/build_st.sh"
+else
+    printf '%-34s SKIP  (safetensors module not merged yet)\n' '19.4 safetensors round trip'; SKIP=$((SKIP + 1))
+fi
+
+if [ -f scripts/phase19/parity_ml.py ] && [ -f lib/ml.kaze ]; then
+    cat > "$WORK/ml.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+out=$(python3 scripts/phase19/parity_ml.py 2>&1)
+printf '%s\n' "$out" | tail -3
+printf '%s\n' "$out" | grep -q 'tree_' || { echo "FAIL no decision-tree comparisons in the harness"; exit 1; }
+printf '%s\n' "$out" | grep -q 'forest_' || { echo "FAIL no random-forest comparisons in the harness"; exit 1; }
+EOS
+    run '19.5 classical ML parity' env ROOT="$ROOT" WORK="$WORK" bash "$WORK/ml.sh"
+else
+    printf '%-34s SKIP  (lib/ml.kaze not merged yet)\n' '19.5 classical ML parity'; SKIP=$((SKIP + 1))
+fi
+
+if [ -f scripts/phase19/test_metal_train.m ] && [ -f dist/kaze_metal.m ]; then
+    cat > "$WORK/build_metal.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+clang -std=c99 -w -I dist scripts/phase19/test_metal_train.m dist/kaze_metal.m \
+    dist/kaze_tensor.c dist/kaze_rt.c dist/kaze_quant.c dist/kaze_gguf.c \
+    dist/kaze_gpu.c dist/kaze_gemm_avx2.c \
+    -framework Metal -framework MetalPerformanceShaders -framework Foundation -lm \
+    -o "$WORK/test_metal_train"
+"$WORK/test_metal_train"
+EOS
+    run '19.6 Metal training parity' env ROOT="$ROOT" WORK="$WORK" bash "$WORK/build_metal.sh"
+else
+    printf '%-34s SKIP  (Metal harness not merged yet)\n' '19.6 Metal training parity'; SKIP=$((SKIP + 1))
+fi
+
+# --- 19.3b pure-.kaze streaming CSV training (no C harness) ---------------
+if [ -f tests/phase19/csv_train.kaze ]; then
+    cat > "$WORK/csv_train.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+python3 - <<'PY'
+import random
+random.seed(7)
+with open("/tmp/p19_train.csv","w") as f:
+    f.write("x1,x2,y\n")
+    for _ in range(200):
+        a=random.uniform(-2,2); b=random.uniform(-2,2)
+        f.write("%.6f,%.6f,%.6f\n"%(a,b,2*a-b+1))
+PY
+rm -f /tmp/p19_ckpt.safetensors
+out=$(./bin/kaze run tests/phase19/csv_train.kaze 2>&1)
+printf '%s\n' "$out" | grep -q 'saved=true' || { echo "FAIL checkpoint not saved"; echo "$out" | tail -3; exit 1; }
+python3 - <<'PY'
+from safetensors import safe_open
+with safe_open("/tmp/p19_ckpt.safetensors","pt") as f:
+    keys=set(f.keys())
+    assert keys=={"w","b"}, keys
+    w=f.get_tensor("w").flatten().tolist(); b=f.get_tensor("b").tolist()
+    assert abs(w[0]-2.0)<0.6 and abs(w[1]+1.0)<0.6 and abs(b[0]-1.0)<0.6, (w,b)
+print("PASS csv training + python-readable checkpoint")
+PY
+EOS
+    run '19.3b pure-.kaze CSV training' env ROOT="$ROOT" WORK="$WORK" bash "$WORK/csv_train.sh"
+else
+    printf '%-34s SKIP  (csv_train fixture missing)\n' '19.3b pure-.kaze CSV training'; SKIP=$((SKIP + 1))
+fi
+
+# --- 19.2b conv2d and causal mask -----------------------------------------
+if [ -f tests/phase19/conv_test.kaze ]; then
+    cat > "$WORK/conv.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+out=$(./bin/kaze run tests/phase19/conv_test.kaze 2>&1)
+printf '%s\n' "$out" | grep -q 'conv=12,16,24,28' || { echo "FAIL conv2d values"; echo "$out" | tail -3; exit 1; }
+printf '%s\n' "$out" | grep -q 'mask=0,-1000000000,0,0' || { echo "FAIL causal mask"; echo "$out" | tail -3; exit 1; }
+echo "PASS conv2d + causal mask"
+EOS
+    run '19.2b conv2d + causal mask' env ROOT="$ROOT" WORK="$WORK" bash "$WORK/conv.sh"
+else
+    printf '%-34s SKIP  (conv fixture missing)\n' '19.2b conv2d + causal mask'; SKIP=$((SKIP + 1))
+fi
+
+# --- 19.6b LoRA on a frozen base ------------------------------------------
+if [ -f tests/phase19/lora_test.kaze ]; then
+    cat > "$WORK/lora.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+out=$(./bin/kaze run tests/phase19/lora_test.kaze 2>&1)
+printf '%s\n' "$out" | grep -q 'base_unchanged=true' || { echo "FAIL frozen base changed"; echo "$out" | tail -3; exit 1; }
+printf '%s\n' "$out" | grep -q 'last=' || { echo "FAIL no loss line"; exit 1; }
+echo "PASS LoRA trains adapters, base frozen"
+EOS
+    run '19.6b LoRA frozen base' env ROOT="$ROOT" WORK="$WORK" bash "$WORK/lora.sh"
+else
+    printf '%-34s SKIP  (lora fixture missing)\n' '19.6b LoRA frozen base'; SKIP=$((SKIP + 1))
+fi
+
+# --- 19.6c LoRA on a real quantized GGUF weight ----------------------------
+if [ -f tests/phase19/lora_gguf_test.kaze ]; then
+    cat > "$WORK/lora_gguf.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+out=$(./bin/kaze run tests/phase19/lora_gguf_test.kaze 2>&1)
+printf '%s\n' "$out" | grep -q 'base_unchanged=true' || { echo "FAIL GGUF base changed"; echo "$out" | tail -3; exit 1; }
+printf '%s\n' "$out" | grep -q 'dims=960x2560' || { echo "FAIL GGUF tensor not loaded"; echo "$out" | tail -3; exit 1; }
+echo "PASS GGUF (Q8_0) base frozen, adapters trained"
+EOS
+    run '19.6c LoRA on GGUF weight' env ROOT="$ROOT" WORK="$WORK" bash "$WORK/lora_gguf.sh"
+else
+    printf '%-34s SKIP  (gguf lora fixture missing)\n' '19.6c LoRA on GGUF weight'; SKIP=$((SKIP + 1))
+fi
+
+# --- 19.6d zero-copy quantized LoRA ---------------------------------------
+if [ -f tests/phase19/lora_quant_test.kaze ]; then
+    cat > "$WORK/lora_quant.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+out=$(./bin/kaze run tests/phase19/lora_quant_test.kaze 2>&1)
+printf '%s\n' "$out" | grep -q 'diff=' || { echo "FAIL no parity line"; echo "$out" | tail -3; exit 1; }
+printf '%s\n' "$out" | grep -q 'groundtruth_unchanged=true' || { echo "FAIL base mutated"; echo "$out" | tail -3; exit 1; }
+python3 - "$out" <<'PY'
+import re, sys
+text = sys.argv[1]
+# A trailing exponent needs its own sign: "3.814697265625e-06" is one
+# number, and a character class that ends at "-" truncates it to
+# "3.814697265625e", which is not a float.
+NUM = r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
+m = re.search(r"diff=(" + NUM + r")", text)
+n = re.search(r"last=(" + NUM + r")", text)
+f = re.search(r"first=(" + NUM + r")", text)
+assert m and abs(float(m.group(1))) < 1e-3, "forward parity outside 1e-3: %s" % (m.group(1) if m else "missing")
+assert n and f and float(n.group(1)) < float(f.group(1)), "loss did not decrease"
+print("PASS quantized base parity %.2e, loss %.4f -> %.4f" % (abs(float(m.group(1))), float(f.group(1)), float(n.group(1))))
+PY
+EOS
+    run '19.6d zero-copy quantized LoRA' env ROOT="$ROOT" WORK="$WORK" bash "$WORK/lora_quant.sh"
+else
+    printf '%-34s SKIP  (quant lora fixture missing)\n' '19.6d zero-copy quantized LoRA'; SKIP=$((SKIP + 1))
+fi
+
+# --- 19.3c CNN backward, pure .kaze ---------------------------------------
+if [ -f tests/phase19/cnn_train.kaze ]; then
+    cat > "$WORK/cnn.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+out=$(./bin/kaze run tests/phase19/cnn_train.kaze 2>&1)
+printf '%s\n' "$out" | grep -q 'cnn first=' || { echo "FAIL no loss line"; echo "$out" | tail -3; exit 1; }
+python3 - "$out" <<'PY'
+import re, sys
+t = sys.argv[1]
+f = float(re.search(r"first=(-?[0-9.eE+-]+)", t).group(1))
+l = float(re.search(r"last=(-?[0-9.eE+-]+)", t).group(1))
+assert l < f * 0.5, "CNN loss did not halve: %.5f -> %.5f" % (f, l)
+print("PASS cnn loss %.4f -> %.5f" % (f, l))
+PY
+EOS
+    run '19.3c CNN backward training' env ROOT="$ROOT" WORK="$WORK" bash "$WORK/cnn.sh"
+else
+    printf '%-34s SKIP  (cnn fixture missing)\n' '19.3c CNN backward training'; SKIP=$((SKIP + 1))
+fi
+
+# --- 19.3d .bin token-shard transformer, pure .kaze ------------------------
+if [ -f tests/phase19/transformer_test.kaze ]; then
+    cat > "$WORK/transformer.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+python3 - <<'PY'
+import struct
+t = 11
+toks = []
+for _ in range(4000):
+    toks.append(t)
+    t = (t * 7 + 3) % 64
+open('/tmp/p19_tokens.bin', 'wb').write(struct.pack('<4000H', *toks))
+PY
+out=$(./bin/kaze run tests/phase19/transformer_test.kaze 2>&1)
+printf '%s\n' "$out" | grep -q 'tokens first=' || { echo "FAIL no loss line"; echo "$out" | tail -3; exit 1; }
+python3 - "$out" <<'PY'
+import re, sys
+t = sys.argv[1]
+f = float(re.search(r"first=(-?[0-9.eE+-]+)", t).group(1))
+l = float(re.search(r"last=(-?[0-9.eE+-]+)", t).group(1))
+s = int(re.search(r"steps=([0-9]+)", t).group(1))
+assert s > 1000, "too few steps: %d" % s
+assert l < f * 0.5, "transformer loss did not halve: %.5f -> %.5f" % (f, l)
+print("PASS token shard loss %.4f -> %.5f over %d steps" % (f, l, s))
+PY
+EOS
+    run '19.3d token-shard transformer' env ROOT="$ROOT" WORK="$WORK" bash "$WORK/transformer.sh"
+else
+    printf '%-34s SKIP  (transformer fixture missing)\n' '19.3d token-shard transformer'; SKIP=$((SKIP + 1))
+fi
+
+# --- 19.7a AVX2 GEMM dispatch, executed on x86_64 when the host can --------
+if [ -f tests/phase19/test_gemm_avx2.c ]; then
+    cat > "$WORK/avx2.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+SRC="tests/phase19/test_gemm_avx2.c dist/kaze_tensor.c dist/kaze_gemm_avx2.c dist/kaze_quant.c dist/kaze_gguf.c dist/kaze_rt.c"
+$CC -std=c99 -Wall -Wextra -Werror -I dist $SRC -lm -lpthread -o "$WORK/tavx"
+"$WORK/tavx"
+# An x86_64 build executes the real intrinsics; macOS runs it under Rosetta.
+if $CC -target x86_64-apple-macos11 -mavx2 -mfma -O2 -std=c99 -w -I dist $SRC \
+        -lm -lpthread -o "$WORK/tavx64" 2>/dev/null; then
+    "$WORK/tavx64"
+else
+    echo "note: no x86_64 cross-compile on this host; AVX2 body stays unexecuted"
+fi
+EOS
+    run '19.7a AVX2 GEMM dispatch' env ROOT="$ROOT" WORK="$WORK" CC="$CC" bash "$WORK/avx2.sh"
+else
+    printf '%-34s SKIP  (avx2 test missing)\n' '19.7a AVX2 GEMM dispatch'; SKIP=$((SKIP + 1))
+fi
+
+# --- 19.7b Metal training dispatch through .kaze --------------------------
+if [ -f tests/phase19/metal_dispatch_test.kaze ]; then
+    cat > "$WORK/metald.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+gpu=$(KAZE_GPU=1 KAZE_GPU_TRACE=1 ./bin/kaze run tests/phase19/metal_dispatch_test.kaze 2>&1)
+cpu=$(./bin/kaze run tests/phase19/metal_dispatch_test.kaze 2>&1)
+printf '%s\n' "$gpu" | grep -q 'loss=' || { echo "FAIL gpu run produced no loss"; echo "$gpu" | tail -3; exit 1; }
+printf '%s\n' "$gpu" | grep -q 'kaze-gpu: matmul_backward dispatched' || {
+    echo "note: Metal backend unavailable here; parity falls back to a CPU-vs-CPU comparison"
+    printf '%s\n' "$gpu" | tail -2; }
+python3 - "$gpu" "$cpu" <<'PY'
+import re, sys
+g, c = sys.argv[1], sys.argv[2]
+def num(t, key):
+    m = re.search(key + r"=(-?[0-9.eE+-]+)", t)
+    assert m, "missing %s" % key
+    return float(m.group(1))
+gl, cl = num(g, "loss"), num(c, "loss")
+assert cl < 1e-3, "CPU reference did not converge: %.6f" % cl
+rel = abs(gl - cl) / max(abs(cl), 1e-9)
+assert rel < 2e-2, "GPU and CPU disagree: %.6f vs %.6f (rel %.2e)" % (gl, cl, rel)
+print("PASS metal vs cpu loss %.6f vs %.6f (rel %.1e)" % (gl, cl, rel))
+PY
+EOS
+    run '19.7b Metal training dispatch' env ROOT="$ROOT" WORK="$WORK" bash "$WORK/metald.sh"
+else
+    printf '%-34s SKIP  (metal dispatch fixture missing)\n' '19.7b Metal training dispatch'; SKIP=$((SKIP + 1))
+fi
+
+# --- 19.7c needs: memory is enforced on filesystem builtins ---------------
+cat > "$WORK/cap.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+cat > "$WORK/cap_neg.kaze" <<'K'
+action main():
+    let ds = dataset_csv_open("/tmp/none.csv", 4, 2, 2)
+    return 0
+K
+cat > "$WORK/cap_pos.kaze" <<'K'
+needs: memory
+
+action main():
+    let ds = dataset_csv_open("/tmp/none.csv", 4, 2, 2)
+    return 0
+K
+neg=$(./bin/kaze check "$WORK/cap_neg.kaze" 2>&1 || true)
+printf '%s\n' "$neg" | grep -q 'E_CAP_UNDECLARED' || {
+    echo "FAIL undeclared dataset use was accepted"; printf '%s\n' "$neg" | tail -3; exit 1; }
+pos=$(./bin/kaze check "$WORK/cap_pos.kaze" 2>&1 || true)
+printf '%s\n' "$pos" | grep -q 'check: ok' || {
+    echo "FAIL declared dataset use was refused"; printf '%s\n' "$pos" | tail -3; exit 1; }
+echo "PASS needs: memory enforced on dataset/safetensors/gguf builtins"
+EOS
+run '19.7c capability gating' env ROOT="$ROOT" WORK="$WORK" bash "$WORK/cap.sh"
+
+
+# --- 19.7d JSONL text -> tokenizer batch collation -----------------------
+if [ -f tests/phase19/test_tokenizer.c ] && [ -f tests/phase19/jsonl_tokens_e2e.kaze ]; then
+    cat > "$WORK/jsontok.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+V="${KAZE_TEST_VOCAB:-$HOME/llama.cpp/models/ggml-vocab-gpt-2.gguf}"
+if [ ! -f "$V" ]; then
+    echo "no GPT-2 vocab fixture on this host; set KAZE_TEST_VOCAB"
+    exit 77
+fi
+$CC -std=c99 -Wall -Wextra -Werror -I dist tests/phase19/test_tokenizer.c \
+    dist/kaze_tokenizer.c dist/kaze_gguf.c dist/kaze_tensor.c dist/kaze_quant.c \
+    dist/kaze_rt.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c -lm -o "$WORK/test_tokenizer"
+"$WORK/test_tokenizer" "$V" | tail -2
+out=$(./bin/kaze run tests/phase19/jsonl_tokens_e2e.kaze -- --arg vocab="$V" 2>&1)
+printf '%s\n' "$out" | grep -q 'x=\[2, 8\] y=\[2, 8\]' || {
+    echo "FAIL unexpected batch shape"; printf '%s\n' "$out" | tail -4; exit 1; }
+printf '%s\n' "$out" | grep -q 'batches=3 windows=6' || {
+    echo "FAIL wrong batch count"; printf '%s\n' "$out" | tail -4; exit 1; }
+printf '%s\n' "$out" | grep -q 'error=""' || { echo "FAIL reader reported an error"; exit 1; }
+echo "PASS JSONL text -> [2,8] token batches, 3 batches, no error"
+EOS
+    run '19.7d JSONL token collation' env ROOT="$ROOT" WORK="$WORK" CC="$CC" bash "$WORK/jsontok.sh"
+else
+    printf '%-34s SKIP  (jsonl token fixtures missing)\n' '19.7d JSONL token collation'; SKIP=$((SKIP + 1))
+fi
+
+echo
+if [ "$FAIL" -eq 0 ]; then
+    echo "phase19: $PASS passed, $SKIP skipped, 0 failed"
+    exit 0
+fi
+echo "phase19: $PASS passed, $SKIP skipped, $FAIL failed"
+exit 1

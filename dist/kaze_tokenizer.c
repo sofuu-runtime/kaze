@@ -681,6 +681,48 @@ const int32_t *kaze_tokenize(kaze_arena_t *arena, const kaze_tokenizer_t *t,
 }
 
 /* ------------------------------------------------------------------------- */
+/* Encode into a caller-owned buffer (the streaming form)                     */
+/* ------------------------------------------------------------------------- */
+
+bool kaze_tokenizer_encode(kaze_arena_t *arena, const kaze_tokenizer_t *t,
+                           const char *text, int32_t *ids, size_t cap,
+                           size_t *out_n)
+{
+    const int32_t *full;
+    size_t n = 0;
+
+    if (out_n == NULL) {
+        return false;
+    }
+    *out_n = 0;
+    if (arena == NULL || t == NULL || text == NULL || (ids == NULL && cap > 0)) {
+        (void)kaze_trap(KAZE_ERR_BADARG,
+                        "kaze_tokenizer_encode needs an arena, a tokenizer, text and a buffer");
+        return false;
+    }
+    if (cap > (size_t)INT32_MAX) {
+        (void)kaze_trap(KAZE_ERR_BADARG, "tokenizer encode capacity is absurd");
+        return false;
+    }
+    /* One pass: the pre-tokenizer splits text, every piece runs the merge loop
+     * by rank, and unmatched symbols fall back to their single-byte tokens. */
+    full = kaze_tokenize(arena, t, text, strlen(text), &n);
+    if (full == NULL) {
+        return false;
+    }
+    *out_n = n;
+    if (n > cap) {
+        /* Nothing written: a caller that took a partial sequence as success
+         * would train on silently truncated targets. */
+        return false;
+    }
+    if (n > 0) {
+        memcpy(ids, full, n * sizeof(int32_t));
+    }
+    return true;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Decode                                                                     */
 /* ------------------------------------------------------------------------- */
 

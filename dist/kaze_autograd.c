@@ -12,6 +12,8 @@
  * op set.
  */
 #include "kaze_tensor.h"
+#include "kaze_quant.h"
+#include "kaze_gpu.h"
 
 #include <math.h>
 #include <string.h>
@@ -25,10 +27,15 @@ typedef struct kaze_tape_node_t {
     const kaze_tensor_t *c;
     float eps;
     int32_t target;
+    int32_t i0;
+    int32_t i1;
+    int32_t i2;
+    int32_t i3;
 } kaze_tape_node_t;
 
 struct kaze_tape_t {
-    kaze_arena_t *arena;
+    kaze_arena_t *arena;    /* arena the nodes and gradients come from */
+    kaze_arena_t *owns;     /* non-NULL when this tape owns that arena */
     kaze_tape_node_t *nodes;
     size_t count;
     size_t cap;
@@ -53,6 +60,7 @@ kaze_tape_t *kaze_tape_new(kaze_arena_t *arena)
         return NULL;
     }
     t->arena = arena;
+    t->owns = NULL;
     t->cap = 128;
     t->count = 0;
     t->nodes = (kaze_tape_node_t *)kmalloc(arena, t->cap * sizeof(kaze_tape_node_t));
@@ -67,6 +75,66 @@ void kaze_tape_clear(kaze_tape_t *tape)
 {
     if (tape != NULL) {
         tape->count = 0;
+    }
+}
+
+/* A tape that owns a private arena. The header lives on the C heap and the
+ * nodes on an arena of its own, so resetting the caller's step arena between
+ * mini-batches (tensor_step) cannot invalidate either one. */
+kaze_tape_t *kaze_tape_new_owned(void)
+{
+    kaze_arena_t *own;
+    kaze_tape_t *t;
+
+    own = (kaze_arena_t *)malloc(sizeof *own);
+    if (own == NULL) {
+        (void)kaze_trap(KAZE_ERR_OOM, "tape arena header did not allocate");
+        return NULL;
+    }
+    if (!kaze_arena_init_heap(own, (size_t)1 * 1024 * 1024)) {
+        free(own);
+        return NULL;
+    }
+    t = (kaze_tape_t *)malloc(sizeof *t);
+    if (t == NULL) {
+        kaze_arena_free(own);
+        free(own);
+        (void)kaze_trap(KAZE_ERR_OOM, "tape header did not allocate");
+        return NULL;
+    }
+    t->arena = own;
+    t->owns = own;
+    t->cap = 128;
+    t->count = 0;
+    t->nodes = (kaze_tape_node_t *)kmalloc(own, t->cap * sizeof(kaze_tape_node_t));
+    if (t->nodes == NULL) {
+        free(t);
+        kaze_arena_free(own);
+        free(own);
+        (void)kaze_trap(KAZE_ERR_OOM, "tape node array did not fit its arena");
+        return NULL;
+    }
+    return t;
+}
+
+/* Rewind an owned tape for the next step: every node and gradient dies, the
+ * tape itself stays usable. A borrowed tape (kaze_tape_new) only rewinds its
+ * counter, because its arena belongs to the caller. */
+void kaze_tape_reset(kaze_tape_t *tape)
+{
+    if (tape == NULL) {
+        return;
+    }
+    tape->count = 0;
+    if (tape->owns == NULL) {
+        return;
+    }
+    kaze_arena_reset(tape->owns);
+    tape->cap = 128;
+    tape->nodes = (kaze_tape_node_t *)kmalloc(tape->owns,
+                                              tape->cap * sizeof(kaze_tape_node_t));
+    if (tape->nodes == NULL) {
+        (void)kaze_trap(KAZE_ERR_OOM, "tape reset did not fit its arena");
     }
 }
 
@@ -247,6 +315,65 @@ kaze_tensor_t *kaze_tape_mul(kaze_tape_t *tape, kaze_arena_t *arena,
                              const kaze_tensor_t *a, const kaze_tensor_t *b)
 {
     return tape_binary(tape, arena, KAZE_TAPE_MUL, a, b, kaze_tensor_mul);
+}
+
+kaze_tensor_t *kaze_tape_matmul_frozen(kaze_tape_t *tape, kaze_arena_t *arena,
+                                       const kaze_tensor_t *x, const kaze_tensor_t *w)
+{
+    kaze_tensor_t *out;
+    kaze_tape_node_t *n;
+    int64_t rows, depth, outs, i, j;
+    const kaze_tensor_t *xd;
+
+    if (tape == NULL || arena == NULL || x == NULL || w == NULL ||
+        x->rank < 1 || w->rank != 2) {
+        tape_fail("kaze_tape_matmul_frozen needs a tape, an arena, x and a rank-2 W");
+        return NULL;
+    }
+    depth = w->shape[1];
+    outs = w->shape[0];
+    if (x->shape[x->rank - 1] != depth) {
+        tape_fail("kaze_tape_matmul_frozen inner dimensions do not match");
+        return NULL;
+    }
+    rows = depth == 0 ? 0 : kaze_tensor_numel(x) / depth;
+    {
+        int64_t dims[2];
+        dims[0] = rows;
+        dims[1] = outs;
+        out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, 2, dims);
+    }
+    if (out == NULL) {
+        return NULL;
+    }
+    xd = (x->dtype == KAZE_DTYPE_F32) ? x : kaze_quant_dequant(arena, x);
+    if (xd == NULL) {
+        return NULL;
+    }
+    for (i = 0; i < rows; i++) {
+        const float *xrow = (const float *)xd->data + i * depth;
+        for (j = 0; j < outs; j++) {
+            double v = (w->dtype == KAZE_DTYPE_F32)
+                ? 0.0
+                : (double)kaze_quant_row_dot(w, j, xrow, depth);
+            if (w->dtype == KAZE_DTYPE_F32) {
+                const float *wrow = (const float *)w->data + j * depth;
+                int64_t d2;
+                for (d2 = 0; d2 < depth; d2++) {
+                    v += (double)xrow[d2] * (double)wrow[d2];
+                }
+            }
+            kaze_tensor_set(out, i * outs + j, (kaze_float_t)v);
+        }
+    }
+    n = tape_push(tape, KAZE_TAPE_MATMUL_FROZEN);
+    if (n == NULL) {
+        return NULL;
+    }
+    n->out = out;
+    n->a = x;
+    n->b = w;
+    return out;
 }
 
 kaze_tensor_t *kaze_tape_matmul(kaze_tape_t *tape, kaze_arena_t *arena,
@@ -462,6 +589,653 @@ kaze_tensor_t *kaze_tape_cross_entropy(kaze_tape_t *tape, kaze_arena_t *arena,
     n->out = out;
     n->a = logits;
     n->target = target_class;
+    return out;
+}
+
+/* Mean cross-entropy over a batch: [B, V] logits with [B] targets, or
+ * [B, S, V] logits with [B, S] targets. ignore_index (< 0 disables) skips a
+ * position and keeps it out of the mean, as PyTorch's default does. */
+kaze_tensor_t *kaze_tape_cross_entropy_batch(kaze_tape_t *tape, kaze_arena_t *arena,
+                                             const kaze_tensor_t *logits,
+                                             const kaze_tensor_t *targets,
+                                             int32_t ignore_index)
+{
+    kaze_tensor_t *out;
+    kaze_tape_node_t *n;
+    int64_t shape[1] = { 1 };
+    int64_t width, rows, r, j, valid = 0;
+    double total = 0.0;
+
+    if (tape == NULL || arena == NULL || logits == NULL || targets == NULL ||
+        logits->rank < 2) {
+        tape_fail("kaze_tape_cross_entropy_batch needs a tape, an arena, [B, V] logits and [B] targets");
+        return NULL;
+    }
+    width = logits->shape[logits->rank - 1];
+    if (width <= 0) {
+        tape_fail("cross_entropy_batch logits have an empty vocabulary axis");
+        return NULL;
+    }
+    rows = kaze_tensor_numel(logits) / width;
+    if (kaze_tensor_numel(targets) != rows) {
+        tape_fail("cross_entropy_batch needs one target id per logits row");
+        return NULL;
+    }
+    for (r = 0; r < rows; r++) {
+        int64_t t = (int64_t)kaze_tensor_get(targets, r);
+        double maxv = -HUGE_VAL, sum = 0.0;
+
+        if (ignore_index >= 0 && t == (int64_t)ignore_index) {
+            continue;
+        }
+        if (t < 0 || t >= width) {
+            (void)kaze_trap(KAZE_ERR_BADARG, "cross_entropy_batch target id is outside the logits width");
+            return NULL;
+        }
+        for (j = 0; j < width; j++) {
+            double v = (double)kaze_tensor_get(logits, r * width + j);
+            if (v > maxv) {
+                maxv = v;
+            }
+        }
+        for (j = 0; j < width; j++) {
+            sum += exp((double)kaze_tensor_get(logits, r * width + j) - maxv);
+        }
+        if (!(sum > 0.0) || !isfinite(sum)) {
+            (void)kaze_trap(KAZE_ERR_MATH, "cross_entropy_batch normalizer is not finite");
+            return NULL;
+        }
+        total += -(double)kaze_tensor_get(logits, r * width + t) + maxv + log(sum);
+        valid++;
+    }
+    if (valid == 0) {
+        tape_fail("cross_entropy_batch had no valid target position");
+        return NULL;
+    }
+    out = kaze_tensor_zeros(arena, KAZE_DTYPE_F32, 1, shape);
+    if (out == NULL) {
+        return NULL;
+    }
+    kaze_tensor_set(out, 0, (kaze_float_t)(total / (double)valid));
+    n = tape_push(tape, KAZE_TAPE_CROSS_ENTROPY_BATCH);
+    if (n == NULL) {
+        return NULL;
+    }
+    n->out = out;
+    n->a = logits;
+    n->b = targets;
+    n->target = ignore_index;
+    return out;
+}
+
+/* --- Plan 19 Pillar 2: structural, sequence, regularisation, vision ------- */
+
+kaze_tensor_t *kaze_tape_transpose(kaze_tape_t *tape, kaze_arena_t *arena,
+                                   const kaze_tensor_t *x, int32_t d0, int32_t d1)
+{
+    kaze_tensor_t *out;
+    kaze_tape_node_t *n;
+
+    if (tape == NULL || arena == NULL || x == NULL || x->rank < 2) {
+        tape_fail("kaze_tape_transpose needs a tape, an arena and a rank >= 2 tensor");
+        return NULL;
+    }
+    if (d0 < 0 || d1 < 0 || d0 >= x->rank || d1 >= x->rank) {
+        tape_fail("kaze_tape_transpose dimension is outside the tensor rank");
+        return NULL;
+    }
+    out = kaze_tensor_transpose(arena, x, d0, d1);
+    if (out == NULL) {
+        return NULL;
+    }
+    n = tape_push(tape, KAZE_TAPE_TRANSPOSE);
+    if (n == NULL) {
+        return NULL;
+    }
+    n->out = out;
+    n->a = x;
+    n->i0 = d0;
+    n->i1 = d1;
+    return out;
+}
+
+kaze_tensor_t *kaze_tape_reshape(kaze_tape_t *tape, kaze_arena_t *arena,
+                                 const kaze_tensor_t *x, int32_t rank,
+                                 const int64_t *shape)
+{
+    kaze_tensor_t *out;
+    kaze_tape_node_t *n;
+    int64_t total = 1;
+    int32_t i;
+
+    if (tape == NULL || arena == NULL || x == NULL || shape == NULL ||
+        rank < 1 || rank > KAZE_TENSOR_MAX_DIMS) {
+        tape_fail("kaze_tape_reshape needs a tape, an arena, a tensor and a shape");
+        return NULL;
+    }
+    for (i = 0; i < rank; i++) {
+        total *= shape[i];
+    }
+    if (total != kaze_tensor_numel(x)) {
+        tape_fail("kaze_tape_reshape cannot change the element count");
+        return NULL;
+    }
+    out = kaze_tensor_reshape(arena, x, rank, shape);
+    if (out == NULL) {
+        return NULL;
+    }
+    n = tape_push(tape, KAZE_TAPE_RESHAPE);
+    if (n == NULL) {
+        return NULL;
+    }
+    n->out = out;
+    n->a = x;
+    return out;
+}
+
+kaze_tensor_t *kaze_tape_slice(kaze_tape_t *tape, kaze_arena_t *arena,
+                               const kaze_tensor_t *x, int64_t start, int64_t len)
+{
+    kaze_tensor_t *out;
+    kaze_tape_node_t *n;
+    int64_t dims[KAZE_TENSOR_MAX_DIMS];
+    int64_t row, rows;
+    int32_t i;
+
+    if (tape == NULL || arena == NULL || x == NULL || x->rank < 1) {
+        tape_fail("kaze_tape_slice needs a tape, an arena and a tensor");
+        return NULL;
+    }
+    if (start < 0 || len < 1 || start + len > x->shape[0]) {
+        tape_fail("kaze_tape_slice range is outside the first axis");
+        return NULL;
+    }
+    for (i = 0; i < x->rank; i++) {
+        dims[i] = x->shape[i];
+    }
+    dims[0] = len;
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, x->rank, dims);
+    if (out == NULL) {
+        return NULL;
+    }
+    rows = x->shape[0];
+    row = rows == 0 ? 0 : kaze_tensor_numel(x) / rows;
+    memcpy(out->data, (const float *)x->data + start * row,
+           (size_t)(len * row) * sizeof(float));
+    n = tape_push(tape, KAZE_TAPE_SLICE);
+    if (n == NULL) {
+        return NULL;
+    }
+    n->out = out;
+    n->a = x;
+    n->target = (int32_t)start;
+    return out;
+}
+
+kaze_tensor_t *kaze_tape_concat(kaze_tape_t *tape, kaze_arena_t *arena,
+                                const kaze_tensor_t *a, const kaze_tensor_t *b)
+{
+    kaze_tensor_t *out;
+    kaze_tape_node_t *n;
+    int64_t dims[KAZE_TENSOR_MAX_DIMS];
+    int64_t rows, wa, wb, r, j;
+    int32_t i;
+
+    if (tape == NULL || arena == NULL || a == NULL || b == NULL || a->rank != b->rank) {
+        tape_fail("kaze_tape_concat needs two tensors of equal rank");
+        return NULL;
+    }
+    for (i = 0; i < a->rank - 1; i++) {
+        if (a->shape[i] != b->shape[i]) {
+            tape_fail("kaze_tape_concat needs equal shapes except the last axis");
+            return NULL;
+        }
+        dims[i] = a->shape[i];
+    }
+    wa = a->shape[a->rank - 1];
+    wb = b->shape[b->rank - 1];
+    dims[a->rank - 1] = wa + wb;
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, a->rank, dims);
+    if (out == NULL) {
+        return NULL;
+    }
+    rows = kaze_tensor_numel(a) / wa;
+    for (r = 0; r < rows; r++) {
+        for (j = 0; j < wa; j++) {
+            kaze_tensor_set(out, r * (wa + wb) + j, kaze_tensor_get(a, r * wa + j));
+        }
+        for (j = 0; j < wb; j++) {
+            kaze_tensor_set(out, r * (wa + wb) + wa + j, kaze_tensor_get(b, r * wb + j));
+        }
+    }
+    n = tape_push(tape, KAZE_TAPE_CONCAT);
+    if (n == NULL) {
+        return NULL;
+    }
+    n->out = out;
+    n->a = a;
+    n->b = b;
+    return out;
+}
+
+kaze_tensor_t *kaze_tape_sum(kaze_tape_t *tape, kaze_arena_t *arena,
+                             const kaze_tensor_t *x)
+{
+    kaze_tensor_t *out;
+    kaze_tape_node_t *n;
+    int64_t shape[1] = { 1 };
+    double total = 0.0;
+    int64_t i, cnt;
+
+    if (tape == NULL || arena == NULL || x == NULL) {
+        tape_fail("kaze_tape_sum needs a tape, an arena and a tensor");
+        return NULL;
+    }
+    cnt = kaze_tensor_numel(x);
+    for (i = 0; i < cnt; i++) {
+        total += (double)kaze_tensor_get(x, i);
+    }
+    out = kaze_tensor_zeros(arena, KAZE_DTYPE_F32, 1, shape);
+    if (out == NULL) {
+        return NULL;
+    }
+    kaze_tensor_set(out, 0, (kaze_float_t)total);
+    n = tape_push(tape, KAZE_TAPE_SUM);
+    if (n == NULL) {
+        return NULL;
+    }
+    n->out = out;
+    n->a = x;
+    return out;
+}
+
+kaze_tensor_t *kaze_tape_mean(kaze_tape_t *tape, kaze_arena_t *arena,
+                              const kaze_tensor_t *x)
+{
+    kaze_tensor_t *out = kaze_tape_sum(tape, arena, x);
+    int64_t cnt;
+    if (out == NULL) {
+        return NULL;
+    }
+    cnt = kaze_tensor_numel(x);
+    if (cnt < 1) {
+        return NULL;
+    }
+    tape->nodes[tape->count - 1].op = KAZE_TAPE_MEAN;
+    kaze_tensor_set(out, 0, (kaze_float_t)((double)kaze_tensor_get(out, 0) / (double)cnt));
+    return out;
+}
+
+kaze_tensor_t *kaze_tape_scale(kaze_tape_t *tape, kaze_arena_t *arena,
+                               const kaze_tensor_t *x, float s)
+{
+    kaze_tensor_t *out;
+    kaze_tape_node_t *n;
+    int64_t i, cnt;
+
+    if (tape == NULL || arena == NULL || x == NULL) {
+        tape_fail("kaze_tape_scale needs a tape, an arena and a tensor");
+        return NULL;
+    }
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, x->rank, x->shape);
+    if (out == NULL) {
+        return NULL;
+    }
+    cnt = kaze_tensor_numel(x);
+    for (i = 0; i < cnt; i++) {
+        kaze_tensor_set(out, i, (kaze_float_t)((double)kaze_tensor_get(x, i) * (double)s));
+    }
+    n = tape_push(tape, KAZE_TAPE_SCALE);
+    if (n == NULL) {
+        return NULL;
+    }
+    n->out = out;
+    n->a = x;
+    n->eps = s;
+    return out;
+}
+
+kaze_tensor_t *kaze_tape_embedding(kaze_tape_t *tape, kaze_arena_t *arena,
+                                   const kaze_tensor_t *table,
+                                   const kaze_tensor_t *ids)
+{
+    kaze_tensor_t *out;
+    kaze_tape_node_t *n;
+    int64_t dims[KAZE_TENSOR_MAX_DIMS];
+    int64_t vocab, width, rows, r, j;
+
+    if (tape == NULL || arena == NULL || table == NULL || ids == NULL ||
+        table->rank < 2 || ids->rank < 1 || ids->rank + 1 > KAZE_TENSOR_MAX_DIMS) {
+        tape_fail("kaze_tape_embedding needs a [V, D] table and an index tensor");
+        return NULL;
+    }
+    vocab = table->shape[0];
+    width = table->shape[1];
+    for (r = 0; r < ids->rank; r++) {
+        dims[r] = ids->shape[r];
+    }
+    dims[ids->rank] = width;
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, ids->rank + 1, dims);
+    if (out == NULL) {
+        return NULL;
+    }
+    rows = kaze_tensor_numel(ids);
+    for (r = 0; r < rows; r++) {
+        int64_t id = (int64_t)kaze_tensor_get(ids, r);
+        if (id < 0 || id >= vocab) {
+            (void)kaze_trap(KAZE_ERR_BADARG, "kaze_tape_embedding index is outside the table");
+            return NULL;
+        }
+        for (j = 0; j < width; j++) {
+            kaze_tensor_set(out, r * width + j, kaze_tensor_get(table, id * width + j));
+        }
+    }
+    n = tape_push(tape, KAZE_TAPE_EMBEDDING);
+    if (n == NULL) {
+        return NULL;
+    }
+    n->out = out;
+    n->a = table;
+    n->b = ids;
+    return out;
+}
+
+kaze_tensor_t *kaze_tape_dropout(kaze_tape_t *tape, kaze_arena_t *arena,
+                                 const kaze_tensor_t *x, float p,
+                                 int32_t training, uint64_t seed)
+{
+    kaze_tensor_t *out, *mask;
+    kaze_tape_node_t *n;
+    int64_t i, cnt;
+    double keep, scale;
+
+    if (tape == NULL || arena == NULL || x == NULL) {
+        tape_fail("kaze_tape_dropout needs a tape, an arena and a tensor");
+        return NULL;
+    }
+    if (!(p >= 0.0f && p < 1.0f)) {
+        tape_fail("kaze_tape_dropout probability must be in [0, 1)");
+        return NULL;
+    }
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, x->rank, x->shape);
+    mask = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, x->rank, x->shape);
+    if (out == NULL || mask == NULL) {
+        return NULL;
+    }
+    keep = 1.0 - (double)p;
+    scale = 1.0 / keep;
+    cnt = kaze_tensor_numel(x);
+    if (training == 0 || p == 0.0f) {
+        for (i = 0; i < cnt; i++) {
+            kaze_tensor_set(out, i, kaze_tensor_get(x, i));
+            kaze_tensor_set(mask, i, (kaze_float_t)1.0);
+        }
+    } else {
+        uint64_t state = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+        for (i = 0; i < cnt; i++) {
+            double u;
+            state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+            u = (double)(state >> 11) / 9007199254740992.0;
+            if (u < keep) {
+                kaze_tensor_set(mask, i, (kaze_float_t)scale);
+                kaze_tensor_set(out, i, (kaze_float_t)((double)kaze_tensor_get(x, i) * scale));
+            } else {
+                kaze_tensor_set(mask, i, (kaze_float_t)0.0);
+                kaze_tensor_set(out, i, (kaze_float_t)0.0);
+            }
+        }
+    }
+    n = tape_push(tape, KAZE_TAPE_DROPOUT);
+    if (n == NULL) {
+        return NULL;
+    }
+    n->out = out;
+    n->a = x;
+    n->c = mask;
+    return out;
+}
+
+kaze_tensor_t *kaze_tape_batch_norm(kaze_tape_t *tape, kaze_arena_t *arena,
+                                    const kaze_tensor_t *x,
+                                    const kaze_tensor_t *gamma,
+                                    const kaze_tensor_t *beta,
+                                    kaze_tensor_t *running_mean,
+                                    kaze_tensor_t *running_var,
+                                    int32_t training, float momentum, float eps)
+{
+    kaze_tensor_t *out;
+    kaze_tape_node_t *n;
+    int64_t b, d, rows, width;
+
+    if (tape == NULL || arena == NULL || x == NULL || gamma == NULL || beta == NULL ||
+        x->rank != 2) {
+        tape_fail("kaze_tape_batch_norm needs a [B, D] tensor, gamma and beta");
+        return NULL;
+    }
+    rows = x->shape[0];
+    width = x->shape[1];
+    if (kaze_tensor_numel(gamma) != width || kaze_tensor_numel(beta) != width) {
+        tape_fail("kaze_tape_batch_norm gamma/beta width does not match the features");
+        return NULL;
+    }
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, 2, x->shape);
+    if (out == NULL) {
+        return NULL;
+    }
+    for (d = 0; d < width; d++) {
+        double mean = 0.0, var = 0.0;
+        if (training != 0) {
+            for (b = 0; b < rows; b++) {
+                mean += (double)kaze_tensor_get(x, b * width + d);
+            }
+            mean /= (double)rows;
+            for (b = 0; b < rows; b++) {
+                double v = (double)kaze_tensor_get(x, b * width + d) - mean;
+                var += v * v;
+            }
+            var /= (double)rows;
+            if (running_mean != NULL && kaze_tensor_numel(running_mean) == width) {
+                double rm = (double)kaze_tensor_get(running_mean, d);
+                kaze_tensor_set(running_mean, d, (kaze_float_t)((1.0 - (double)momentum) * rm + (double)momentum * mean));
+            }
+            if (running_var != NULL && kaze_tensor_numel(running_var) == width) {
+                double rv = (double)kaze_tensor_get(running_var, d);
+                kaze_tensor_set(running_var, d, (kaze_float_t)((1.0 - (double)momentum) * rv + (double)momentum * var));
+            }
+        } else {
+            mean = (running_mean != NULL) ? (double)kaze_tensor_get(running_mean, d) : 0.0;
+            var = (running_var != NULL) ? (double)kaze_tensor_get(running_var, d) : 1.0;
+        }
+        {
+            double inv = 1.0 / sqrt(var + (double)eps);
+            double g = (double)kaze_tensor_get(gamma, d);
+            double be = (double)kaze_tensor_get(beta, d);
+            for (b = 0; b < rows; b++) {
+                double xv = (double)kaze_tensor_get(x, b * width + d);
+                kaze_tensor_set(out, b * width + d,
+                                (kaze_float_t)(g * (xv - mean) * inv + be));
+            }
+        }
+    }
+    n = tape_push(tape, KAZE_TAPE_BATCH_NORM);
+    if (n == NULL) {
+        return NULL;
+    }
+    n->out = out;
+    n->a = x;
+    n->b = gamma;
+    n->c = beta;
+    n->eps = eps;
+    n->i0 = training;
+    return out;
+}
+
+kaze_tensor_t *kaze_tape_im2col(kaze_tape_t *tape, kaze_arena_t *arena,
+                                const kaze_tensor_t *x, int32_t kh, int32_t kw,
+                                int32_t stride, int32_t pad)
+{
+    kaze_tensor_t *out;
+    kaze_tape_node_t *n;
+    int64_t dims[2];
+    int64_t B, C, H, W, OH, OW, b, c, oh, ow, i, j;
+
+    if (tape == NULL || arena == NULL || x == NULL || x->rank != 4 ||
+        kh < 1 || kw < 1 || stride < 1 || pad < 0) {
+        tape_fail("kaze_tape_im2col needs [B, C, H, W] and positive kernel/stride");
+        return NULL;
+    }
+    B = x->shape[0];
+    C = x->shape[1];
+    H = x->shape[2];
+    W = x->shape[3];
+    OH = (H + 2 * pad - kh) / stride + 1;
+    OW = (W + 2 * pad - kw) / stride + 1;
+    if (OH < 1 || OW < 1) {
+        tape_fail("kaze_tape_im2col kernel is larger than the padded image");
+        return NULL;
+    }
+    dims[0] = B * OH * OW;
+    dims[1] = C * kh * kw;
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, 2, dims);
+    if (out == NULL) {
+        return NULL;
+    }
+    for (b = 0; b < B; b++) {
+        for (oh = 0; oh < OH; oh++) {
+            for (ow = 0; ow < OW; ow++) {
+                int64_t row = (b * OH + oh) * OW + ow;
+                for (c = 0; c < C; c++) {
+                    for (i = 0; i < kh; i++) {
+                        for (j = 0; j < kw; j++) {
+                            int64_t y = oh * stride + i - pad;
+                            int64_t z = ow * stride + j - pad;
+                            double v = 0.0;
+                            if (y >= 0 && y < H && z >= 0 && z < W) {
+                                v = (double)kaze_tensor_get(x, ((b * C + c) * H + y) * W + z);
+                            }
+                            kaze_tensor_set(out, row * dims[1] + (c * kh + i) * kw + j, (kaze_float_t)v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    n = tape_push(tape, KAZE_TAPE_IM2COL);
+    if (n == NULL) {
+        return NULL;
+    }
+    n->out = out;
+    n->a = x;
+    n->i0 = kh;
+    n->i1 = kw;
+    n->i2 = stride;
+    n->i3 = pad;
+    return out;
+}
+
+kaze_tensor_t *kaze_tape_maxpool2d(kaze_tape_t *tape, kaze_arena_t *arena,
+                                   const kaze_tensor_t *x, int32_t k, int32_t stride)
+{
+    kaze_tensor_t *out;
+    kaze_tape_node_t *n;
+    int64_t dims[KAZE_TENSOR_MAX_DIMS];
+    int64_t B, C, H, W, OH, OW, b, c, oh, ow, i, j;
+
+    if (tape == NULL || arena == NULL || x == NULL || x->rank != 4 ||
+        k < 1 || stride < 1) {
+        tape_fail("kaze_tape_maxpool2d needs [B, C, H, W], k >= 1 and stride >= 1");
+        return NULL;
+    }
+    B = x->shape[0]; C = x->shape[1]; H = x->shape[2]; W = x->shape[3];
+    OH = (H - k) / stride + 1;
+    OW = (W - k) / stride + 1;
+    if (OH < 1 || OW < 1) {
+        tape_fail("kaze_tape_maxpool2d kernel is larger than the image");
+        return NULL;
+    }
+    dims[0] = B; dims[1] = C; dims[2] = OH; dims[3] = OW;
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, 4, dims);
+    if (out == NULL) {
+        return NULL;
+    }
+    for (b = 0; b < B; b++) {
+        for (c = 0; c < C; c++) {
+            for (oh = 0; oh < OH; oh++) {
+                for (ow = 0; ow < OW; ow++) {
+                    double best = -HUGE_VAL;
+                    for (i = 0; i < k; i++) {
+                        for (j = 0; j < k; j++) {
+                            double v = (double)kaze_tensor_get(x, ((b * C + c) * H + (oh * stride + i)) * W + (ow * stride + j));
+                            if (v > best) {
+                                best = v;
+                            }
+                        }
+                    }
+                    kaze_tensor_set(out, ((b * C + c) * OH + oh) * OW + ow, (kaze_float_t)best);
+                }
+            }
+        }
+    }
+    n = tape_push(tape, KAZE_TAPE_MAXPOOL2D);
+    if (n == NULL) {
+        return NULL;
+    }
+    n->out = out;
+    n->a = x;
+    n->i0 = k;
+    n->i1 = stride;
+    return out;
+}
+
+kaze_tensor_t *kaze_tape_avgpool2d(kaze_tape_t *tape, kaze_arena_t *arena,
+                                   const kaze_tensor_t *x, int32_t k, int32_t stride)
+{
+    kaze_tensor_t *out;
+    kaze_tape_node_t *n;
+    int64_t dims[KAZE_TENSOR_MAX_DIMS];
+    int64_t B, C, H, W, OH, OW, b, c, oh, ow, i, j;
+
+    if (tape == NULL || arena == NULL || x == NULL || x->rank != 4 ||
+        k < 1 || stride < 1) {
+        tape_fail("kaze_tape_avgpool2d needs [B, C, H, W], k >= 1 and stride >= 1");
+        return NULL;
+    }
+    B = x->shape[0]; C = x->shape[1]; H = x->shape[2]; W = x->shape[3];
+    OH = (H - k) / stride + 1;
+    OW = (W - k) / stride + 1;
+    if (OH < 1 || OW < 1) {
+        tape_fail("kaze_tape_avgpool2d kernel is larger than the image");
+        return NULL;
+    }
+    dims[0] = B; dims[1] = C; dims[2] = OH; dims[3] = OW;
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, 4, dims);
+    if (out == NULL) {
+        return NULL;
+    }
+    for (b = 0; b < B; b++) {
+        for (c = 0; c < C; c++) {
+            for (oh = 0; oh < OH; oh++) {
+                for (ow = 0; ow < OW; ow++) {
+                    double sum = 0.0;
+                    for (i = 0; i < k; i++) {
+                        for (j = 0; j < k; j++) {
+                            sum += (double)kaze_tensor_get(x, ((b * C + c) * H + (oh * stride + i)) * W + (ow * stride + j));
+                        }
+                    }
+                    kaze_tensor_set(out, ((b * C + c) * OH + oh) * OW + ow,
+                                    (kaze_float_t)(sum / (double)(k * k)));
+                }
+            }
+        }
+    }
+    n = tape_push(tape, KAZE_TAPE_AVGPOOL2D);
+    if (n == NULL) {
+        return NULL;
+    }
+    n->out = out;
+    n->a = x;
+    n->i0 = k;
+    n->i1 = stride;
     return out;
 }
 
@@ -770,6 +1544,34 @@ bool kaze_tape_backward(kaze_tape_t *tape, const kaze_tensor_t *loss)
                 tape_fail("taped matmul gradients support rank-2 tensors");
                 return false;
             }
+            /* Metal computes dX and dW in one dispatch. It is used only for
+             * dense F32 rank-2 operands, and any failure falls through to the
+             * portable products below. */
+            if (kaze_gpu_active() &&
+                node->a->dtype == KAZE_DTYPE_F32 &&
+                node->b->dtype == KAZE_DTYPE_F32 &&
+                g->dtype == KAZE_DTYPE_F32) {
+                int64_t rb = node->a->shape[0];
+                int64_t depth = node->a->shape[1];
+                int64_t outs = node->b->shape[1];
+                int64_t dims_a[2], dims_b[2];
+                kaze_tensor_t *dx = NULL, *dw = NULL;
+                dims_a[0] = rb; dims_a[1] = depth;
+                dims_b[0] = depth; dims_b[1] = outs;
+                dx = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, 2, dims_a);
+                dw = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, 2, dims_b);
+                if (dx != NULL && dw != NULL &&
+                    kaze_gpu_hooks.matmul_backward != NULL &&
+                    kaze_gpu_hooks.matmul_backward(
+                        (const float *)node->a->data, (const float *)node->b->data,
+                        (const float *)g->data, (float *)dx->data, (float *)dw->data,
+                        rb, depth, outs) == 0) {
+                    kaze_gpu_trace("matmul_backward");
+                    grad_accumulate(tape, na, dx);
+                    grad_accumulate(tape, nb, dw);
+                    break;
+                }
+            }
             ga = kaze_tensor_matmul_t(arena, g, node->b);
             at = kaze_tensor_transpose(arena, node->a, 0, 1);
             gb = kaze_tensor_matmul(arena, at, g);
@@ -864,6 +1666,395 @@ bool kaze_tape_backward(kaze_tape_t *tape, const kaze_tensor_t *loss)
             grad_accumulate(tape, na, dx);
             break;
         }
+        case KAZE_TAPE_CROSS_ENTROPY_BATCH: {
+            kaze_tensor_t *dx;
+            int64_t width = node->a->shape[node->a->rank - 1];
+            int64_t rows = kaze_tensor_numel(node->a) / width;
+            int64_t r, j, valid = 0;
+            double gscale = (double)kaze_tensor_get(g, 0);
+
+            for (r = 0; r < rows; r++) {
+                int64_t t = (int64_t)kaze_tensor_get(node->b, r);
+                if (node->target >= 0 && t == (int64_t)node->target) {
+                    continue;
+                }
+                valid++;
+            }
+            if (valid == 0) {
+                break;
+            }
+            dx = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, node->a->rank,
+                                   node->a->shape);
+            if (dx == NULL) {
+                return false;
+            }
+            for (r = 0; r < rows; r++) {
+                int64_t t = (int64_t)kaze_tensor_get(node->b, r);
+                double maxv = -HUGE_VAL, sum = 0.0;
+
+                if (node->target >= 0 && t == (int64_t)node->target) {
+                    for (j = 0; j < width; j++) {
+                        kaze_tensor_set(dx, r * width + j, (kaze_float_t)0.0);
+                    }
+                    continue;
+                }
+                for (j = 0; j < width; j++) {
+                    double v = (double)kaze_tensor_get(node->a, r * width + j);
+                    if (v > maxv) {
+                        maxv = v;
+                    }
+                }
+                for (j = 0; j < width; j++) {
+                    sum += exp((double)kaze_tensor_get(node->a, r * width + j) - maxv);
+                }
+                for (j = 0; j < width; j++) {
+                    double p = exp((double)kaze_tensor_get(node->a, r * width + j) - maxv) / sum;
+                    double onehot = (j == t) ? 1.0 : 0.0;
+                    kaze_tensor_set(dx, r * width + j,
+                                    (kaze_float_t)(gscale * (p - onehot) / (double)valid));
+                }
+            }
+            grad_accumulate(tape, na, dx);
+            break;
+        }
+        case KAZE_TAPE_TRANSPOSE: {
+            kaze_tensor_t *dx = kaze_tensor_transpose(arena, g, node->i0, node->i1);
+            if (dx == NULL) {
+                return false;
+            }
+            grad_accumulate(tape, na, dx);
+            break;
+        }
+        case KAZE_TAPE_RESHAPE: {
+            kaze_tensor_t *dx = kaze_tensor_alloc(arena, KAZE_DTYPE_F32,
+                                                  node->a->rank, node->a->shape);
+            if (dx == NULL) {
+                return false;
+            }
+            memcpy(dx->data, g->data, (size_t)kaze_tensor_numel(dx) * sizeof(float));
+            grad_accumulate(tape, na, dx);
+            break;
+        }
+        case KAZE_TAPE_SLICE: {
+            kaze_tensor_t *dx = kaze_tensor_zeros(arena, KAZE_DTYPE_F32,
+                                                  node->a->rank, node->a->shape);
+            int64_t rows = node->a->shape[0];
+            int64_t row = rows == 0 ? 0 : kaze_tensor_numel(node->a) / rows;
+            if (dx == NULL) {
+                return false;
+            }
+            memcpy((float *)dx->data + (int64_t)node->target * row, g->data,
+                   (size_t)(kaze_tensor_numel(g)) * sizeof(float));
+            grad_accumulate(tape, na, dx);
+            break;
+        }
+        case KAZE_TAPE_CONCAT: {
+            int64_t wa = node->a->shape[node->a->rank - 1];
+            int64_t wb = node->b->shape[node->b->rank - 1];
+            int64_t rows = kaze_tensor_numel(node->a) / wa;
+            kaze_tensor_t *ga = kaze_tensor_alloc(arena, KAZE_DTYPE_F32,
+                                                  node->a->rank, node->a->shape);
+            kaze_tensor_t *gb = kaze_tensor_alloc(arena, KAZE_DTYPE_F32,
+                                                  node->b->rank, node->b->shape);
+            int64_t r, j;
+            if (ga == NULL || gb == NULL) {
+                return false;
+            }
+            for (r = 0; r < rows; r++) {
+                for (j = 0; j < wa; j++) {
+                    kaze_tensor_set(ga, r * wa + j, kaze_tensor_get(g, r * (wa + wb) + j));
+                }
+                for (j = 0; j < wb; j++) {
+                    kaze_tensor_set(gb, r * wb + j, kaze_tensor_get(g, r * (wa + wb) + wa + j));
+                }
+            }
+            grad_accumulate(tape, na, ga);
+            grad_accumulate(tape, nb, gb);
+            break;
+        }
+        case KAZE_TAPE_SUM:
+        case KAZE_TAPE_MEAN: {
+            kaze_tensor_t *dx = kaze_tensor_alloc(arena, KAZE_DTYPE_F32,
+                                                  node->a->rank, node->a->shape);
+            int64_t cnt = kaze_tensor_numel(node->a);
+            double v = (double)kaze_tensor_get(g, 0);
+            int64_t k;
+            if (dx == NULL) {
+                return false;
+            }
+            if (node->op == KAZE_TAPE_MEAN && cnt > 0) {
+                v /= (double)cnt;
+            }
+            for (k = 0; k < cnt; k++) {
+                kaze_tensor_set(dx, k, (kaze_float_t)v);
+            }
+            grad_accumulate(tape, na, dx);
+            break;
+        }
+        case KAZE_TAPE_SCALE: {
+            kaze_tensor_t *dx = kaze_tensor_alloc(arena, KAZE_DTYPE_F32,
+                                                  node->a->rank, node->a->shape);
+            int64_t cnt = kaze_tensor_numel(node->a);
+            int64_t k;
+            if (dx == NULL) {
+                return false;
+            }
+            for (k = 0; k < cnt; k++) {
+                kaze_tensor_set(dx, k, (kaze_float_t)((double)kaze_tensor_get(g, k) * (double)node->eps));
+            }
+            grad_accumulate(tape, na, dx);
+            break;
+        }
+        case KAZE_TAPE_EMBEDDING: {
+            int64_t vocab = node->a->shape[0];
+            int64_t width = node->a->shape[1];
+            int64_t rows = kaze_tensor_numel(node->b);
+            kaze_tensor_t *dt = kaze_tensor_zeros(arena, KAZE_DTYPE_F32,
+                                                  node->a->rank, node->a->shape);
+            int64_t r, j;
+            if (dt == NULL) {
+                return false;
+            }
+            for (r = 0; r < rows; r++) {
+                int64_t id = (int64_t)kaze_tensor_get(node->b, r);
+                if (id < 0 || id >= vocab) {
+                    continue;
+                }
+                for (j = 0; j < width; j++) {
+                    kaze_tensor_set(dt, id * width + j,
+                                    (kaze_float_t)((double)kaze_tensor_get(dt, id * width + j) +
+                                                   (double)kaze_tensor_get(g, r * width + j)));
+                }
+            }
+            grad_accumulate(tape, na, dt);
+            break;
+        }
+        case KAZE_TAPE_DROPOUT: {
+            kaze_tensor_t *dx = kaze_tensor_alloc(arena, KAZE_DTYPE_F32,
+                                                  node->a->rank, node->a->shape);
+            int64_t cnt = kaze_tensor_numel(node->a);
+            int64_t k;
+            if (dx == NULL || node->c == NULL) {
+                return false;
+            }
+            for (k = 0; k < cnt; k++) {
+                kaze_tensor_set(dx, k, (kaze_float_t)((double)kaze_tensor_get(g, k) *
+                                                      (double)kaze_tensor_get(node->c, k)));
+            }
+            grad_accumulate(tape, na, dx);
+            break;
+        }
+        case KAZE_TAPE_BATCH_NORM: {
+            const kaze_tensor_t *x = node->a;
+            const kaze_tensor_t *gamma = node->b;
+            kaze_tensor_t *dx = kaze_tensor_alloc(arena, KAZE_DTYPE_F32,
+                                                  x->rank, x->shape);
+            kaze_tensor_t *dg = kaze_tensor_zeros(arena, KAZE_DTYPE_F32,
+                                                  gamma->rank, gamma->shape);
+            int64_t rows = x->shape[0];
+            int64_t width = x->shape[1];
+            int64_t b2, d2;
+            if (dx == NULL || dg == NULL) {
+                return false;
+            }
+            for (d2 = 0; d2 < width; d2++) {
+                double mean = 0.0, var = 0.0, inv, gsum = 0.0, gxhat = 0.0;
+                double gv = (double)kaze_tensor_get(gamma, d2);
+                for (b2 = 0; b2 < rows; b2++) {
+                    mean += (double)kaze_tensor_get(x, b2 * width + d2);
+                }
+                mean /= (double)rows;
+                for (b2 = 0; b2 < rows; b2++) {
+                    double v = (double)kaze_tensor_get(x, b2 * width + d2) - mean;
+                    var += v * v;
+                }
+                var /= (double)rows;
+                inv = 1.0 / sqrt(var + (double)node->eps);
+                for (b2 = 0; b2 < rows; b2++) {
+                    double xhat = ((double)kaze_tensor_get(x, b2 * width + d2) - mean) * inv;
+                    double dy = (double)kaze_tensor_get(g, b2 * width + d2);
+                    gsum += dy;
+                    gxhat += dy * xhat;
+                }
+                for (b2 = 0; b2 < rows; b2++) {
+                    double xhat = ((double)kaze_tensor_get(x, b2 * width + d2) - mean) * inv;
+                    double dy = (double)kaze_tensor_get(g, b2 * width + d2);
+                    double val = gv * inv * ((double)rows * dy - gsum - xhat * gxhat) / (double)rows;
+                    kaze_tensor_set(dx, b2 * width + d2, (kaze_float_t)val);
+                    kaze_tensor_set(dg, d2, (kaze_float_t)((double)kaze_tensor_get(dg, d2) + dy * xhat));
+                }
+            }
+            grad_accumulate(tape, na, dx);
+            grad_accumulate(tape, tape_find(tape, gamma), dg);
+            {
+                kaze_tensor_t *db = kaze_tensor_zeros(arena, KAZE_DTYPE_F32,
+                                                      node->c->rank, node->c->shape);
+                if (db == NULL) {
+                    return false;
+                }
+                for (d2 = 0; d2 < width; d2++) {
+                    double s = 0.0;
+                    for (b2 = 0; b2 < rows; b2++) {
+                        s += (double)kaze_tensor_get(g, b2 * width + d2);
+                    }
+                    kaze_tensor_set(db, d2, (kaze_float_t)s);
+                }
+                grad_accumulate(tape, tape_find(tape, node->c), db);
+            }
+            break;
+        }
+        case KAZE_TAPE_IM2COL: {
+            const kaze_tensor_t *x = node->a;
+            kaze_tensor_t *dx = kaze_tensor_zeros(arena, KAZE_DTYPE_F32, x->rank, x->shape);
+            int64_t B = x->shape[0], C = x->shape[1], H = x->shape[2], W = x->shape[3];
+            int64_t kh = node->i0, kw = node->i1, stride = node->i2, pad = node->i3;
+            int64_t OH = (H + 2 * pad - kh) / stride + 1;
+            int64_t OW = (W + 2 * pad - kw) / stride + 1;
+            int64_t b2, c2, oh, ow, i2, j2;
+            if (dx == NULL) {
+                return false;
+            }
+            for (b2 = 0; b2 < B; b2++) {
+                for (oh = 0; oh < OH; oh++) {
+                    for (ow = 0; ow < OW; ow++) {
+                        int64_t row = (b2 * OH + oh) * OW + ow;
+                        for (c2 = 0; c2 < C; c2++) {
+                            for (i2 = 0; i2 < kh; i2++) {
+                                for (j2 = 0; j2 < kw; j2++) {
+                                    int64_t y = oh * stride + i2 - pad;
+                                    int64_t z = ow * stride + j2 - pad;
+                                    if (y < 0 || y >= H || z < 0 || z >= W) {
+                                        continue;
+                                    }
+                                    kaze_tensor_set(dx, ((b2 * C + c2) * H + y) * W + z,
+                                                    (kaze_float_t)((double)kaze_tensor_get(dx, ((b2 * C + c2) * H + y) * W + z) +
+                                                                   (double)kaze_tensor_get(g, row * (C * kh * kw) + (c2 * kh + i2) * kw + j2)));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            grad_accumulate(tape, na, dx);
+            break;
+        }
+        case KAZE_TAPE_MAXPOOL2D: {
+            const kaze_tensor_t *x = node->a;
+            kaze_tensor_t *dx = kaze_tensor_zeros(arena, KAZE_DTYPE_F32, x->rank, x->shape);
+            int64_t B = x->shape[0], C = x->shape[1], H = x->shape[2], W = x->shape[3];
+            int64_t k = node->i0, stride = node->i1;
+            int64_t OH = (H - k) / stride + 1, OW = (W - k) / stride + 1;
+            int64_t b2, c2, oh, ow, i2, j2;
+            if (dx == NULL) {
+                return false;
+            }
+            for (b2 = 0; b2 < B; b2++) {
+                for (c2 = 0; c2 < C; c2++) {
+                    for (oh = 0; oh < OH; oh++) {
+                        for (ow = 0; ow < OW; ow++) {
+                            double best = -HUGE_VAL;
+                            int64_t by = 0, bz = 0;
+                            for (i2 = 0; i2 < k; i2++) {
+                                for (j2 = 0; j2 < k; j2++) {
+                                    double v = (double)kaze_tensor_get(x, ((b2 * C + c2) * H + (oh * stride + i2)) * W + (ow * stride + j2));
+                                    if (v > best) {
+                                        best = v;
+                                        by = oh * stride + i2;
+                                        bz = ow * stride + j2;
+                                    }
+                                }
+                            }
+                            kaze_tensor_set(dx, ((b2 * C + c2) * H + by) * W + bz,
+                                            (kaze_float_t)((double)kaze_tensor_get(dx, ((b2 * C + c2) * H + by) * W + bz) +
+                                                           (double)kaze_tensor_get(g, ((b2 * C + c2) * OH + oh) * OW + ow)));
+                        }
+                    }
+                }
+            }
+            grad_accumulate(tape, na, dx);
+            break;
+        }
+        case KAZE_TAPE_AVGPOOL2D: {
+            const kaze_tensor_t *x = node->a;
+            kaze_tensor_t *dx = kaze_tensor_zeros(arena, KAZE_DTYPE_F32, x->rank, x->shape);
+            int64_t B = x->shape[0], C = x->shape[1], H = x->shape[2], W = x->shape[3];
+            int64_t k = node->i0, stride = node->i1;
+            int64_t OH = (H - k) / stride + 1, OW = (W - k) / stride + 1;
+            int64_t b2, c2, oh, ow, i2, j2;
+            double share = 1.0 / (double)(k * k);
+            if (dx == NULL) {
+                return false;
+            }
+            for (b2 = 0; b2 < B; b2++) {
+                for (c2 = 0; c2 < C; c2++) {
+                    for (oh = 0; oh < OH; oh++) {
+                        for (ow = 0; ow < OW; ow++) {
+                            double gv = (double)kaze_tensor_get(g, ((b2 * C + c2) * OH + oh) * OW + ow) * share;
+                            for (i2 = 0; i2 < k; i2++) {
+                                for (j2 = 0; j2 < k; j2++) {
+                                    int64_t p = ((b2 * C + c2) * H + (oh * stride + i2)) * W + (ow * stride + j2);
+                                    kaze_tensor_set(dx, p, (kaze_float_t)((double)kaze_tensor_get(dx, p) + gv));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            grad_accumulate(tape, na, dx);
+            break;
+        }
+        case KAZE_TAPE_MATMUL_FROZEN: {
+            kaze_tensor_t *x = (kaze_tensor_t *)node->a;
+            const kaze_tensor_t *w = node->b;
+            int64_t rows = g->shape[0];
+            int64_t outs = g->shape[1];
+            int64_t depth = w->shape[1];
+            kaze_tensor_t *dx;
+            float *row = NULL;
+            int64_t i, j, d2;
+
+            dx = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, x->rank, x->shape);
+            if (dx == NULL) {
+                return false;
+            }
+            for (i = 0; i < (int64_t)kaze_tensor_numel(dx); i++) {
+                kaze_tensor_set(dx, i, (kaze_float_t)0.0);
+            }
+            if (w->dtype != KAZE_DTYPE_F32) {
+                row = (float *)malloc((size_t)depth * sizeof(float));
+                if (row == NULL) {
+                    return false;
+                }
+            }
+            for (i = 0; i < rows; i++) {
+                for (j = 0; j < outs; j++) {
+                    double dy = (double)kaze_tensor_get(g, i * outs + j);
+                    if (dy == 0.0) {
+                        continue;
+                    }
+                    if (w->dtype == KAZE_DTYPE_F32) {
+                        const float *wrow = (const float *)w->data + j * depth;
+                        for (d2 = 0; d2 < depth; d2++) {
+                            kaze_tensor_set(dx, i * depth + d2,
+                                            (kaze_float_t)((double)kaze_tensor_get(dx, i * depth + d2) +
+                                                           dy * (double)wrow[d2]));
+                        }
+                    } else {
+                        kaze_quant_dequant_row(w, j, row, depth);
+                        for (d2 = 0; d2 < depth; d2++) {
+                            kaze_tensor_set(dx, i * depth + d2,
+                                            (kaze_float_t)((double)kaze_tensor_get(dx, i * depth + d2) +
+                                                           dy * (double)row[d2]));
+                        }
+                    }
+                }
+            }
+            if (row != NULL) {
+                free(row);
+            }
+            grad_accumulate(tape, na, dx);
+            break;
+        }
         case KAZE_TAPE_LEAF:
             break;
         default:
@@ -910,9 +2101,22 @@ bool kaze_opt_adamw(kaze_tensor_t *leaf, const kaze_tensor_t *grad,
         tape_fail("AdamW step must start at 1");
         return false;
     }
+    n = kaze_tensor_numel(leaf);
+    /* Metal AdamW keeps p, m and v in place. Same three-argument arithmetic as
+     * the loop below; a failure falls through to it. */
+    if (kaze_gpu_active() &&
+        n >= KAZE_GPU_MIN_ELEMS &&
+        kaze_gpu_hooks.adamw != NULL &&
+        leaf->dtype == KAZE_DTYPE_F32 && grad->dtype == KAZE_DTYPE_F32 &&
+        m->dtype == KAZE_DTYPE_F32 && v->dtype == KAZE_DTYPE_F32 &&
+        kaze_gpu_hooks.adamw((float *)leaf->data, (const float *)grad->data,
+                             (float *)m->data, (float *)v->data, n,
+                             lr, beta1, beta2, eps, weight_decay, step) == 0) {
+        kaze_gpu_trace("adamw");
+        return true;
+    }
     b1c = 1.0 - pow((double)beta1, (double)step);
     b2c = 1.0 - pow((double)beta2, (double)step);
-    n = kaze_tensor_numel(leaf);
     for (i = 0; i < n; i++) {
         double g = (double)kaze_tensor_get(grad, i);
         double mi = (double)beta1 * (double)kaze_tensor_get(m, i) + (1.0 - (double)beta1) * g;

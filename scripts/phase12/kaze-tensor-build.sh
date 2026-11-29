@@ -20,6 +20,7 @@ trap 'rm -rf "$TMP"' EXIT
 "$COMPILER" emit-c "$SRC" > "$TMP/program.c"
 $CC -std=c99 -O2 -Wall -Wextra -Werror -pedantic -I "$DIST" \
     "$TMP/program.c" "$DIST/kaze_rt.c" "$DIST/kaze_tensor.c" \
+    "$DIST/kaze_gpu.c" "$DIST/kaze_gemm_avx2.c" \
     "$DIST/kaze_quant.c" "$DIST/kaze_gguf.c" "$DIST/kaze_llama.c" \
     "$DIST/kaze_tokenizer.c" "$DIST/kaze_autograd.c" -lm -o "$OUT"
 echo "kaze-tensor-build: wrote $OUT"

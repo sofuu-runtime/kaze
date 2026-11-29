@@ -42,13 +42,13 @@ kaze_cc() {
 
 gate_tensor_unit() {
     kaze_cc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
-        "$ROOT/scripts/phase12/test_tensor.c" "$ROOT/dist/kaze_tensor.c" \
+        "$ROOT/scripts/phase12/test_tensor.c" "$ROOT/dist/kaze_tensor.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c" \
         "$ROOT/dist/kaze_quant.c" "$ROOT/dist/kaze_rt.c" -lm -o "$BIN/test_tensor" || return 1
     "$BIN/test_tensor"
 }
 
 gate_tensor_math() {
-    kaze_cc "$ROOT/scripts/phase12/test_tensor.c" "$ROOT/dist/kaze_tensor.c" \
+    kaze_cc "$ROOT/scripts/phase12/test_tensor.c" "$ROOT/dist/kaze_tensor.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c" \
         "$ROOT/dist/kaze_quant.c" "$ROOT/dist/kaze_rt.c" -lm -o "$BIN/test_tensor_opt" || return 1
     "$BIN/test_tensor_opt"
 }
@@ -62,7 +62,7 @@ gate_gguf() {
         return 77
     fi
     kaze_cc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
-        "$ROOT/scripts/phase12/test_gguf.c" "$ROOT/dist/kaze_tensor.c" \
+        "$ROOT/scripts/phase12/test_gguf.c" "$ROOT/dist/kaze_tensor.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c" \
         "$ROOT/dist/kaze_quant.c" "$ROOT/dist/kaze_gguf.c" "$ROOT/dist/kaze_rt.c" \
         -lm -o "$BIN/test_gguf" || return 1
     "$BIN/test_gguf" "$MODEL" | tail -4
@@ -73,7 +73,7 @@ gate_llama_q8() {
         echo "skip: no model at $MODEL"
         return 77
     fi
-    kaze_cc "$ROOT/scripts/phase12/test_llama.c" "$ROOT/dist/kaze_tensor.c" \
+    kaze_cc "$ROOT/scripts/phase12/test_llama.c" "$ROOT/dist/kaze_tensor.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c" \
         "$ROOT/dist/kaze_quant.c" "$ROOT/dist/kaze_gguf.c" "$ROOT/dist/kaze_llama.c" \
         "$ROOT/dist/kaze_tokenizer.c" "$ROOT/dist/kaze_rt.c" -lm -o "$BIN/test_llama" || return 1
     "$BIN/test_llama" "$MODEL" "$TMP/q8.bin" 1 2>&1 | tail -2
@@ -101,7 +101,7 @@ gate_tokenizer_parity() {
     [ -f "$MODEL" ] || { echo "skip: no model at $MODEL"; return 77; }
     [ -d "$ref_lib" ] || { echo "skip: no llama.cpp reference build"; return 77; }
     kaze_cc "$ROOT/scripts/phase12/test_tokenizer.c" "$ROOT/dist/kaze_tokenizer.c" \
-        "$ROOT/dist/kaze_gguf.c" "$ROOT/dist/kaze_tensor.c" "$ROOT/dist/kaze_quant.c" \
+        "$ROOT/dist/kaze_gguf.c" "$ROOT/dist/kaze_tensor.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c" "$ROOT/dist/kaze_quant.c" \
         "$ROOT/dist/kaze_rt.c" -lm -o "$BIN/test_tokenizer" || return 1
     $CC -O2 -I "$ref_include" -I "$HOME/llama.cpp/ggml/include" \
         "$ROOT/scripts/phase12/ref_tokenize.c" -L "$ref_lib" -lllama -lggml -lggml-base \
@@ -137,7 +137,7 @@ KZEOF
 gate_autograd() {
     kaze_cc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
         "$ROOT/scripts/phase12/test_autograd.c" "$ROOT/dist/kaze_autograd.c" \
-        "$ROOT/dist/kaze_tensor.c" "$ROOT/dist/kaze_quant.c" "$ROOT/dist/kaze_rt.c" \
+        "$ROOT/dist/kaze_tensor.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c" "$ROOT/dist/kaze_quant.c" "$ROOT/dist/kaze_rt.c" \
         -lm -o "$BIN/test_autograd" || return 1
     "$BIN/test_autograd" | tail -3
 }
@@ -150,7 +150,7 @@ gate_gemm() {
     $CC -O3 -std=c99 -Wall -Wextra -I "$ROOT/dist" -Wno-deprecated-declarations \
         -c "$ROOT/dist/kaze_blas.c" -o "$BIN/kaze_blas.o" || return 1
     $CC -O3 -std=c99 -I "$ROOT/dist" "$BIN/bench_gemm.o" "$BIN/kaze_metal.o" \
-        "$BIN/kaze_blas.o" "$ROOT/dist/kaze_tensor.c" "$ROOT/dist/kaze_quant.c" \
+        "$BIN/kaze_blas.o" "$ROOT/dist/kaze_tensor.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c" "$ROOT/dist/kaze_quant.c" \
         "$ROOT/dist/kaze_rt.c" -framework Accelerate -framework Metal \
         -framework MetalPerformanceShaders -framework Foundation -lm \
         -o "$BIN/bench_gemm" || return 1
@@ -212,7 +212,7 @@ gate_safetensors() {
     python3 "$ROOT/scripts/phase12/make_safetensors_fixture.py" "$BIN/fixture.safetensors" >/dev/null || return 1
     kaze_cc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
         "$ROOT/scripts/phase12/test_safetensors.c" "$ROOT/dist/kaze_gguf.c" \
-        "$ROOT/dist/kaze_tensor.c" "$ROOT/dist/kaze_quant.c" "$ROOT/dist/kaze_rt.c" \
+        "$ROOT/dist/kaze_tensor.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c" "$ROOT/dist/kaze_quant.c" "$ROOT/dist/kaze_rt.c" \
         -lm -o "$BIN/test_safetensors" || return 1
     "$BIN/test_safetensors" "$BIN/fixture.safetensors"
 }
@@ -285,7 +285,7 @@ gate_metal_msl() {
     $CC -O3 -fobjc-arc -I "$ROOT/dist" -Wno-deprecated-declarations \
         -c "$ROOT/dist/kaze_metal.m" -o "$BIN/kaze_metal.o" || return 1
     $CC -O3 -std=c99 -I "$ROOT/dist" "$BIN/test_metal_msl.o" "$BIN/kaze_metal.o" \
-        "$ROOT/dist/kaze_tensor.c" "$ROOT/dist/kaze_quant.c" "$ROOT/dist/kaze_rt.c" \
+        "$ROOT/dist/kaze_tensor.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c" "$ROOT/dist/kaze_quant.c" "$ROOT/dist/kaze_rt.c" \
         -framework Metal -framework MetalPerformanceShaders -framework Foundation -lm \
         -o "$BIN/test_metal_msl" || return 1
     out=$("$BIN/test_metal_msl" 2>&1)

@@ -210,6 +210,18 @@ kaze_tokenizer_t *kaze_tokenizer_from_gguf(kaze_arena_t *arena,
 /* Encode UTF-8 text. Returned ids live in arena; n_out receives the count. */
 const int32_t *kaze_tokenize(kaze_arena_t *arena, const kaze_tokenizer_t *tok,
                              const char *text, size_t len, size_t *n_out);
+/* Encode a NUL-terminated UTF-8 string into a caller-owned id buffer: the
+ * streaming form of kaze_tokenize, for readers that tokenise one record at a
+ * time and must not grow an arena per call. ids[0..*out_n) receives the ids;
+ * true means they all fit in cap. When the encoding is longer than cap the
+ * function writes nothing, sets *out_n to the length it needs and returns
+ * false, so a caller can grow once and retry. Tokenisation scratch is carved
+ * from arena; a caller in a batch loop should hand in an arena it resets per
+ * batch. Every byte of text becomes at least one id (byte-fallback tokens when
+ * the vocabulary has no piece for it), so decode(encode(text)) == text. */
+bool kaze_tokenizer_encode(kaze_arena_t *arena, const kaze_tokenizer_t *tok,
+                           const char *text, int32_t *ids, size_t cap,
+                           size_t *out_n);
 /* Decode ids back to UTF-8 text (arena-backed, NUL-terminated). */
 char *kaze_tokenizer_decode(kaze_arena_t *arena, const kaze_tokenizer_t *tok,
                             const int32_t *ids, size_t n);
@@ -260,10 +272,30 @@ typedef enum kaze_tape_op_t {
     KAZE_TAPE_RMS_NORM,
     KAZE_TAPE_LAYER_NORM,
     KAZE_TAPE_MSE_LOSS,
-    KAZE_TAPE_CROSS_ENTROPY
+    KAZE_TAPE_CROSS_ENTROPY,
+    KAZE_TAPE_CROSS_ENTROPY_BATCH,
+    KAZE_TAPE_TRANSPOSE,
+    KAZE_TAPE_RESHAPE,
+    KAZE_TAPE_SLICE,
+    KAZE_TAPE_CONCAT,
+    KAZE_TAPE_SUM,
+    KAZE_TAPE_MEAN,
+    KAZE_TAPE_SCALE,
+    KAZE_TAPE_EMBEDDING,
+    KAZE_TAPE_DROPOUT,
+    KAZE_TAPE_BATCH_NORM,
+    KAZE_TAPE_IM2COL,
+    KAZE_TAPE_MAXPOOL2D,
+    KAZE_TAPE_AVGPOOL2D,
+    KAZE_TAPE_MATMUL_FROZEN
 } kaze_tape_op_t;
 
 kaze_tape_t *kaze_tape_new(kaze_arena_t *arena);
+/* A tape that owns its storage. The header and node array survive a reset of the
+ * caller's step arena (tensor_step()), so one tape serves a whole training run:
+ * kaze_tape_reset() rewinds it for the next step without freeing the tape. */
+kaze_tape_t *kaze_tape_new_owned(void);
+void kaze_tape_reset(kaze_tape_t *tape);
 /* Clear the tape for a new forward pass; leaves parameters' data untouched. */
 void kaze_tape_clear(kaze_tape_t *tape);
 kaze_tensor_t *kaze_tape_leaf(kaze_tape_t *tape, kaze_arena_t *arena,
@@ -277,6 +309,15 @@ kaze_tensor_t *kaze_tape_sub(kaze_tape_t *tape, kaze_arena_t *arena,
                              const kaze_tensor_t *a, const kaze_tensor_t *b);
 kaze_tensor_t *kaze_tape_mul(kaze_tape_t *tape, kaze_arena_t *arena,
                              const kaze_tensor_t *a, const kaze_tensor_t *b);
+/* y = x @ W with W frozen and possibly quantized (Q8_0/Q4_K/Q6_K over an mmap).
+ * Forward reads W through the block row-dot, so the base is never dequantized in
+ * full; backward produces dX only (row-wise dequant into one reusable buffer),
+ * because a frozen base has no gradient. This is the LoRA base path: adapters
+ * train, the quantized weights stay mmap'd.
+ */
+kaze_tensor_t *kaze_tape_matmul_frozen(kaze_tape_t *tape, kaze_arena_t *arena,
+                                       const kaze_tensor_t *x,
+                                       const kaze_tensor_t *w);
 kaze_tensor_t *kaze_tape_matmul(kaze_tape_t *tape, kaze_arena_t *arena,
                                 const kaze_tensor_t *a, const kaze_tensor_t *b);
 kaze_tensor_t *kaze_tape_add_bias(kaze_tape_t *tape, kaze_arena_t *arena,
@@ -306,6 +347,59 @@ kaze_tensor_t *kaze_tape_mse(kaze_tape_t *tape, kaze_arena_t *arena,
 kaze_tensor_t *kaze_tape_cross_entropy(kaze_tape_t *tape, kaze_arena_t *arena,
                                        const kaze_tensor_t *logits,
                                        int32_t target_class);
+/* Mean cross-entropy over a batch. Logits are [B, V] with targets [B], or
+ * logits [B, S, V] with targets [B, S]; a target equal to ignore_index is
+ * skipped and does not contribute to the mean. Returns a scalar tensor. */
+kaze_tensor_t *kaze_tape_cross_entropy_batch(kaze_tape_t *tape, kaze_arena_t *arena,
+                                             const kaze_tensor_t *logits,
+                                             const kaze_tensor_t *targets,
+                                             int32_t ignore_index);
+/* Structural, sequence and regularisation ops (Plan 19 Pillar 2). Every one is
+ * differentiable: forward appends a tape node, backward is implemented in
+ * kaze_autograd.c. Shapes are checked; a mismatch traps, never clamps. */
+kaze_tensor_t *kaze_tape_transpose(kaze_tape_t *tape, kaze_arena_t *arena,
+                                   const kaze_tensor_t *x, int32_t d0, int32_t d1);
+kaze_tensor_t *kaze_tape_reshape(kaze_tape_t *tape, kaze_arena_t *arena,
+                                 const kaze_tensor_t *x, int32_t rank,
+                                 const int64_t *shape);
+kaze_tensor_t *kaze_tape_slice(kaze_tape_t *tape, kaze_arena_t *arena,
+                               const kaze_tensor_t *x, int64_t start, int64_t len);
+kaze_tensor_t *kaze_tape_concat(kaze_tape_t *tape, kaze_arena_t *arena,
+                                const kaze_tensor_t *a, const kaze_tensor_t *b);
+kaze_tensor_t *kaze_tape_sum(kaze_tape_t *tape, kaze_arena_t *arena,
+                             const kaze_tensor_t *x);
+kaze_tensor_t *kaze_tape_mean(kaze_tape_t *tape, kaze_arena_t *arena,
+                              const kaze_tensor_t *x);
+kaze_tensor_t *kaze_tape_scale(kaze_tape_t *tape, kaze_arena_t *arena,
+                               const kaze_tensor_t *x, float s);
+/* Sparse row gather: ids are F32 class indices, table is [V, D]. */
+kaze_tensor_t *kaze_tape_embedding(kaze_tape_t *tape, kaze_arena_t *arena,
+                                   const kaze_tensor_t *table,
+                                   const kaze_tensor_t *ids);
+/* Inverted dropout. training==0 is the identity (inference). Deterministic
+ * given the seed, so a re-run reproduces the same mask. */
+kaze_tensor_t *kaze_tape_dropout(kaze_tape_t *tape, kaze_arena_t *arena,
+                                 const kaze_tensor_t *x, float p,
+                                 int32_t training, uint64_t seed);
+/* Batch normalisation over a [B, D] batch. running_mean/running_var may be NULL
+ * (then nothing is tracked); they are updated in place when training. */
+kaze_tensor_t *kaze_tape_batch_norm(kaze_tape_t *tape, kaze_arena_t *arena,
+                                    const kaze_tensor_t *x,
+                                    const kaze_tensor_t *gamma,
+                                    const kaze_tensor_t *beta,
+                                    kaze_tensor_t *running_mean,
+                                    kaze_tensor_t *running_var,
+                                    int32_t training, float momentum, float eps);
+/* im2col for conv2d: x [B, C, H, W] -> [B*OH*OW, C*KH*KW]. */
+kaze_tensor_t *kaze_tape_im2col(kaze_tape_t *tape, kaze_arena_t *arena,
+                                const kaze_tensor_t *x, int32_t kh, int32_t kw,
+                                int32_t stride, int32_t pad);
+/* Pooling over the last two axes of x [N, C, H, W]. */
+kaze_tensor_t *kaze_tape_maxpool2d(kaze_tape_t *tape, kaze_arena_t *arena,
+                                   const kaze_tensor_t *x, int32_t k, int32_t stride);
+kaze_tensor_t *kaze_tape_avgpool2d(kaze_tape_t *tape, kaze_arena_t *arena,
+                                   const kaze_tensor_t *x, int32_t k, int32_t stride);
+
 /* Reverse pass from the scalar loss. Gradients accumulate on tape leaves. */
 bool kaze_tape_backward(kaze_tape_t *tape, const kaze_tensor_t *loss);
 const kaze_tensor_t *kaze_tape_grad(const kaze_tape_t *tape,

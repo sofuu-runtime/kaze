@@ -6,7 +6,7 @@
  * and keeps the compiler self-contained. The gate asks for >= 85% of BLAS
  * throughput on at least one measured size and reports every size honestly.
  *
- * build: cc -O3 -I dist bench_gemm.c dist/kaze_tensor.c dist/kaze_quant.c \
+ * build: cc -O3 -I dist bench_gemm.c dist/kaze_tensor.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c dist/kaze_quant.c \
  *            dist/kaze_rt.c -framework Accelerate -lm -o bench_gemm
  */
 #include "kaze_tensor.h"

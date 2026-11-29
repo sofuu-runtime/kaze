@@ -10,6 +10,7 @@
  */
 #include "kaze_tensor.h"
 #include "kaze_quant.h"
+#include "kaze_gemm_avx2.h"
 
 #include <math.h>
 #include <string.h>
@@ -667,6 +668,14 @@ static void gemm_f32_tile_range(const float *a, const float *b,
         int64_t imax = (i0 + 4 < i_end) ? i0 + 4 : i_end;
         for (j0 = 0; j0 < n; j0 += 4) {
             int64_t jmax = (j0 + 4 < n) ? j0 + 4 : n;
+            /* x86_64: the AVX2/FMA microkernel handles 4 rows x 4 columns of the
+             * tile in one call and returns false when it was not compiled in, so
+             * the portable path below still runs on the same build. */
+            if (imax - i0 == 4 && jmax - j0 == 4 &&
+                kaze_gemm_f32_avx2(a + i0 * k, b + j0, c + i0 * n + j0,
+                                   4, 4, k, k, n, n)) {
+                continue;
+            }
 #if KAZE_HAVE_NEON
             if (imax - i0 == 4 && jmax - j0 == 4) {
                 float32x4_t c0 = vdupq_n_f32(0.0f);

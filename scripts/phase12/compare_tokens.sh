@@ -12,7 +12,7 @@ cat > "$TMP/texts"
 CC=cc
 $CC -std=c99 -O2 -Wall -Wextra -Werror -pedantic -I "$ROOT/dist" \
     "$ROOT/scripts/phase12/test_tokenizer.c" "$ROOT/dist/kaze_tokenizer.c" \
-    "$ROOT/dist/kaze_gguf.c" "$ROOT/dist/kaze_tensor.c" "$ROOT/dist/kaze_quant.c" \
+    "$ROOT/dist/kaze_gguf.c" "$ROOT/dist/kaze_tensor.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c" "$ROOT/dist/kaze_quant.c" \
     "$ROOT/dist/kaze_rt.c" -lm -o "$TMP/test_tokenizer" || exit 1
 $CC -O2 -I "$HOME/llama.cpp/include" -I "$HOME/llama.cpp/ggml/include" \
     "$ROOT/scripts/phase12/ref_tokenize.c" -L "$HOME/llama.cpp/build/bin" \
