@@ -1,0 +1,7 @@
+# Sixty arguments make the call string longer than the old 512-byte buffer.
+
+action sum60(a0: num, a1: num, a2: num, a3: num, a4: num, a5: num, a6: num, a7: num, a8: num, a9: num, a10: num, a11: num, a12: num, a13: num, a14: num, a15: num, a16: num, a17: num, a18: num, a19: num, a20: num, a21: num, a22: num, a23: num, a24: num, a25: num, a26: num, a27: num, a28: num, a29: num, a30: num, a31: num, a32: num, a33: num, a34: num, a35: num, a36: num, a37: num, a38: num, a39: num, a40: num, a41: num, a42: num, a43: num, a44: num, a45: num, a46: num, a47: num, a48: num, a49: num, a50: num, a51: num, a52: num, a53: num, a54: num, a55: num, a56: num, a57: num, a58: num, a59: num) -> num:
+    return (a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 + a13 + a14 + a15 + a16 + a17 + a18 + a19 + a20 + a21 + a22 + a23 + a24 + a25 + a26 + a27 + a28 + a29 + a30 + a31 + a32 + a33 + a34 + a35 + a36 + a37 + a38 + a39 + a40 + a41 + a42 + a43 + a44 + a45 + a46 + a47 + a48 + a49 + a50 + a51 + a52 + a53 + a54 + a55 + a56 + a57 + a58 + a59)
+
+action main() -> num:
+    return sum60(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60)

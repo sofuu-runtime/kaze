@@ -1,0 +1,10 @@
+# A false mid-body require in a boxed routine traps with exit 70.
+#
+# The non-fiber arm used to print the diagnostic and return nil, so the process
+# exited 0 while the fiber and scalar arms trapped. The string keeps this
+# routine on the boxed path.
+action main():
+    let s = "a"
+    if len(s) > 0:
+        require len(s) == 2
+    return s

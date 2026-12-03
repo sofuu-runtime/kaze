@@ -1,0 +1,7 @@
+# A zero divisor spelled 00 must take the otherwise fallback in both backends.
+#
+# The IR used to compare the literal's spelling with "0", so 00 looked non-zero,
+# the guard and the fallback were dropped, and the native program printed inf
+# while the C program returned 7.
+action main() -> num:
+    return ((12 / 0) otherwise 7)

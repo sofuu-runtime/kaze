@@ -1,0 +1,54 @@
+# Every unit spelling, normalised to its dimension's base unit.
+#
+# The C emitter and the bytecode writer disagreed here: the writer scaled
+# `7 km` to 7000 while the C path emitted 7. Each check compares a unit
+# literal against an expression of plain numbers, so a missing scale fails
+# the run rather than passing silently.
+
+action near(x, want) -> num:
+    if x < (want - 0.000001):
+        return 0
+    if x > (want + 0.000001):
+        return 0
+    return 1
+
+action main() -> num:
+    if near(7 km, (7 * 1000)) == 0:
+        return 1
+    if near(13 cm, (13 / 100)) == 0:
+        return 2
+    if near(17 mm, (17 / 1000)) == 0:
+        return 3
+    if near(19 m, 19) == 0:
+        return 4
+    if near(29 km/h, ((29 * 1000) / 3600)) == 0:
+        return 5
+    if near(23 h, (23 * 3600)) == 0:
+        return 6
+    if near(31 min, (31 * 60)) == 0:
+        return 7
+    if near(37 ms, (37 / 1000)) == 0:
+        return 8
+    if near(41 g, (41 / 1000)) == 0:
+        return 9
+    if near(43 mbar, (43 * 100)) == 0:
+        return 10
+    if near(47 hPa, (47 * 100)) == 0:
+        return 11
+    if near(53 Celsius, (53 + 273.15)) == 0:
+        return 12
+    if near(59 degrees, (59 * 0.017453292519943295)) == 0:
+        return 13
+    if near(61 radians, 61) == 0:
+        return 14
+    if near(67%, 67) == 0:
+        return 15
+    if near(71 m/s, 71) == 0:
+        return 16
+    if near(73 m/s2, 73) == 0:
+        return 17
+    # The audit's proof: a literal bound to a local, then passed to sin.
+    let a = 90 degrees
+    if near(sin(a), 1) == 0:
+        return 18
+    return 0

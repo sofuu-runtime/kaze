@@ -48,7 +48,11 @@ record IRGen:
     label: num
     slots: list
     env: list
-    body: list
+    # The value buffer that collects this routine's instructions. A list here
+    # made every push copy the chunk the instruction landed in: 3.1 million
+    # pushes, 202 MB, and the largest routine's churn set the peak of every
+    # IR-emitting command.
+    body: num
     errors: list
     ret: str
     sigs: list
@@ -132,7 +136,7 @@ action ir_tune(g: IRGen, temp, label, slots, env, body, errors) -> IRGen:
     return IRGen(temp: temp, label: label, slots: slots, env: env, body: body, errors: errors, ret: (g).ret, sigs: (g).sigs, loops: (g).loops)
 
 action ir_gen_new(env, ret, sigs) -> IRGen:
-    return IRGen(temp: 0, label: 0, slots: [], env: env, body: [], errors: [], ret: ret, sigs: sigs, loops: [])
+    return IRGen(temp: 0, label: 0, slots: [], env: env, body: vbuf_new(), errors: [], ret: ret, sigs: sigs, loops: [])
 
 action ir_expr(op, dst, a, b, c) -> IRInstr:
     return IRInstr(op: op, dst: dst, a: a, b: b, c: c)
@@ -150,27 +154,14 @@ action ir_label(g: IRGen) -> list:
 # of N instructions costs O(N/64) copies instead of the O(N) a flat append pays.
 # The flat body is materialised once, when the IRFunc is built, which keeps every
 # later pass reading a plain list.
-action ir_body_push(chunks, ins) -> list:
-    let n = len(chunks)
-    if n == 0:
-        return [[ins]]
-    let last = ((chunks)[(n - 1)] otherwise [])
-    if len(last) >= 64:
-        return (chunks + [[ins]])
-    let out = []
-    let i = 0
-    while i < (n - 1) bounded 1000000:
-        out += [((chunks)[i] otherwise [])]
-        i += 1
-    out += [(last + [ins])]
-    return out
+action ir_body_push(chunks, ins) -> num:
+    # Appending an instruction is a store into the buffer, not a copy of the
+    # chunk it lands in.
+    return vbuf_add(chunks, ins)
 
 action ir_body_flat(chunks) -> list:
-    let out = []
-    for ch in chunks:
-        for ins in ch:
-            out += [ins]
-    return out
+    # One allocation of exactly the right size, once, at the end of the routine.
+    return vbuf_list(chunks)
 
 action ir_emit(g: IRGen, op, dst, a, b, c) -> IRGen:
     return ir_tune(g, (g).temp, (g).label, (g).slots, (g).env, ir_body_push((g).body, ir_expr(op, dst, a, b, c)), (g).errors)
@@ -976,6 +967,146 @@ action ir_lower_call(e: AstNode, g: IRGen, items, want) -> list:
         let g2 = ((t)[0] otherwise g1)
         let dst = ((t)[1] otherwise "")
         return [ir_emit(g2, "rt:kaze_native_clock_monotonic_ns", dst, "", "f64", ""), dst, "f64"]
+    # A phase boundary is a runtime call, not an operation: the backends that do
+    # not have an arena still have to lower a compiler that uses phases.
+    if (name == "scratch_begin") and (len((e).children) == 0):
+        let t = ir_temp(g1)
+        let g2 = ((t)[0] otherwise g1)
+        let dst = ((t)[1] otherwise "")
+        return [ir_emit(g2, "rt:kz_scratch_begin", dst, "", "f64", ""), dst, "f64"]
+    if (name == "scratch_end") and (len((e).children) == 0):
+        let t = ir_temp(g1)
+        let g2 = ((t)[0] otherwise g1)
+        let dst = ((t)[1] otherwise "")
+        return [ir_emit(g2, "rt:kz_scratch_end", dst, "", "f64", ""), dst, "f64"]
+    # The growable buffer: an opaque handle, so it lowers to a runtime call and
+    # every backend that links the runtime has it.
+    if (name == "buf_new") and (len((e).children) == 0):
+        let bt0 = ir_temp(g1)
+        let bg0 = ((bt0)[0] otherwise g1)
+        let bd0 = ((bt0)[1] otherwise "")
+        return [ir_emit(bg0, "rt:kz_buf_new", bd0, "", "val", ""), bd0, "val"]
+    if ((name == "buf_text") or (name == "buf_len") or (name == "buf_clear")) and (len((e).children) == 1):
+        let ba = ir_lower_expr(child_at(e, 0), g1, items, "val")
+        g1 = ((ba)[0] otherwise g1)
+        let bc = ir_coerce(g1, ((ba)[1] otherwise ""), ((ba)[2] otherwise ""), "val")
+        g1 = ((bc)[0] otherwise g1)
+        let bt1 = ir_temp(g1)
+        let bg1 = ((bt1)[0] otherwise g1)
+        let bd1 = ((bt1)[1] otherwise "")
+        let bty = "val"
+        if name == "buf_text":
+            bty = "str"
+        if name == "buf_len":
+            bty = "f64"
+        return [ir_emit(bg1, ("rt:kz_" + name), bd1, "", bty, ("val:" + ((bc)[1] otherwise ""))), bd1, bty]
+    if (name == "buf_add") and (len((e).children) == 2):
+        let ba1 = ir_lower_expr(child_at(e, 0), g1, items, "val")
+        g1 = ((ba1)[0] otherwise g1)
+        let bc1 = ir_coerce(g1, ((ba1)[1] otherwise ""), ((ba1)[2] otherwise ""), "val")
+        g1 = ((bc1)[0] otherwise g1)
+        let bb1 = ir_lower_expr(child_at(e, 1), g1, items, "val")
+        g1 = ((bb1)[0] otherwise g1)
+        let bc2 = ir_coerce(g1, ((bb1)[1] otherwise ""), ((bb1)[2] otherwise ""), "val")
+        g1 = ((bc2)[0] otherwise g1)
+        let bt2 = ir_temp(g1)
+        let bg2 = ((bt2)[0] otherwise g1)
+        let bd2 = ((bt2)[1] otherwise "")
+        return [ir_emit(bg2, "rt:kz_buf_add", bd2, "", "val", ("val:" + ((bc1)[1] otherwise "") + " val:" + ((bc2)[1] otherwise ""))), bd2, "val"]
+    if (name == "slice") and (len((e).children) == 3):
+        let sa = ir_lower_expr(child_at(e, 0), g1, items, "val")
+        g1 = ((sa)[0] otherwise g1)
+        let sc = ir_coerce(g1, ((sa)[1] otherwise ""), ((sa)[2] otherwise ""), "val")
+        g1 = ((sc)[0] otherwise g1)
+        let sb = ir_lower_expr(child_at(e, 1), g1, items, "f64")
+        g1 = ((sb)[0] otherwise g1)
+        let sc2 = ir_coerce(g1, ((sb)[1] otherwise ""), ((sb)[2] otherwise ""), "f64")
+        g1 = ((sc2)[0] otherwise g1)
+        let scc = ir_lower_expr(child_at(e, 2), g1, items, "f64")
+        g1 = ((scc)[0] otherwise g1)
+        let sc3 = ir_coerce(g1, ((scc)[1] otherwise ""), ((scc)[2] otherwise ""), "f64")
+        g1 = ((sc3)[0] otherwise g1)
+        let st1 = ir_temp(g1)
+        let sg1 = ((st1)[0] otherwise g1)
+        let sd1 = ((st1)[1] otherwise "")
+        return [ir_emit(sg1, "rt:kz_str_span", sd1, "", "str", ("val:" + ((sc)[1] otherwise "") + " f64:" + ((sc2)[1] otherwise "") + " f64:" + ((sc3)[1] otherwise ""))), sd1, "str"]
+    if (name == "vbuf_new") and (len((e).children) == 0):
+        let vt0 = ir_temp(g1)
+        let vg0 = ((vt0)[0] otherwise g1)
+        let vd0 = ((vt0)[1] otherwise "")
+        return [ir_emit(vg0, "rt:kz_vbuf_new", vd0, "", "val", ""), vd0, "val"]
+    if ((name == "vbuf_list") or (name == "vbuf_len") or (name == "vbuf_clear")) and (len((e).children) == 1):
+        let va = ir_lower_expr(child_at(e, 0), g1, items, "val")
+        g1 = ((va)[0] otherwise g1)
+        let vc = ir_coerce(g1, ((va)[1] otherwise ""), ((va)[2] otherwise ""), "val")
+        g1 = ((vc)[0] otherwise g1)
+        let vt1 = ir_temp(g1)
+        let vg1 = ((vt1)[0] otherwise g1)
+        let vd1 = ((vt1)[1] otherwise "")
+        let vty = "val"
+        if name == "vbuf_list":
+            # vbuf_list already enters the runtime as a val, like vbuf_new and
+            # vbuf_add. Typing it as "list" made the emitter declare a void.
+            vty = "val"
+        if name == "vbuf_len":
+            vty = "f64"
+        return [ir_emit(vg1, ("rt:kz_" + name), vd1, "", vty, ("val:" + ((vc)[1] otherwise ""))), vd1, vty]
+    # Every numeric buffer builtin lowers the same way: each argument as a value,
+    # one runtime call, one result.
+    if (name == "nums_new") or (name == "nums_reserve") or (name == "nums_add") or (name == "nums_at") or (name == "nums_len"):
+        let nargc = len((e).children)
+        let nargtext = ""
+        let nai = 0
+        while nai < nargc bounded 8:
+            let nax = ir_lower_expr(child_at(e, nai), g1, items, "val")
+            g1 = ((nax)[0] otherwise g1)
+            let nac = ir_coerce(g1, ((nax)[1] otherwise ""), ((nax)[2] otherwise ""), "val")
+            g1 = ((nac)[0] otherwise g1)
+            nargtext = (nargtext + " val:" + ((nac)[1] otherwise ""))
+            nai += 1
+        let nnt = ir_temp(g1)
+        let ng2 = ((nnt)[0] otherwise g1)
+        let ndd = ((nnt)[1] otherwise "")
+        return [ir_emit(ng2, ("rt:kz_" + name), ndd, "", "val", nargtext), ndd, "val"]
+    if (name == "vbuf_reserve") and (len((e).children) == 2):
+        let vq0 = ir_lower_expr(child_at(e, 0), g1, items, "val")
+        g1 = ((vq0)[0] otherwise g1)
+        let vqc0 = ir_coerce(g1, ((vq0)[1] otherwise ""), ((vq0)[2] otherwise ""), "val")
+        g1 = ((vqc0)[0] otherwise g1)
+        let vq1 = ir_lower_expr(child_at(e, 1), g1, items, "f64")
+        g1 = ((vq1)[0] otherwise g1)
+        let vqc1 = ir_coerce(g1, ((vq1)[1] otherwise ""), ((vq1)[2] otherwise ""), "f64")
+        g1 = ((vqc1)[0] otherwise g1)
+        let vqt = ir_temp(g1)
+        let vqg = ((vqt)[0] otherwise g1)
+        let vqd = ((vqt)[1] otherwise "")
+        return [ir_emit(vqg, "rt:kz_vbuf_reserve", vqd, "", "val", ("val:" + ((vqc0)[1] otherwise "") + " f64:" + ((vqc1)[1] otherwise ""))), vqd, "val"]
+    if (name == "vbuf_at") and (len((e).children) == 2):
+        let va0 = ir_lower_expr(child_at(e, 0), g1, items, "val")
+        g1 = ((va0)[0] otherwise g1)
+        let vc0 = ir_coerce(g1, ((va0)[1] otherwise ""), ((va0)[2] otherwise ""), "val")
+        g1 = ((vc0)[0] otherwise g1)
+        let va1 = ir_lower_expr(child_at(e, 1), g1, items, "f64")
+        g1 = ((va1)[0] otherwise g1)
+        let vc1b = ir_coerce(g1, ((va1)[1] otherwise ""), ((va1)[2] otherwise ""), "f64")
+        g1 = ((vc1b)[0] otherwise g1)
+        let vt0 = ir_temp(g1)
+        let vg0b = ((vt0)[0] otherwise g1)
+        let vd0b = ((vt0)[1] otherwise "")
+        return [ir_emit(vg0b, "rt:kz_vbuf_at", vd0b, "", "val", ("val:" + ((vc0)[1] otherwise "") + " f64:" + ((vc1b)[1] otherwise ""))), vd0b, "val"]
+    if (name == "vbuf_add") and (len((e).children) == 2):
+        let va1 = ir_lower_expr(child_at(e, 0), g1, items, "val")
+        g1 = ((va1)[0] otherwise g1)
+        let vc1 = ir_coerce(g1, ((va1)[1] otherwise ""), ((va1)[2] otherwise ""), "val")
+        g1 = ((vc1)[0] otherwise g1)
+        let vb1 = ir_lower_expr(child_at(e, 1), g1, items, "val")
+        g1 = ((vb1)[0] otherwise g1)
+        let vc2 = ir_coerce(g1, ((vb1)[1] otherwise ""), ((vb1)[2] otherwise ""), "val")
+        g1 = ((vc2)[0] otherwise g1)
+        let vt2 = ir_temp(g1)
+        let vg2 = ((vt2)[0] otherwise g1)
+        let vd2 = ((vt2)[1] otherwise "")
+        return [ir_emit(vg2, "rt:kz_vbuf_add", vd2, "", "val", ("val:" + ((vc1)[1] otherwise "") + " val:" + ((vc2)[1] otherwise ""))), vd2, "val"]
     if (name == "clock_utc_seconds") and (len((e).children) == 0):
         let t = ir_temp(g1)
         let g2 = ((t)[0] otherwise g1)
@@ -1244,16 +1375,24 @@ action ir_lower_stmt(s: AstNode, g: IRGen, items) -> list:
         let g2 = ir_emit(g1, "load", slotv, slot, "", "")
         let lc = ir_coerce(g2, slotv, want, "val")
         let g3 = ((lc)[0] otherwise g2)
-        let r = ir_lower_expr(child_at(s, 0), g3, items, "val")
-        let g4 = ((r)[0] otherwise g3)
-        let rc = ir_coerce(g4, ((r)[1] otherwise ""), ((r)[2] otherwise ""), "val")
-        let g5 = ((rc)[0] otherwise g4)
-        let ar = ir_temp(g5)
-        let g6 = ((ar)[0] otherwise g5)
-        let added = ((ar)[1] otherwise "")
-        let g7 = ir_emit(g6, "val_add_own", added, ((lc)[1] otherwise ""), ((rc)[1] otherwise ""), "")
-        let bc = ir_coerce(g7, added, "val", want)
-        let g8 = ((bc)[0] otherwise g7)
+        # The rewrite stores one child per added operand, exactly as the C99
+        # emitter's `for part in (stmt).children` does. Lowering only child 0
+        # silently dropped every operand after the first: `out = out + a + b`
+        # appended a and lost b in the native backend.
+        let acc = ((lc)[1] otherwise "")
+        let gg = g3
+        for part in (s).children:
+            let r = ir_lower_expr(part, gg, items, "val")
+            let g4 = ((r)[0] otherwise gg)
+            let rc = ir_coerce(g4, ((r)[1] otherwise ""), ((r)[2] otherwise ""), "val")
+            let g5 = ((rc)[0] otherwise g4)
+            let ar = ir_temp(g5)
+            let g6 = ((ar)[0] otherwise g5)
+            let added = ((ar)[1] otherwise "")
+            gg = ir_emit(g6, "val_add_own", added, acc, ((rc)[1] otherwise ""), "")
+            acc = added
+        let bc = ir_coerce(gg, acc, "val", want)
+        let g8 = ((bc)[0] otherwise gg)
         return [ir_emit(g8, "store", "", slot, ((bc)[1] otherwise ""), ""), 0]
     if k == "SET":
         let want = ir_env_get((g).env, (s).name)
@@ -1682,6 +1821,73 @@ action ir_func_named(funcs, name: text) -> IRFunc:
     return IRFunc(name: "", params: [], ret: "void", slots: [], body: [])
 
 # ── textual form (for diagnostics and the report) ───────────────────────
+
+action ir_render_func(f: IRFunc) -> text:
+    let out = ""
+    let ps = ""
+    for p in (f).params:
+        if ps != "":
+            ps += " "
+        ps = (ps + ((p)[0] otherwise "") + ":" + ((p)[1] otherwise ""))
+    out = (out + "func " + (f).name + "(" + ps + ") -> " + (f).ret + " {\n")
+    for s in (f).slots:
+        out = (out + "  slot " + ((s)[0] otherwise "") + " : " + ((s)[1] otherwise "") + "\n")
+    for ins in (f).body:
+        out = (out + "  " + (ins).op)
+        if (ins).dst != "":
+            out = (out + " " + (ins).dst)
+        if (ins).a != "":
+            out = (out + " " + (ins).a)
+        if (ins).b != "":
+            out = (out + " " + (ins).b)
+        if (ins).c != "":
+            out = (out + " " + (ins).c)
+        out += "\n"
+    out += "}\n"
+    return out
+
+# Render the whole program one routine at a time. The lowering of a routine
+# builds its whole instruction list, and the body of a large program is hundreds
+# of megabytes of records, so materialising every routine before printing any of
+# them made the peak the sum over the program. A phase per routine keeps the peak
+# at one routine's IR plus the text already rendered, which is the only part that
+# has to survive. Output is byte-identical to ir_render(ir_lower_program(p)):
+# errors first, in item order, then the functions in item order.
+action ir_render_phase(prog: AstNode) -> text:
+    recursion bounded 32
+    let items = program_items(prog)
+    let sigs = ir_collect_sigs(items)
+    let reachable = ir_reachable_actions(items)
+    let head = ""
+    let body = ""
+    let seen = []
+    for item in items:
+        if (item).kind == "ACTION":
+            let skip = 0
+            if len(reachable) > 0:
+                skip = 1
+                for r in reachable:
+                    if r == (item).name:
+                        skip = 0
+            if skip == 0:
+                scratch_begin()
+                let r = ir_lower_func(item, items, sigs)
+                scratch_end()
+                for e in ((r)[1] otherwise []):
+                    head += ("error: " + e + "\n")
+                for f in ((r)[0] otherwise []):
+                    let nm = ((f).name + "")
+                    # Index reads cannot keep the buffer, so the duplicate scan is
+                    # written as one: the list of names then grows in place instead
+                    # of being copied once per routine.
+                    let si = 0
+                    while si < len(seen) bounded 1000000:
+                        if ((seen)[si] otherwise "") == nm:
+                            head += ("error: E_KAZE_IR_INVALID: duplicate routine '" + nm + "'\n")
+                        si += 1
+                    seen += [nm]
+                    body += ir_render_func(f)
+    return (head + body)
 
 action ir_render(prog: IRProgram) -> text:
     let out = ""

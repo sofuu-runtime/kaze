@@ -29,7 +29,17 @@ action is_alphanumeric(c):
 # read in between, which is exactly the shape the append-only planner proves, so
 # the buffer grows in place and a token costs a copy of nothing.
 action tokenize(src):
-    let tokens = []
+    let meta = nums_new()
+    let lens = nums_new()
+    let strs = vbuf_new()
+    # A token is about two bytes of source, and the arena never takes an array
+    # back: geometric growth leaves every intermediate array behind, so a buffer
+    # that ends at 3 MB has cost 6 MB. Reserve from the size of the source and the
+    # buffers never grow.
+    let est = ((len(src) / 2) otherwise 0)
+    nums_reserve(meta, est)
+    nums_reserve(lens, est)
+    vbuf_reserve(strs, ((est / 16) otherwise 0))
     let len = len(src)
     let i = 0
     let line = 1
@@ -52,8 +62,7 @@ action tokenize(src):
         # 3. Newlines and Indentation
 
         elif c == "\n":
-            let nl_tok = make_token("NEWLINE", "\n", line, col, i)
-            tokens += [nl_tok]
+            token_push(meta, lens, "NEWLINE", "\n", line, i)
             i += 1
             line += 1
             col = 1
@@ -74,13 +83,11 @@ action tokenize(src):
             elif (i < len) and (((src)[i] otherwise "x") != "\n") and (((src)[i] otherwise "x") != "#"):
                 let curr_ind = ((indent_stack)[(len(indent_stack) - 1)] otherwise 0)
                 if spaces > curr_ind:
-                    let ind_tok = make_token("INDENT", "", line, col, i)
-                    tokens += [ind_tok]
+                    token_push(meta, lens, "INDENT", "", line, i)
                     indent_stack += [spaces]
                 elif spaces < curr_ind:
                     while (len(indent_stack) > 1) and (((indent_stack)[(len(indent_stack) - 1)] otherwise 0) > spaces) bounded 64:
-                        let ded_tok = make_token("DEDENT", "", line, col, i)
-                        tokens += [ded_tok]
+                        token_push(meta, lens, "DEDENT", "", line, i)
                         # pop the stack: rebuild it one shorter
                         let new_stack = []
                         let stk_len = (len(indent_stack) - 1)
@@ -92,13 +99,18 @@ action tokenize(src):
         # 4. String literal
 
         elif c == "\"":
-            let start_col = col
             let start = i
             i += 1
             col += 1
             let text = ""
+            let escaped = 0
             while (i < len) and (((src)[i] otherwise "\"") != "\"") bounded 1000000:
                 if (src)[i] == "\\":
+                    # The first escape turns the literal into text that has to be
+                    # built; everything before it is still a window.
+                    if escaped == 0:
+                        text = slice(src, (start + 1), i)
+                    escaped = 1
                     i += 1
                     col += 1
                     if i < len:
@@ -108,10 +120,12 @@ action tokenize(src):
                             text += "\t"
                         else:
                             text += ((src)[i] otherwise "")
-                else:
+                elif escaped == 1:
                     text += ((src)[i] otherwise "")
                 i += 1
                 col += 1
+            if escaped == 0:
+                text = slice(src, (start + 1), i)
             # A string that never closes is a parse error, not something to
             # recover from: handing the parser a token it cannot read makes
             # the checker report E_KAZE_PARSE, which is what the reference
@@ -125,42 +139,53 @@ action tokenize(src):
             let kind = "STR"
             if closed == 0:
                 kind = "UNTERMINATED_STR"
-            let tok = make_token(kind, text, line, start_col, start)
-            tokens += [tok]
+            token_push_text(meta, lens, strs, kind, text, line, start)
         # 5. Number literal
 
         elif is_digit(c) == 1:
-            let start_col = col
             let start = i
-            let text = ""
+            let dots = 0
+            let bad = 0
             while (i < len) and ((is_digit(((src)[i] otherwise "x")) == 1) or (((src)[i] otherwise "x") == ".")) bounded 1000000:
-                text += ((src)[i] otherwise "")
+                if ((src)[i] otherwise "x") == ".":
+                    if dots == 1:
+                        # A second decimal point is malformed. Keep scanning so
+                        # the token still covers the whole text, then refuse it:
+                        # 1.2.3 used to be silent 1.23.
+                        bad = 1
+                    dots += 1
                 i += 1
                 col += 1
-            let tok = make_token("NUM", text, line, start_col, start)
-            tokens += [tok]
+            let text = slice(src, start, i)
+            if bad == 1:
+                token_push_text(meta, lens, strs, "BAD_NUM", text, line, start)
+            else:
+                # C reads a leading zero as octal, so paste only the decimal
+                # spelling. A fraction keeps its leading zero (0.5, not .5).
+                let z = 0
+                if dots == 0:
+                    while ((z + 1) < len(text)) and (((text)[z] otherwise "x") == "0") bounded 1000000:
+                        z += 1
+                if z > 0:
+                    token_push_text(meta, lens, strs, "NUM", slice(text, z, len(text)), line, start)
+                else:
+                    token_push(meta, lens, "NUM", text, line, start)
         # 6. Identifier or Keyword
 
         elif is_alpha(c) == 1:
-            let start_col = col
             let start = i
-            let text = ""
             while (i < len) and (is_alphanumeric(((src)[i] otherwise "x")) == 1) bounded 1000000:
-                text += ((src)[i] otherwise "")
                 i += 1
                 col += 1
-            let tok = make_token("IDENT", text, line, start_col, start)
-            tokens += [tok]
+            token_push(meta, lens, "IDENT", slice(src, start, i), line, start)
         else:
             # 7. Two-character operators
 
             let is_two = 0
             if (i + 1) < len:
-                let next_c = ((src)[(i + 1)] otherwise "")
-                let two_s = (c + next_c)
+                let two_s = slice(src, i, (i + 2))
                 if (two_s == "==") or (two_s == "!=") or (two_s == "<=") or (two_s == ">=") or (two_s == "<<") or (two_s == ">>") or (two_s == "+=") or (two_s == "-=") or (two_s == "*=") or (two_s == "/=") or (two_s == "%="):
-                    let tok = make_token("OP", two_s, line, col, i)
-                    tokens += [tok]
+                    token_push(meta, lens, "OP", two_s, line, i)
                     i += 2
                     col += 2
                     is_two = 1
@@ -171,14 +196,12 @@ action tokenize(src):
                 if ((c == "]") or (c == ")")):
                     if bracket_depth > 0:
                         bracket_depth -= 1
-                let tok = make_token("SYM", c, line, col, i)
-                tokens += [tok]
+                token_push(meta, lens, "SYM", c, line, i)
                 i += 1
                 col += 1
     # Emit remaining DEDENT tokens at EOF
     while len(indent_stack) > 1 bounded 64:
-        let ded_tok = make_token("DEDENT", "", line, col, i)
-        tokens += [ded_tok]
+        token_push(meta, lens, "DEDENT", "", line, i)
         let new_stack = []
         let stk_len = (len(indent_stack) - 1)
         let si = 0
@@ -186,6 +209,5 @@ action tokenize(src):
             new_stack += [((indent_stack)[si] otherwise 0)]
             si += 1
         indent_stack = new_stack
-    let eof_tok = make_token("EOF", "", line, col, i)
-    tokens += [eof_tok]
-    return tokens
+    token_push(meta, lens, "EOF", "", line, i)
+    return TokenStream(src: src, meta: meta, lens: lens, strs: vbuf_list(strs), work: vbuf_new())

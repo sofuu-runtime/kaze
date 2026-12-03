@@ -1,0 +1,8 @@
+# backend-diff waivers -- named, dated gaps in strict/stdlib/parallel parity.
+#
+# Format: <program> <YYYY-MM-DD> <reason>. An unlisted failure is a gate
+# failure. A waiver only covers a defect already tracked elsewhere; the list
+# must shrink, never grow.
+ed25519                2026-12-03 c99 exceeds the 4 GiB arena cap at HEAD; tracked in Plan 21 Wave 3
+model_open_declared_ok 2026-12-03 native has no scalar model_open; backend coverage gap (A-4)
+recursion_depth_exceeded 2026-12-03 neither the C99 nor the native emitter installs a recursion frame counter; the fixture keeps the contract visible

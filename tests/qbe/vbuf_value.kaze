@@ -1,0 +1,11 @@
+# vbuf_list returns a value, and an rt: call returns its declared width.
+#
+# The IR typed vbuf_list as a "list", which no QBE type knows, and the rt: arm
+# hardcoded a double result, so the native path emitted storel of a double and
+# qbe rejected the program.
+action main() -> num:
+    let b = vbuf_new()
+    vbuf_add(b, 1)
+    vbuf_add(b, 2)
+    let xs = vbuf_list(b)
+    return len(xs)

@@ -4,20 +4,121 @@
 # Edit the modules, never this file. The use lines are dropped because the
 # loader is not available inside the compiler's own bootstrap.
 
-# token.kaze — Kaze Token representations
+# token.kaze — the token stream
 
-record Token:
-    kind: str
-    text: str
-    line: num
-    col: num
-    # Byte offset of the token's first character in the source. Line and column
-    # are what a diagnostic prints; the offset is what a source-to-source tool
-    # needs to splice text without re-scanning.
-    at: num
+# A program's tokens are packed arrays, not a list of records. A record pays 16
+# bytes of header plus 16 for each field, and the compiler's own source has
+# 347,000 tokens: 22 MB of records against 6 MB of numbers. A token's text is
+# usually not stored at all, because it is a window into the source, so the
+# stream keeps the source and two numbers per token: where it starts and how long
+# it is. They carry more than they look like:
+#
+#   meta = kind * 2^38 + line * 2^20 + offset
+#   lens = override * 2^20 + length
+#
+# Offsets and lines stay under 2^20 (a megabyte of source, a million lines), the
+# kind is a small code, and the override is a 1-based index into `strs` for the
+# literals that are not a window into the source because they carry escapes.
+record TokenStream:
+    src: str
+    meta: num
+    lens: num
+    strs: list
+    # One number of scratch: the expression parser records where it stopped here
+    # instead of in a two-element result list per call.
+    work: num
 
-action make_token(k, t, l, c, at):
-    return Token(kind: k, text: t, line: l, col: c, at: at)
+action token_stream_new(src):
+    return TokenStream(src: src, meta: nums_new(), lens: nums_new(), strs: [], work: vbuf_new())
+
+action token_kind_code(k):
+    if k == "NEWLINE":
+        return 1
+    if k == "INDENT":
+        return 2
+    if k == "DEDENT":
+        return 3
+    if k == "STR":
+        return 4
+    if k == "UNTERMINATED_STR":
+        return 5
+    if k == "NUM":
+        return 6
+    if k == "IDENT":
+        return 7
+    if k == "OP":
+        return 8
+    if k == "SYM":
+        return 9
+    if k == "BAD_NUM":
+        return 10
+    return 11
+
+action token_kind_name(c):
+    if c == 1:
+        return "NEWLINE"
+    if c == 2:
+        return "INDENT"
+    if c == 3:
+        return "DEDENT"
+    if c == 4:
+        return "STR"
+    if c == 5:
+        return "UNTERMINATED_STR"
+    if c == 6:
+        return "NUM"
+    if c == 7:
+        return "IDENT"
+    if c == 8:
+        return "OP"
+    if c == 9:
+        return "SYM"
+    if c == 10:
+        return "BAD_NUM"
+    return "EOF"
+
+# A token whose text is a window into the source at (at, at + len(t)).
+action token_push(meta, lens, k, t, l, at):
+    nums_add(meta, ((token_kind_code(k) * 274877906944) + (l * 1048576) + at))
+    nums_add(lens, len(t))
+    return 0
+
+# A token whose text is not in the source (a literal that was unescaped). The
+# texts are collected in a buffer and turned into a list once, at the end: a list
+# is a value, so appending to one through a routine call copies it every time —
+# 41,000 literals did that and cost 1.7 GB before the buffer replaced it.
+action token_push_text(meta, lens, strs, k, t, l, at):
+    nums_add(meta, ((token_kind_code(k) * 274877906944) + (l * 1048576) + at))
+    vbuf_add(strs, t)
+    nums_add(lens, ((vbuf_len(strs) * 1048576) + len(t)))
+    return 0
+
+action tok_count(ts: TokenStream):
+    return nums_len((ts).meta)
+
+action tok_at(ts: TokenStream, pos):
+    let m = nums_at((ts).meta, pos)
+    return (m - (floor(((m / 1048576) otherwise 0)) * 1048576))
+
+action tok_line(ts: TokenStream, pos):
+    let m = nums_at((ts).meta, pos)
+    return (floor(((m / 1048576) otherwise 0)) - (floor(((m / 274877906944) otherwise 0)) * 262144))
+
+action tok_kind(ts: TokenStream, pos):
+    let m = nums_at((ts).meta, pos)
+    return token_kind_name(floor(((m / 274877906944) otherwise 0)))
+
+action tok_len(ts: TokenStream, pos):
+    let x = nums_at((ts).lens, pos)
+    return (x - (floor(((x / 1048576) otherwise 0)) * 1048576))
+
+action tok_text(ts: TokenStream, pos):
+    let x = nums_at((ts).lens, pos)
+    let ov = floor(((x / 1048576) otherwise 0))
+    if ov > 0:
+        return (((ts).strs)[(ov - 1)] otherwise "")
+    let a = tok_at(ts, pos)
+    return slice((ts).src, a, (a + (x - (ov * 1048576))))
 
 # ast.kaze — Kaze AST node representations.
 #
@@ -627,7 +728,17 @@ action is_alphanumeric(c):
 # read in between, which is exactly the shape the append-only planner proves, so
 # the buffer grows in place and a token costs a copy of nothing.
 action tokenize(src):
-    let tokens = []
+    let meta = nums_new()
+    let lens = nums_new()
+    let strs = vbuf_new()
+    # A token is about two bytes of source, and the arena never takes an array
+    # back: geometric growth leaves every intermediate array behind, so a buffer
+    # that ends at 3 MB has cost 6 MB. Reserve from the size of the source and the
+    # buffers never grow.
+    let est = ((len(src) / 2) otherwise 0)
+    nums_reserve(meta, est)
+    nums_reserve(lens, est)
+    vbuf_reserve(strs, ((est / 16) otherwise 0))
     let len = len(src)
     let i = 0
     let line = 1
@@ -650,8 +761,7 @@ action tokenize(src):
         # 3. Newlines and Indentation
 
         elif c == "\n":
-            let nl_tok = make_token("NEWLINE", "\n", line, col, i)
-            tokens += [nl_tok]
+            token_push(meta, lens, "NEWLINE", "\n", line, i)
             i += 1
             line += 1
             col = 1
@@ -672,13 +782,11 @@ action tokenize(src):
             elif (i < len) and (((src)[i] otherwise "x") != "\n") and (((src)[i] otherwise "x") != "#"):
                 let curr_ind = ((indent_stack)[(len(indent_stack) - 1)] otherwise 0)
                 if spaces > curr_ind:
-                    let ind_tok = make_token("INDENT", "", line, col, i)
-                    tokens += [ind_tok]
+                    token_push(meta, lens, "INDENT", "", line, i)
                     indent_stack += [spaces]
                 elif spaces < curr_ind:
                     while (len(indent_stack) > 1) and (((indent_stack)[(len(indent_stack) - 1)] otherwise 0) > spaces) bounded 64:
-                        let ded_tok = make_token("DEDENT", "", line, col, i)
-                        tokens += [ded_tok]
+                        token_push(meta, lens, "DEDENT", "", line, i)
                         # pop the stack: rebuild it one shorter
                         let new_stack = []
                         let stk_len = (len(indent_stack) - 1)
@@ -690,13 +798,18 @@ action tokenize(src):
         # 4. String literal
 
         elif c == "\"":
-            let start_col = col
             let start = i
             i += 1
             col += 1
             let text = ""
+            let escaped = 0
             while (i < len) and (((src)[i] otherwise "\"") != "\"") bounded 1000000:
                 if (src)[i] == "\\":
+                    # The first escape turns the literal into text that has to be
+                    # built; everything before it is still a window.
+                    if escaped == 0:
+                        text = slice(src, (start + 1), i)
+                    escaped = 1
                     i += 1
                     col += 1
                     if i < len:
@@ -706,10 +819,12 @@ action tokenize(src):
                             text += "\t"
                         else:
                             text += ((src)[i] otherwise "")
-                else:
+                elif escaped == 1:
                     text += ((src)[i] otherwise "")
                 i += 1
                 col += 1
+            if escaped == 0:
+                text = slice(src, (start + 1), i)
             # A string that never closes is a parse error, not something to
             # recover from: handing the parser a token it cannot read makes
             # the checker report E_KAZE_PARSE, which is what the reference
@@ -723,42 +838,53 @@ action tokenize(src):
             let kind = "STR"
             if closed == 0:
                 kind = "UNTERMINATED_STR"
-            let tok = make_token(kind, text, line, start_col, start)
-            tokens += [tok]
+            token_push_text(meta, lens, strs, kind, text, line, start)
         # 5. Number literal
 
         elif is_digit(c) == 1:
-            let start_col = col
             let start = i
-            let text = ""
+            let dots = 0
+            let bad = 0
             while (i < len) and ((is_digit(((src)[i] otherwise "x")) == 1) or (((src)[i] otherwise "x") == ".")) bounded 1000000:
-                text += ((src)[i] otherwise "")
+                if ((src)[i] otherwise "x") == ".":
+                    if dots == 1:
+                        # A second decimal point is malformed. Keep scanning so
+                        # the token still covers the whole text, then refuse it:
+                        # 1.2.3 used to be silent 1.23.
+                        bad = 1
+                    dots += 1
                 i += 1
                 col += 1
-            let tok = make_token("NUM", text, line, start_col, start)
-            tokens += [tok]
+            let text = slice(src, start, i)
+            if bad == 1:
+                token_push_text(meta, lens, strs, "BAD_NUM", text, line, start)
+            else:
+                # C reads a leading zero as octal, so paste only the decimal
+                # spelling. A fraction keeps its leading zero (0.5, not .5).
+                let z = 0
+                if dots == 0:
+                    while ((z + 1) < len(text)) and (((text)[z] otherwise "x") == "0") bounded 1000000:
+                        z += 1
+                if z > 0:
+                    token_push_text(meta, lens, strs, "NUM", slice(text, z, len(text)), line, start)
+                else:
+                    token_push(meta, lens, "NUM", text, line, start)
         # 6. Identifier or Keyword
 
         elif is_alpha(c) == 1:
-            let start_col = col
             let start = i
-            let text = ""
             while (i < len) and (is_alphanumeric(((src)[i] otherwise "x")) == 1) bounded 1000000:
-                text += ((src)[i] otherwise "")
                 i += 1
                 col += 1
-            let tok = make_token("IDENT", text, line, start_col, start)
-            tokens += [tok]
+            token_push(meta, lens, "IDENT", slice(src, start, i), line, start)
         else:
             # 7. Two-character operators
 
             let is_two = 0
             if (i + 1) < len:
-                let next_c = ((src)[(i + 1)] otherwise "")
-                let two_s = (c + next_c)
+                let two_s = slice(src, i, (i + 2))
                 if (two_s == "==") or (two_s == "!=") or (two_s == "<=") or (two_s == ">=") or (two_s == "<<") or (two_s == ">>") or (two_s == "+=") or (two_s == "-=") or (two_s == "*=") or (two_s == "/=") or (two_s == "%="):
-                    let tok = make_token("OP", two_s, line, col, i)
-                    tokens += [tok]
+                    token_push(meta, lens, "OP", two_s, line, i)
                     i += 2
                     col += 2
                     is_two = 1
@@ -769,14 +895,12 @@ action tokenize(src):
                 if ((c == "]") or (c == ")")):
                     if bracket_depth > 0:
                         bracket_depth -= 1
-                let tok = make_token("SYM", c, line, col, i)
-                tokens += [tok]
+                token_push(meta, lens, "SYM", c, line, i)
                 i += 1
                 col += 1
     # Emit remaining DEDENT tokens at EOF
     while len(indent_stack) > 1 bounded 64:
-        let ded_tok = make_token("DEDENT", "", line, col, i)
-        tokens += [ded_tok]
+        token_push(meta, lens, "DEDENT", "", line, i)
         let new_stack = []
         let stk_len = (len(indent_stack) - 1)
         let si = 0
@@ -784,9 +908,8 @@ action tokenize(src):
             new_stack += [((indent_stack)[si] otherwise 0)]
             si += 1
         indent_stack = new_stack
-    let eof_tok = make_token("EOF", "", line, col, i)
-    tokens += [eof_tok]
-    return tokens
+    token_push(meta, lens, "EOF", "", line, i)
+    return TokenStream(src: src, meta: meta, lens: lens, strs: vbuf_list(strs), work: vbuf_new())
 
 # parser.kaze — Pure Kaze recursive-descent parser.
 #
@@ -814,57 +937,38 @@ action tokenize(src):
 # reports; nothing is silently dropped.
 # ── token plumbing ──────────────────────────────────────────────────────
 
-action tok(tokens, pos):
-    let t = ((tokens)[pos] otherwise make_token("EOF", "", 0, 0, 0))
-    return t
-
-action tok_kind(tokens, pos):
-    let t = tok(tokens, pos)
-    return (t).kind
-
-action tok_text(tokens, pos):
-    let t = tok(tokens, pos)
-    return (t).text
-
-action tok_line(tokens, pos):
-    let t = tok(tokens, pos)
-    return (t).line
-
-action is_sym(tokens, pos, text):
-    let t = tok(tokens, pos)
-    if ((t).kind == "SYM") and ((t).text == text):
+action is_sym(tokens: TokenStream, pos, text):
+    if (tok_kind(tokens, pos) == "SYM") and (tok_text(tokens, pos) == text):
         return 1
     return 0
 
-action is_word(tokens, pos, word):
-    let t = tok(tokens, pos)
-    if ((t).kind == "IDENT") and ((t).text == word):
+action is_word(tokens: TokenStream, pos, word):
+    if (tok_kind(tokens, pos) == "IDENT") and (tok_text(tokens, pos) == word):
         return 1
     return 0
 
-action is_kind(tokens, pos, kind):
-    let t = tok(tokens, pos)
-    if (t).kind == kind:
+action is_kind(tokens: TokenStream, pos, kind):
+    if tok_kind(tokens, pos) == kind:
         return 1
     return 0
 
-action at_end(tokens, pos):
-    if pos >= len(tokens):
+action at_end(tokens: TokenStream, pos):
+    if pos >= tok_count(tokens):
         return 1
     return 0
 
-action skip_nl(tokens, pos):
+action skip_nl(tokens: TokenStream, pos):
     let p = pos
-    let len = len(tokens)
+    let len = tok_count(tokens)
     while (p < len) and (tok_kind(tokens, p) == "NEWLINE") bounded 1000000:
         p += 1
     return p
 
 # Layout noise that is not structural: newlines and the indent marks a
 # bracketed list or call can still produce.
-action skip_noise(tokens, pos):
+action skip_noise(tokens: TokenStream, pos):
     let p = pos
-    let len = len(tokens)
+    let len = tok_count(tokens)
     let moving = 1
     while (moving == 1) and (p < len) bounded 1000000:
         let k = tok_kind(tokens, p)
@@ -886,223 +990,209 @@ action skip_noise(tokens, pos):
 #   postfix   := primary ("." name | "[" expr "]" | "in" angle-unit)*
 #   primary   := literal | list | "(" expr ")" | "length of" unary | call | name
 
-action parse_expr(tokens, pos):
+action parse_expr(tokens: TokenStream, pos):
     recursion bounded 200
-    ensure len(result) == 2
-    let r = parse_or(tokens, pos)
-    let node = (r)[0]
-    let p = (r)[1]
+    let r = parse_binary(tokens, pos, 1)
+    let rp = vbuf_at((tokens).work, 0)
+    let node = r
+    let p = rp
     # "otherwise" is the fallback keyword, unless it opens an else block.
     if is_word(tokens, p, "otherwise") and (not is_sym(tokens, (p + 1), ":")):
         let f = parse_expr(tokens, (p + 1))
-        return [make_fallback(node, (f)[0], tok_line(tokens, p)), (f)[1]]
-    return [node, p]
+        let fp = vbuf_at((tokens).work, 0)
+        let pkeep1 = fp
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, pkeep1)
+        return make_fallback(node, f, tok_line(tokens, p))
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, p)
+    return node
 
-action parse_or(tokens, pos):
+# Binding power of the binary operator at pos, 0 when there is none. The levels
+# are C's, because the language follows C: || < && < | < ^ < & < equality and
+# relational < shift < additive < multiplicative, all left-associative.
+action bin_prec(tokens: TokenStream, p) -> num:
+    if tok_kind(tokens, p) == "IDENT":
+        if tok_text(tokens, p) == "or":
+            return 1
+        if tok_text(tokens, p) == "and":
+            return 2
+        return 0
+    if tok_kind(tokens, p) == "SYM":
+        let x = tok_text(tokens, p)
+        if x == "|":
+            return 3
+        if x == "^":
+            return 4
+        if x == "&":
+            return 5
+        if (x == "<") or (x == ">"):
+            return 6
+        if (x == "+") or (x == "-"):
+            return 8
+        if (x == "*") or (x == "/") or (x == "%"):
+            return 9
+        return 0
+    if tok_kind(tokens, p) == "OP":
+        let y = tok_text(tokens, p)
+        if (y == "==") or (y == "!=") or (y == "<=") or (y == ">="):
+            return 6
+        if (y == "<<") or (y == ">>"):
+            return 7
+        return 0
+    return 0
+
+# Precedence climbing. The hand-written chain allocated a two-element result list
+# per level per sub-expression, so parsing one expression at the bottom of a deep
+# tree cost twelve pairs and every mode carried about forty megabytes of them.
+# One loop costs one pair. Each former level is kept as a named entry point with
+# its own binding power, so callers elsewhere are unchanged.
+action parse_binary(tokens: TokenStream, pos, minp) -> list:
     recursion bounded 200
-    ensure len(result) == 2
-    let r = parse_and(tokens, pos)
-    let node = (r)[0]
-    let p = (r)[1]
+    let r = parse_unary(tokens, pos)
+    let rp = vbuf_at((tokens).work, 0)
+    let node = r
+    let p = rp
     let done = 0
     while done == 0 bounded 1000000:
-        if is_word(tokens, p, "or"):
-            let rr = parse_and(tokens, (p + 1))
-            node = make_bin("or", node, (rr)[0], tok_line(tokens, p))
-            p = (rr)[1]
-        else:
+        let prec = bin_prec(tokens, p)
+        if prec < minp:
+            # x between low and high is a single comparison node, so the formatter
+            # can print it back in the contract form instead of a desugared chain.
+            # It binds where the relational tests do, so it is only recognised when
+            # this loop is allowed to consume that level.
+            if (prec == 0) and (minp <= 6) and (is_word(tokens, p, "between") == 1):
+                let lo = parse_binary(tokens, (p + 1), 7)
+                let lop = vbuf_at((tokens).work, 0)
+                if is_word(tokens, lop, "and") == 1:
+                    let hi = parse_binary(tokens, (lop + 1), 7)
+                    let hip = vbuf_at((tokens).work, 0)
+                    let pkeep2 = hip
+                    vbuf_clear((tokens).work)
+                    vbuf_add((tokens).work, pkeep2)
+                    return make_between(node, lo, hi, tok_line(tokens, p))
             done = 1
-    return [node, p]
+        else:
+            let rr = parse_binary(tokens, (p + 1), (prec + 1))
+            let rrp = vbuf_at((tokens).work, 0)
+            node = make_bin(tok_text(tokens, p), node, rr, tok_line(tokens, p))
+            p = rrp
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, p)
+    return node
+
+action parse_or(tokens: TokenStream, pos):
+# The precedence climber is bounded, but a parenthesised operand re-enters
+# parse_or through parse_primary, so this frame is part of the cycle too.
+    recursion bounded 200
+    return parse_binary(tokens, pos, 1)
 
 # Bitwise operators, in C precedence: | lowest, then ^, then &, all looser than the
 # relational tests, with the shifts binding tighter than additive. Kaze numbers are
 # doubles, so these truncate to the runtime's integer type; they exist because hash maps,
 # CRC-16, SHA-256 and the binary codecs in the standard library cannot be written without
 # them.
-action parse_bitor(tokens, pos):
-    recursion bounded 200
-    ensure len(result) == 2
-    let r = parse_bitxor(tokens, pos)
-    let node = (r)[0]
-    let p = (r)[1]
-    let done = 0
-    while done == 0 bounded 1000000:
-        let t = tok(tokens, p)
-        if ((t).kind == "SYM") and ((t).text == "|"):
-            let rr = parse_bitxor(tokens, (p + 1))
-            node = make_bin("|", node, (rr)[0], (t).line)
-            p = (rr)[1]
-        else:
-            done = 1
-    return [node, p]
+action parse_bitor(tokens: TokenStream, pos):
+    # Precedence climbing: one loop for the whole binary chain. The
+    # hand-written chain allocated a two-element result list per level per
+    # sub-expression, which cost every mode about forty megabytes and made
+    # parsing a deeply nested expression twelve calls deep.
+    return parse_binary(tokens, pos, 3)
 
-action parse_bitxor(tokens, pos):
-    recursion bounded 200
-    ensure len(result) == 2
-    let r = parse_bitand(tokens, pos)
-    let node = (r)[0]
-    let p = (r)[1]
-    let done = 0
-    while done == 0 bounded 1000000:
-        let t = tok(tokens, p)
-        if ((t).kind == "SYM") and ((t).text == "^"):
-            let rr = parse_bitand(tokens, (p + 1))
-            node = make_bin("^", node, (rr)[0], (t).line)
-            p = (rr)[1]
-        else:
-            done = 1
-    return [node, p]
+action parse_bitxor(tokens: TokenStream, pos):
+    # Precedence climbing: one loop for the whole binary chain. The
+    # hand-written chain allocated a two-element result list per level per
+    # sub-expression, which cost every mode about forty megabytes and made
+    # parsing a deeply nested expression twelve calls deep.
+    return parse_binary(tokens, pos, 4)
 
-action parse_bitand(tokens, pos):
-    recursion bounded 200
-    ensure len(result) == 2
-    let r = parse_relational(tokens, pos)
-    let node = (r)[0]
-    let p = (r)[1]
-    let done = 0
-    while done == 0 bounded 1000000:
-        let t = tok(tokens, p)
-        if ((t).kind == "SYM") and ((t).text == "&"):
-            let rr = parse_relational(tokens, (p + 1))
-            node = make_bin("&", node, (rr)[0], (t).line)
-            p = (rr)[1]
-        else:
-            done = 1
-    return [node, p]
+action parse_bitand(tokens: TokenStream, pos):
+    # Precedence climbing: one loop for the whole binary chain. The
+    # hand-written chain allocated a two-element result list per level per
+    # sub-expression, which cost every mode about forty megabytes and made
+    # parsing a deeply nested expression twelve calls deep.
+    return parse_binary(tokens, pos, 5)
 
-action parse_and(tokens, pos):
-    recursion bounded 200
-    ensure len(result) == 2
-    let r = parse_bitor(tokens, pos)
-    let node = (r)[0]
-    let p = (r)[1]
-    let done = 0
-    while done == 0 bounded 1000000:
-        if is_word(tokens, p, "and"):
-            let rr = parse_bitor(tokens, (p + 1))
-            node = make_bin("and", node, (rr)[0], tok_line(tokens, p))
-            p = (rr)[1]
-        else:
-            done = 1
-    return [node, p]
+action parse_and(tokens: TokenStream, pos):
+    # Precedence climbing: one loop for the whole binary chain. The
+    # hand-written chain allocated a two-element result list per level per
+    # sub-expression, which cost every mode about forty megabytes and made
+    # parsing a deeply nested expression twelve calls deep.
+    return parse_binary(tokens, pos, 2)
 
-action parse_relational(tokens, pos):
-    recursion bounded 200
-    ensure len(result) == 2
-    let r = parse_shift(tokens, pos)
-    let node = (r)[0]
-    let p = (r)[1]
-    # x between low and high is a single comparison node, so the formatter can
-    # print it back in the contract form instead of a desugared boolean chain.
-    if is_word(tokens, p, "between"):
-        let lo = parse_shift(tokens, (p + 1))
-        if is_word(tokens, (lo)[1], "and"):
-            let hi = parse_shift(tokens, ((lo)[1] + 1))
-            return [make_between(node, (lo)[0], (hi)[0], tok_line(tokens, p)), (hi)[1]]
-    let done = 0
-    while done == 0 bounded 1000000:
-        let t = tok(tokens, p)
-        let is_rel = 0
-        if ((t).kind == "OP") and (((t).text == "==") or ((t).text == "!=") or ((t).text == "<=") or ((t).text == ">=")):
-            is_rel = 1
-        if ((t).kind == "SYM") and (((t).text == "<") or ((t).text == ">")):
-            is_rel = 1
-        if is_rel == 1:
-            let rr = parse_shift(tokens, (p + 1))
-            node = make_bin((t).text, node, (rr)[0], (t).line)
-            p = (rr)[1]
-        else:
-            done = 1
-    return [node, p]
+action parse_relational(tokens: TokenStream, pos):
+    # Precedence climbing: one loop for the whole binary chain. The
+    # hand-written chain allocated a two-element result list per level per
+    # sub-expression, which cost every mode about forty megabytes and made
+    # parsing a deeply nested expression twelve calls deep.
+    return parse_binary(tokens, pos, 6)
 
-action parse_shift(tokens, pos):
-    recursion bounded 200
-    ensure len(result) == 2
-    let r = parse_additive(tokens, pos)
-    let node = (r)[0]
-    let p = (r)[1]
-    let done = 0
-    while done == 0 bounded 1000000:
-        let t = tok(tokens, p)
-        if ((t).kind == "OP") and (((t).text == "<<") or ((t).text == ">>")):
-            let rr = parse_additive(tokens, (p + 1))
-            node = make_bin((t).text, node, (rr)[0], (t).line)
-            p = (rr)[1]
-        else:
-            done = 1
-    return [node, p]
+action parse_shift(tokens: TokenStream, pos):
+    # Precedence climbing: one loop for the whole binary chain. The
+    # hand-written chain allocated a two-element result list per level per
+    # sub-expression, which cost every mode about forty megabytes and made
+    # parsing a deeply nested expression twelve calls deep.
+    return parse_binary(tokens, pos, 7)
 
-action parse_additive(tokens, pos):
-    recursion bounded 200
-    ensure len(result) == 2
-    let r = parse_multiplicative(tokens, pos)
-    let node = (r)[0]
-    let p = (r)[1]
-    let done = 0
-    while done == 0 bounded 1000000:
-        let t = tok(tokens, p)
-        if ((t).kind == "SYM") and (((t).text == "+") or ((t).text == "-")):
-            let rr = parse_multiplicative(tokens, (p + 1))
-            node = make_bin((t).text, node, (rr)[0], (t).line)
-            p = (rr)[1]
-        else:
-            done = 1
-    return [node, p]
+action parse_additive(tokens: TokenStream, pos):
+    # Precedence climbing: one loop for the whole binary chain. The
+    # hand-written chain allocated a two-element result list per level per
+    # sub-expression, which cost every mode about forty megabytes and made
+    # parsing a deeply nested expression twelve calls deep.
+    return parse_binary(tokens, pos, 8)
 
-action parse_multiplicative(tokens, pos):
-    recursion bounded 200
-    ensure len(result) == 2
-    let r = parse_unary(tokens, pos)
-    let node = (r)[0]
-    let p = (r)[1]
-    let done = 0
-    while done == 0 bounded 1000000:
-        let t = tok(tokens, p)
-        let is_op = 0
-        if ((t).kind == "SYM") and (((t).text == "*") or ((t).text == "/") or ((t).text == "%")):
-            is_op = 1
-        if is_op == 1:
-            let rr = parse_unary(tokens, (p + 1))
-            node = make_bin((t).text, node, (rr)[0], (t).line)
-            p = (rr)[1]
-        else:
-            done = 1
-    return [node, p]
+action parse_multiplicative(tokens: TokenStream, pos):
+    # Precedence climbing: one loop for the whole binary chain. The
+    # hand-written chain allocated a two-element result list per level per
+    # sub-expression, which cost every mode about forty megabytes and made
+    # parsing a deeply nested expression twelve calls deep.
+    return parse_binary(tokens, pos, 9)
 
-action parse_unary(tokens, pos):
+action parse_unary(tokens: TokenStream, pos):
     recursion bounded 200
-    ensure len(result) == 2
     if is_sym(tokens, pos, "~"):
         # ~x is x ^ -1 for integers, so the complement needs no node kind of its own
         let r = parse_unary(tokens, (pos + 1))
+        let rp = vbuf_at((tokens).work, 0)
         let l = tok_line(tokens, pos)
-        return [make_bin("^", (r)[0], make_num("-1", l), l), (r)[1]]
+        let pkeep3 = rp
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, pkeep3)
+        return make_bin("^", r, make_num("-1", l), l)
     if is_word(tokens, pos, "not"):
         let r = parse_unary(tokens, (pos + 1))
-        return [make_bin("not", (r)[0], make_num("0", tok_line(tokens, pos)), tok_line(tokens, pos)), (r)[1]]
+        let rp = vbuf_at((tokens).work, 0)
+        let pkeep4 = rp
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, pkeep4)
+        return make_bin("not", r, make_num("0", tok_line(tokens, pos)), tok_line(tokens, pos))
     if is_sym(tokens, pos, "-"):
         let r = parse_unary(tokens, (pos + 1))
-        return [make_bin("-", make_num("0", tok_line(tokens, pos)), (r)[0], tok_line(tokens, pos)), (r)[1]]
+        let rp = vbuf_at((tokens).work, 0)
+        let pkeep5 = rp
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, pkeep5)
+        return make_bin("-", make_num("0", tok_line(tokens, pos)), r, tok_line(tokens, pos))
     return parse_postfix(tokens, pos)
 
-action parse_postfix(tokens, pos):
+action parse_postfix(tokens: TokenStream, pos):
     recursion bounded 200
-    ensure len(result) == 2
     let r = parse_primary(tokens, pos)
-    let node = (r)[0]
-    let p = (r)[1]
+    let rp = vbuf_at((tokens).work, 0)
+    let node = r
+    let p = rp
     let done = 0
     while done == 0 bounded 1000000:
         if is_sym(tokens, p, "."):
-            let nt = tok(tokens, (p + 1))
-            node = make_field(node, (nt).text, (nt).line)
+            node = make_field(node, tok_text(tokens, (p + 1)), tok_line(tokens, (p + 1)))
             p += 2
         elif is_sym(tokens, p, "["):
             let ir = parse_expr(tokens, (p + 1))
-            let q = skip_noise(tokens, (ir)[1])
+            let irp = vbuf_at((tokens).work, 0)
+            let q = skip_noise(tokens, irp)
             if is_sym(tokens, q, "]"):
                 q += 1
-            node = make_index(node, (ir)[0], tok_line(tokens, p))
+            node = make_index(node, ir, tok_line(tokens, p))
             p = q
         elif is_word(tokens, p, "in") and (is_word(tokens, (p + 1), "radians") or is_word(tokens, (p + 1), "degrees")):
             let u = tok_text(tokens, (p + 1))
@@ -1110,123 +1200,178 @@ action parse_postfix(tokens, pos):
             p += 2
         else:
             done = 1
-    return [node, p]
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, p)
+    return node
 
 # The optional unit suffix of a numeric literal. Composite units only join
 # here, right after a number: 1.2 m/s, 9.8 m/s2, 40 km/h.
-action take_unit(tokens, pos):
-    ensure len(result) == 2
-    let t = tok(tokens, pos)
-    if ((t).kind == "SYM") and ((t).text == "%"):
-        return ["%", (pos + 1)]
-    if (t).kind != "IDENT":
-        return ["", pos]
-    let u = unit_word((t).text)
+action take_unit(tokens: TokenStream, pos):
+    if (tok_kind(tokens, pos) == "SYM") and (tok_text(tokens, pos) == "%"):
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, (pos + 1))
+        return "%"
+    if tok_kind(tokens, pos) != "IDENT":
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, pos)
+        return ""
+    let u = unit_word(tok_text(tokens, pos))
     if u == "":
-        return ["", pos]
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, pos)
+        return ""
     if is_sym(tokens, (pos + 1), "/"):
         let per = tok_text(tokens, (pos + 2))
         if per == "s2":
-            return [(u + "/s2"), (pos + 3)]
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, (pos + 3))
+            return (u + "/s2")
         let pu = unit_word(per)
         if (pu == "seconds") or (pu == "s"):
-            return [(u + "/s"), (pos + 3)]
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, (pos + 3))
+            return (u + "/s")
         if (pu == "hours") or (pu == "h"):
-            return [(u + "/h"), (pos + 3)]
-    return [u, (pos + 1)]
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, (pos + 3))
+            return (u + "/h")
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, (pos + 1))
+    return u
 
-action parse_primary(tokens, pos):
+action parse_primary(tokens: TokenStream, pos):
     recursion bounded 200
-    ensure len(result) == 2
     let p = skip_nl(tokens, pos)
-    let t = tok(tokens, p)
-    let k = (t).kind
-    let w = (t).text
-    let l = (t).line
+    let k = tok_kind(tokens, p)
+    let w = tok_text(tokens, p)
+    let l = tok_line(tokens, p)
     # 1. Number literal, with an optional unit suffix.
     if k == "NUM":
         let u = take_unit(tokens, (p + 1))
-        return [make_node("NUM", (u)[0], w, 0, [], l), (u)[1]]
+        let up = vbuf_at((tokens).work, 0)
+        let pkeep6 = up
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, pkeep6)
+        return make_node("NUM", u, w, 0, [], l)
     # 2. Text literal.
     if k == "STR":
-        return [make_str(w, l), (p + 1)]
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, (p + 1))
+        return make_str(w, l)
     # 2b. A typed synthesis hole: '?' or todo(<type>, "<goal>").
     if (k == "SYM") and (w == "?"):
-        return [make_hole("", "", l), (p + 1)]
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, (p + 1))
+        return make_hole("", "", l)
     if ((k == "IDENT") and (w == "todo") and is_sym(tokens, (p + 1), "(")):
         let q = (p + 2)
         let ty = ""
         let goal = ""
-        let first = tok(tokens, q)
-        if (first).kind == "STR":
-            goal = (first).text
+        if tok_kind(tokens, q) == "STR":
+            goal = tok_text(tokens, q)
             q += 1
         else:
-            if ((first).kind == "IDENT") or ((first).kind == "SYM") or ((first).kind == "NUM"):
-                ty = (first).text
+            if (tok_kind(tokens, q) == "IDENT") or (tok_kind(tokens, q) == "SYM") or (tok_kind(tokens, q) == "NUM"):
+                ty = tok_text(tokens, q)
                 q += 1
                 while is_sym(tokens, q, "/") and (is_kind(tokens, (q + 1), "IDENT") or is_kind(tokens, (q + 1), "NUM")) bounded 64:
                     ty = (ty + "/" + tok_text(tokens, (q + 1)))
                     q += 2
             if is_sym(tokens, q, ","):
                 q += 1
-                let gt = tok(tokens, q)
-                if (gt).kind == "STR":
-                    goal = (gt).text
+                if tok_kind(tokens, q) == "STR":
+                    goal = tok_text(tokens, q)
                     q += 1
         let close = skip_noise(tokens, q)
         if is_sym(tokens, close, ")"):
             close += 1
         if (ty == "_") or (ty == "?"):
             ty = ""
-        return [make_hole(ty, goal, l), close]
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, close)
+        return make_hole(ty, goal, l)
     # 3. List literal, possibly spanning lines.
     if (k == "SYM") and (w == "["):
         return parse_list_literal(tokens, p)
     # 4. Parenthesised expression.
     if ((k == "SYM") and (w == "(")):
         let r = parse_expr(tokens, (p + 1))
-        let q = skip_noise(tokens, (r)[1])
+        let rp = vbuf_at((tokens).work, 0)
+        let q = skip_noise(tokens, rp)
         if is_sym(tokens, q, ")"):
             q += 1
-        return [(r)[0], q]
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, q)
+        return r
     # 5. length of x / len(x)
     if (k == "IDENT") and (w == "len"):
         if is_sym(tokens, (p + 1), "("):
             let r = parse_expr(tokens, (p + 2))
-            let q = skip_noise(tokens, (r)[1])
+            let rp = vbuf_at((tokens).work, 0)
+            let q = skip_noise(tokens, rp)
             if is_sym(tokens, q, ")"):
                 q += 1
-            return [make_len((r)[0], l), q]
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, q)
+            return make_len(r, l)
     if (k == "IDENT") and (w == "length"):
         if is_word(tokens, (p + 1), "of"):
             let r = parse_unary(tokens, (p + 2))
-            return [make_len((r)[0], l), (r)[1]]
+            let rp = vbuf_at((tokens).work, 0)
+            let pkeep7 = rp
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, pkeep7)
+            return make_len(r, l)
     # 6. distance between a and b / slant distance between a and b
     if (k == "IDENT") and (w == "distance"):
         if is_word(tokens, (p + 1), "between"):
             let a = parse_unary(tokens, (p + 2))
-            if is_word(tokens, (a)[1], "and"):
-                let b = parse_unary(tokens, ((a)[1] + 1))
-                return [make_call("geo.distance", [(a)[0], (b)[0]], l), (b)[1]]
-            return [make_call("geo.distance", [(a)[0]], l), (a)[1]]
+            let ap = vbuf_at((tokens).work, 0)
+            if is_word(tokens, ap, "and"):
+                let b = parse_unary(tokens, (ap + 1))
+                let bp = vbuf_at((tokens).work, 0)
+                let pkeep8 = bp
+                vbuf_clear((tokens).work)
+                vbuf_add((tokens).work, pkeep8)
+                return make_call("geo.distance", [a, b], l)
+            let pkeep9 = ap
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, pkeep9)
+            return make_call("geo.distance", [a], l)
     if (k == "IDENT") and (w == "slant"):
         if is_word(tokens, (p + 1), "distance") and is_word(tokens, (p + 2), "between"):
             let a = parse_unary(tokens, (p + 3))
-            if is_word(tokens, (a)[1], "and"):
-                let b = parse_unary(tokens, ((a)[1] + 1))
-                return [make_call("geo.slant_distance", [(a)[0], (b)[0]], l), (b)[1]]
-            return [make_call("geo.slant_distance", [(a)[0]], l), (a)[1]]
+            let ap = vbuf_at((tokens).work, 0)
+            if is_word(tokens, ap, "and"):
+                let b = parse_unary(tokens, (ap + 1))
+                let bp = vbuf_at((tokens).work, 0)
+                let pkeep10 = bp
+                vbuf_clear((tokens).work)
+                vbuf_add((tokens).work, pkeep10)
+                return make_call("geo.slant_distance", [a, b], l)
+            let pkeep11 = ap
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, pkeep11)
+            return make_call("geo.slant_distance", [a], l)
     # 7. bearing from a to b / bearing of a
     if (k == "IDENT") and (w == "bearing"):
         if is_word(tokens, (p + 1), "from"):
             let a = parse_unary(tokens, (p + 2))
-            if is_word(tokens, (a)[1], "to"):
-                let b = parse_unary(tokens, ((a)[1] + 1))
-                return [make_call("geo.bearing_from", [(a)[0], (b)[0]], l), (b)[1]]
+            let ap = vbuf_at((tokens).work, 0)
+            if is_word(tokens, ap, "to"):
+                let b = parse_unary(tokens, (ap + 1))
+                let bp = vbuf_at((tokens).work, 0)
+                let pkeep12 = bp
+                vbuf_clear((tokens).work)
+                vbuf_add((tokens).work, pkeep12)
+                return make_call("geo.bearing_from", [a, b], l)
         if is_word(tokens, (p + 1), "of"):
             let a = parse_unary(tokens, (p + 2))
-            return [make_call("geo.bearing_of", [(a)[0]], l), (a)[1]]
+            let ap = vbuf_at((tokens).work, 0)
+            let pkeep13 = ap
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, pkeep13)
+            return make_call("geo.bearing_of", [a], l)
     # 8. policy detects <noun> in <expr>
     if (k == "IDENT") and (w == "policy"):
         if is_word(tokens, (p + 1), "detects") or is_word(tokens, (p + 1), "detect"):
@@ -1234,8 +1379,14 @@ action parse_primary(tokens, pos):
             let q = (p + 3)
             if is_word(tokens, q, "in"):
                 let a = parse_unary(tokens, (q + 1))
-                return [make_call("policy.detects", [noun, (a)[0]], l), (a)[1]]
-            return [make_call("policy.detects", [noun], l), q]
+                let ap = vbuf_at((tokens).work, 0)
+                let pkeep14 = ap
+                vbuf_clear((tokens).work)
+                vbuf_add((tokens).work, pkeep14)
+                return make_call("policy.detects", [noun, a], l)
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, q)
+            return make_call("policy.detects", [noun], l)
     # 9. link lost [for <duration>]
     if (k == "IDENT") and (w == "link"):
         if is_word(tokens, (p + 1), "lost"):
@@ -1243,9 +1394,12 @@ action parse_primary(tokens, pos):
             let args = []
             if is_word(tokens, q, "for"):
                 let a = parse_unary(tokens, (q + 1))
-                args = [(a)[0]]
-                q = (a)[1]
-            return [make_call("link_lost", args, l), q]
+                let ap = vbuf_at((tokens).work, 0)
+                args = [a]
+                q = ap
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, q)
+            return make_call("link_lost", args, l)
     # 9b. phase 13: two expressions that read a task.
     #   receive from <channel>   a ring-buffer read that fails when empty, so the
     #                            checker demands an otherwise fallback
@@ -1253,31 +1407,54 @@ action parse_primary(tokens, pos):
     if (k == "IDENT") and (w == "receive"):
         if is_word(tokens, (p + 1), "from"):
             let a = parse_or(tokens, (p + 2))
-            return [make_receive((a)[0], l), (a)[1]]
+            let ap = vbuf_at((tokens).work, 0)
+            let pkeep15 = ap
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, pkeep15)
+            return make_receive(a, l)
     if (k == "IDENT") and (w == "join"):
         let jr = parse_or(tokens, (p + 1))
-        return [make_join((jr)[0], l), (jr)[1]]
+        let jrp = vbuf_at((tokens).work, 0)
+        let pkeep16 = jrp
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, pkeep16)
+        return make_join(jr, l)
     # 10. Booleans, calls and names.
     if k == "IDENT":
         if w == "true":
-            return [make_bool(1, l), (p + 1)]
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, (p + 1))
+            return make_bool(1, l)
         if w == "false":
-            return [make_bool(0, l), (p + 1)]
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, (p + 1))
+            return make_bool(0, l)
         # A capability call: sensor.temperature(), policy.detects(..)
         if (is_sym(tokens, (p + 1), ".") and is_kind(tokens, (p + 2), "IDENT") and is_sym(tokens, (p + 3), "(")):
             let full = (w + "." + tok_text(tokens, (p + 2)))
             let args = parse_call_args(tokens, (p + 4))
-            return [make_call(full, (args)[0], l), (args)[1]]
+            let argsp = vbuf_at((tokens).work, 0)
+            let pkeep17 = argsp
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, pkeep17)
+            return make_call(full, args, l)
         if is_sym(tokens, (p + 1), "("):
             let args = parse_call_args(tokens, (p + 2))
-            return [make_call(w, (args)[0], l), (args)[1]]
-        return [make_ident(w, l), (p + 1)]
+            let argsp = vbuf_at((tokens).work, 0)
+            let pkeep18 = argsp
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, pkeep18)
+            return make_call(w, args, l)
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, (p + 1))
+        return make_ident(w, l)
     # 11. Nothing readable here. Reported by the checker, never dropped.
-    return [make_unknown(l), (p + 1)]
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, (p + 1))
+    return make_unknown(l)
 
-action parse_list_literal(tokens, pos):
+action parse_list_literal(tokens: TokenStream, pos):
     recursion bounded 200
-    ensure len(result) == 2
     let items = []
     let p = (pos + 1)
     let done = 0
@@ -1290,15 +1467,17 @@ action parse_list_literal(tokens, pos):
             done = 1
         else:
             let r = parse_expr(tokens, p)
-            items += [(r)[0]]
-            p = skip_noise(tokens, (r)[1])
+            let rp = vbuf_at((tokens).work, 0)
+            items += [r]
+            p = skip_noise(tokens, rp)
             if is_sym(tokens, p, ","):
                 p += 1
-    return [make_list_expr(items, tok_line(tokens, pos)), p]
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, p)
+    return make_list_expr(items, tok_line(tokens, pos))
 
-action parse_call_args(tokens, pos):
+action parse_call_args(tokens: TokenStream, pos):
     recursion bounded 200
-    ensure len(result) == 2
     let args = []
     let p = pos
     let done = 0
@@ -1313,22 +1492,25 @@ action parse_call_args(tokens, pos):
             if is_kind(tokens, p, "IDENT") and is_sym(tokens, (p + 1), ":"):
                 let fname = tok_text(tokens, p)
                 let r = parse_expr(tokens, (p + 2))
-                args += [make_named_arg(fname, (r)[0], tok_line(tokens, p))]
-                p = (r)[1]
+                let rp = vbuf_at((tokens).work, 0)
+                args += [make_named_arg(fname, r, tok_line(tokens, p))]
+                p = rp
             else:
                 let r = parse_expr(tokens, p)
-                args += [(r)[0]]
-                p = (r)[1]
+                let rp = vbuf_at((tokens).work, 0)
+                args += [r]
+                p = rp
             p = skip_noise(tokens, p)
             if is_sym(tokens, p, ","):
                 p += 1
-    return [args, p]
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, p)
+    return args
 
 # ── statements ──────────────────────────────────────────────────────────
 
-action parse_block(tokens, pos):
+action parse_block(tokens: TokenStream, pos):
     recursion bounded 200
-    ensure len(result) == 2
     let p = skip_nl(tokens, pos)
     let stmts = []
     let l = tok_line(tokens, p)
@@ -1347,94 +1529,127 @@ action parse_block(tokens, pos):
                 p += 1
             else:
                 let r = parse_stmt(tokens, p)
-                stmts += [(r)[0]]
-                if (r)[1] > p:
-                    p = (r)[1]
+                let rp = vbuf_at((tokens).work, 0)
+                stmts += [r]
+                if rp > p:
+                    p = rp
                 else:
                     p += 1
-    return [make_block("body", stmts, l), p]
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, p)
+    return make_block("body", stmts, l)
 
 # The else arm of an if. A chain of elif ... else is represented as nested IF
 # nodes inside otherwise blocks, so every backend keeps working unchanged.
-action parse_else_clause(tokens, pos, l):
+action parse_else_clause(tokens: TokenStream, pos, l):
     recursion bounded 200
-    ensure len(result) == 2
     let p = skip_nl(tokens, pos)
     if is_word(tokens, p, "elif"):
         let c = parse_expr(tokens, (p + 1))
-        let q = (c)[1]
+        let cp = vbuf_at((tokens).work, 0)
+        let q = cp
         if is_sym(tokens, q, ":"):
             q += 1
         let b = parse_block(tokens, q)
+        let bp = vbuf_at((tokens).work, 0)
         let el = tok_line(tokens, p)
-        let e = parse_else_clause(tokens, (b)[1], el)
-        let nested = make_if((c)[0], (b)[0], (e)[0], el)
-        return [make_block("otherwise", [nested], el), (e)[1]]
+        let e = parse_else_clause(tokens, bp, el)
+        let ep = vbuf_at((tokens).work, 0)
+        let nested = make_if(c, b, e, el)
+        let pkeep19 = ep
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, pkeep19)
+        return make_block("otherwise", [nested], el)
     if is_word(tokens, p, "else") or is_word(tokens, p, "otherwise"):
         let q = (p + 1)
         if is_sym(tokens, q, ":"):
             q += 1
         return parse_block(tokens, q)
-    return [make_block("otherwise", [], l), p]
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, p)
+    return make_block("otherwise", [], l)
 
-action parse_if_chain(tokens, pos, l):
+action parse_if_chain(tokens: TokenStream, pos, l):
     recursion bounded 200
-    ensure len(result) == 2
     let c = parse_expr(tokens, (pos + 1))
-    let q = (c)[1]
+    let cp = vbuf_at((tokens).work, 0)
+    let q = cp
     if is_sym(tokens, q, ":"):
         q += 1
     let b = parse_block(tokens, q)
-    let e = parse_else_clause(tokens, (b)[1], l)
-    return [make_if((c)[0], (b)[0], (e)[0], l), (e)[1]]
+    let bp = vbuf_at((tokens).work, 0)
+    let e = parse_else_clause(tokens, bp, l)
+    let ep = vbuf_at((tokens).work, 0)
+    let pkeep20 = ep
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, pkeep20)
+    return make_if(c, b, e, l)
 
 # The exit statement of `guard cond otherwise <stmt>`.
-action parse_guard_exit(tokens, pos):
+action parse_guard_exit(tokens: TokenStream, pos):
     recursion bounded 200
-    ensure len(result) == 2
-    let t = tok(tokens, pos)
-    if ((t).kind == "IDENT") and ((t).text == "return"):
-        let nt = tok(tokens, (pos + 1))
-        if ((nt).kind == "NEWLINE") or ((nt).kind == "DEDENT") or ((nt).kind == "EOF") or ((nt).kind == "INDENT"):
-            return [make_stmt("RETURN", "", [], (t).line), (pos + 1)]
+    if (tok_kind(tokens, pos) == "IDENT") and (tok_text(tokens, pos) == "return"):
+        if (tok_kind(tokens, (pos + 1)) == "NEWLINE") or (tok_kind(tokens, (pos + 1)) == "DEDENT") or (tok_kind(tokens, (pos + 1)) == "EOF") or (tok_kind(tokens, (pos + 1)) == "INDENT"):
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, (pos + 1))
+            return make_stmt("RETURN", "", [], tok_line(tokens, pos))
         let r = parse_expr(tokens, (pos + 1))
-        return [make_stmt("RETURN", "", [(r)[0]], (t).line), (r)[1]]
-    if ((t).kind == "IDENT") and ((t).text == "break"):
-        return [make_break((t).line), (pos + 1)]
-    if ((t).kind == "IDENT") and ((t).text == "continue"):
-        return [make_continue((t).line), (pos + 1)]
-    return [make_break((t).line), (pos + 1)]
+        let rp = vbuf_at((tokens).work, 0)
+        let pstop = vbuf_at((tokens).work, 0)
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, pstop)
+        return make_stmt("RETURN", "", [r], tok_line(tokens, pos))
+    if (tok_kind(tokens, pos) == "IDENT") and (tok_text(tokens, pos) == "break"):
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, (pos + 1))
+        return make_break(tok_line(tokens, pos))
+    if (tok_kind(tokens, pos) == "IDENT") and (tok_text(tokens, pos) == "continue"):
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, (pos + 1))
+        return make_continue(tok_line(tokens, pos))
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, (pos + 1))
+    return make_break(tok_line(tokens, pos))
 
-action parse_stmt(tokens, pos):
+action parse_stmt(tokens: TokenStream, pos):
     recursion bounded 200
-    ensure len(result) == 2
     let p = skip_nl(tokens, pos)
-    let t = tok(tokens, p)
-    let w = (t).text
-    let l = (t).line
-    if (t).kind == "IDENT":
+    let w = tok_text(tokens, p)
+    let l = tok_line(tokens, p)
+    if tok_kind(tokens, p) == "IDENT":
         # A capability call statement: log.info("x"), sensor.read(1), drone.arm()
         if (is_sym(tokens, (p + 1), ".") and is_kind(tokens, (p + 2), "IDENT") and is_sym(tokens, (p + 3), "(")):
             let cr = parse_expr(tokens, p)
-            return [make_stmt("EXPR", "", [(cr)[0]], l), (cr)[1]]
+            let crp = vbuf_at((tokens).work, 0)
+            let pstop = vbuf_at((tokens).work, 0)
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, pstop)
+            return make_stmt("EXPR", "", [cr], l)
         # x = expr / x += expr / x -= expr / x *= expr / x /= expr / x %= expr
         if is_sym(tokens, (p + 1), "="):
             let r = parse_expr(tokens, (p + 2))
-            return [make_stmt("SET", w, [(r)[0]], l), (r)[1]]
-        let opt = tok(tokens, (p + 1))
-        if ((opt).kind == "OP") and (((opt).text == "+=") or ((opt).text == "-=") or ((opt).text == "*=") or ((opt).text == "/=") or ((opt).text == "%=")):
+            let rp = vbuf_at((tokens).work, 0)
+            let pstop = vbuf_at((tokens).work, 0)
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, pstop)
+            return make_stmt("SET", w, [r], l)
+        if (tok_kind(tokens, (p + 1)) == "OP") and ((tok_text(tokens, (p + 1)) == "+=") or (tok_text(tokens, (p + 1)) == "-=") or (tok_text(tokens, (p + 1)) == "*=") or (tok_text(tokens, (p + 1)) == "/=") or (tok_text(tokens, (p + 1)) == "%=")):
             let bop = "+"
-            if (opt).text == "-=":
+            if tok_text(tokens, (p + 1)) == "-=":
                 bop = "-"
-            if (opt).text == "*=":
+            if tok_text(tokens, (p + 1)) == "*=":
                 bop = "*"
-            if (opt).text == "/=":
+            if tok_text(tokens, (p + 1)) == "/=":
                 bop = "/"
-            if (opt).text == "%=":
+            if tok_text(tokens, (p + 1)) == "%=":
                 bop = "%"
             let r = parse_expr(tokens, (p + 2))
-            let bin = make_bin(bop, make_ident(w, l), (r)[0], l)
-            return [make_stmt("SET", w, [bin], l), (r)[1]]
+            let rp = vbuf_at((tokens).work, 0)
+            let bin = make_bin(bop, make_ident(w, l), r, l)
+            let pstop = vbuf_at((tokens).work, 0)
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, pstop)
+            return make_stmt("SET", w, [bin], l)
         # let name = expr
         if w == "let":
             let nm = tok_text(tokens, (p + 1))
@@ -1442,7 +1657,11 @@ action parse_stmt(tokens, pos):
             if is_sym(tokens, q, "=") or is_word(tokens, q, "to"):
                 q += 1
             let r = parse_expr(tokens, q)
-            return [make_stmt("LET", nm, [(r)[0]], l), (r)[1]]
+            let rp = vbuf_at((tokens).work, 0)
+            let pstop = vbuf_at((tokens).work, 0)
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, pstop)
+            return make_stmt("LET", nm, [r], l)
         # set name to expr / set name = expr
         if w == "set":
             let nm = tok_text(tokens, (p + 1))
@@ -1450,63 +1669,98 @@ action parse_stmt(tokens, pos):
             if is_word(tokens, q, "to") or is_sym(tokens, q, "="):
                 q += 1
             let r = parse_expr(tokens, q)
-            return [make_stmt("SET", nm, [(r)[0]], l), (r)[1]]
+            let rp = vbuf_at((tokens).work, 0)
+            let pstop = vbuf_at((tokens).work, 0)
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, pstop)
+            return make_stmt("SET", nm, [r], l)
         # return expr / return to launch
         if w == "return":
-            let nt = tok(tokens, (p + 1))
-            if ((nt).kind == "IDENT") and ((nt).text == "to"):
-                return [make_stmt("EXPR", "", [make_call("drone.rtl", [], l)], l), (p + 3)]
-            if ((nt).kind == "NEWLINE") or ((nt).kind == "DEDENT") or ((nt).kind == "EOF") or ((nt).kind == "INDENT"):
-                return [make_stmt("RETURN", "", [], l), (p + 1)]
+            if (tok_kind(tokens, (p + 1)) == "IDENT") and (tok_text(tokens, (p + 1)) == "to"):
+                vbuf_clear((tokens).work)
+                vbuf_add((tokens).work, (p + 3))
+                return make_stmt("EXPR", "", [make_call("drone.rtl", [], l)], l)
+            if (tok_kind(tokens, (p + 1)) == "NEWLINE") or (tok_kind(tokens, (p + 1)) == "DEDENT") or (tok_kind(tokens, (p + 1)) == "EOF") or (tok_kind(tokens, (p + 1)) == "INDENT"):
+                vbuf_clear((tokens).work)
+                vbuf_add((tokens).work, (p + 1))
+                return make_stmt("RETURN", "", [], l)
             let r = parse_expr(tokens, (p + 1))
-            return [make_stmt("RETURN", "", [(r)[0]], l), (r)[1]]
+            let rp = vbuf_at((tokens).work, 0)
+            let pstop = vbuf_at((tokens).work, 0)
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, pstop)
+            return make_stmt("RETURN", "", [r], l)
         # guard <expr> / guard <expr> otherwise <exit-stmt>
         if w == "guard":
             let c = parse_or(tokens, (p + 1))
-            let q = (c)[1]
+            let cp = vbuf_at((tokens).work, 0)
+            let q = cp
             if is_word(tokens, q, "otherwise"):
                 let e = parse_guard_exit(tokens, (q + 1))
-                return [make_guard_exit((c)[0], (e)[0], l), (e)[1]]
-            return [make_guard((c)[0], l), q]
+                let ep = vbuf_at((tokens).work, 0)
+                let pkeep21 = ep
+                vbuf_clear((tokens).work)
+                vbuf_add((tokens).work, pkeep21)
+                return make_guard_exit(c, e, l)
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, q)
+            return make_guard(c, l)
         # require / ensure after the routine's leading contracts: a runtime
         # assertion, so a test or a long body can assert close to the work.
         if (w == "require") or (w == "ensure"):
             let r = parse_expr(tokens, (p + 1))
-            return [make_require((r)[0], l), (r)[1]]
+            let rp = vbuf_at((tokens).work, 0)
+            let pstop = vbuf_at((tokens).work, 0)
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, pstop)
+            return make_require(r, l)
         # break / continue
         if w == "break":
-            return [make_break(l), (p + 1)]
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, (p + 1))
+            return make_break(l)
         if w == "continue":
-            return [make_continue(l), (p + 1)]
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, (p + 1))
+            return make_continue(l)
         # if cond: block elif cond: block else: block
         if w == "if":
             return parse_if_chain(tokens, p, l)
         # repeat N times: block
         if w == "repeat":
             let c = parse_or(tokens, (p + 1))
-            let q = (c)[1]
+            let cp = vbuf_at((tokens).work, 0)
+            let q = cp
             if is_word(tokens, q, "times"):
                 q += 1
             if is_sym(tokens, q, ":"):
                 q += 1
             let b = parse_block(tokens, q)
-            return [make_repeat((c)[0], (b)[0], l), (b)[1]]
+            let bp = vbuf_at((tokens).work, 0)
+            let pkeep22 = bp
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, pkeep22)
+            return make_repeat(c, b, l)
         # while cond bounded n: block
         if w == "while":
             let c = parse_expr(tokens, (p + 1))
-            let q = (c)[1]
+            let cp = vbuf_at((tokens).work, 0)
+            let q = cp
             let bound = make_bound("", l)
             if is_word(tokens, q, "bounded"):
-                let bt = tok(tokens, (q + 1))
-                if (bt).kind == "NUM":
-                    bound = make_bound((bt).text, (bt).line)
+                if tok_kind(tokens, (q + 1)) == "NUM":
+                    bound = make_bound(tok_text(tokens, (q + 1)), tok_line(tokens, (q + 1)))
                 else:
-                    bound = make_bound("?", (bt).line)
+                    bound = make_bound("?", tok_line(tokens, (q + 1)))
                 q += 2
             if is_sym(tokens, q, ":"):
                 q += 1
             let b = parse_block(tokens, q)
-            return [make_while((c)[0], (b)[0], bound, l), (b)[1]]
+            let bp = vbuf_at((tokens).work, 0)
+            let pkeep23 = bp
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, pkeep23)
+            return make_while(c, b, bound, l)
         # for each name in list: block
         if w == "for":
             let q = (p + 1)
@@ -1517,11 +1771,16 @@ action parse_stmt(tokens, pos):
             if is_word(tokens, q, "in"):
                 q += 1
             let le = parse_expr(tokens, q)
-            let q2 = (le)[1]
+            let lep = vbuf_at((tokens).work, 0)
+            let q2 = lep
             if is_sym(tokens, q2, ":"):
                 q2 += 1
             let b = parse_block(tokens, q2)
-            return [make_for_each(var, (le)[0], (b)[0], l), (b)[1]]
+            let bp = vbuf_at((tokens).work, 0)
+            let pkeep24 = bp
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, pkeep24)
+            return make_for_each(var, le, b, l)
         # parallel for each name in list: block
         if w == "parallel":
             let q = (p + 1)
@@ -1534,18 +1793,24 @@ action parse_stmt(tokens, pos):
                 if is_word(tokens, q, "in"):
                     q += 1
                 let le = parse_expr(tokens, q)
-                let q2 = (le)[1]
+                let lep = vbuf_at((tokens).work, 0)
+                let q2 = lep
                 if is_sym(tokens, q2, ":"):
                     q2 += 1
                 let b = parse_block(tokens, q2)
-                return [make_parallel_for(var, (le)[0], (b)[0], l), (b)[1]]
+                let bp = vbuf_at((tokens).work, 0)
+                let pkeep25 = bp
+                vbuf_clear((tokens).work)
+                vbuf_add((tokens).work, pkeep25)
+                return make_parallel_for(var, le, b, l)
         # try: block otherwise with err: block
         if w == "try":
             let q = (p + 1)
             if is_sym(tokens, q, ":"):
                 q += 1
             let b = parse_block(tokens, q)
-            let q2 = skip_nl(tokens, (b)[1])
+            let bp = vbuf_at((tokens).work, 0)
+            let q2 = skip_nl(tokens, bp)
             let err = ""
             let other = make_block("otherwise", [], l)
             if is_word(tokens, q2, "otherwise"):
@@ -1556,9 +1821,12 @@ action parse_stmt(tokens, pos):
                 if is_sym(tokens, q3, ":"):
                     q3 += 1
                 let ob = parse_block(tokens, q3)
-                other = (ob)[0]
-                q2 = (ob)[1]
-            return [make_try(err, (b)[0], other, l), q2]
+                let obp = vbuf_at((tokens).work, 0)
+                other = ob
+                q2 = obp
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, q2)
+            return make_try(err, b, other, l)
         # spawn worker(1) as w1 — a child fiber task.
         if w == "spawn":
             if is_kind(tokens, (p + 1), "IDENT"):
@@ -1567,49 +1835,73 @@ action parse_stmt(tokens, pos):
                 let args = []
                 if is_sym(tokens, q, "("):
                     let ar = parse_call_args(tokens, (q + 1))
-                    args = (ar)[0]
-                    q = (ar)[1]
+                    let arp = vbuf_at((tokens).work, 0)
+                    args = ar
+                    q = arp
                 let task = target
                 if is_word(tokens, q, "as") and is_kind(tokens, (q + 1), "IDENT"):
                     task = tok_text(tokens, (q + 1))
                     q += 2
-                return [make_spawn(target, args, task, l), q]
-            return [make_unknown(l), (p + 1)]
+                vbuf_clear((tokens).work)
+                vbuf_add((tokens).work, q)
+                return make_spawn(target, args, task, l)
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, (p + 1))
+            return make_unknown(l)
         # yield — an explicit cooperative suspension point.
         if w == "yield":
-            return [make_yield(l), (p + 1)]
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, (p + 1))
+            return make_yield(l)
         # join w1 / cancel w1 — a task handle, not a capability call.
         if w == "join":
             let r = parse_or(tokens, (p + 1))
-            return [make_join((r)[0], l), (r)[1]]
+            let pstop = vbuf_at((tokens).work, 0)
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, pstop)
+            return make_join(r, l)
         if w == "cancel":
             let r = parse_or(tokens, (p + 1))
-            return [make_cancel((r)[0], l), (r)[1]]
+            let pstop = vbuf_at((tokens).work, 0)
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, pstop)
+            return make_cancel(r, l)
         # send <value> to <channel>. "send alert ..." stays the capability verb.
         if w == "send":
             if is_word(tokens, (p + 1), "alert") == 0:
                 let v = parse_or(tokens, (p + 1))
-                if is_word(tokens, (v)[1], "to"):
-                    let c = parse_or(tokens, ((v)[1] + 1))
-                    return [make_send((v)[0], (c)[0], l), (c)[1]]
-                return [make_unknown(l), (p + 1)]
+                let vp = vbuf_at((tokens).work, 0)
+                if is_word(tokens, vp, "to"):
+                    let c = parse_or(tokens, (vp + 1))
+                    let pstop = vbuf_at((tokens).work, 0)
+                    vbuf_clear((tokens).work)
+                    vbuf_add((tokens).work, pstop)
+                    return make_send(v, c, l)
+                vbuf_clear((tokens).work)
+                vbuf_add((tokens).work, (p + 1))
+                return make_unknown(l)
         # log / arm / takeoff / fly / stop / turn / drive / pulse / send /
         # reject / allow / remember / recall
         let v = parse_verb(tokens, p)
         if (v)[2] == 1:
-            return [make_stmt("EXPR", "", [(v)[0]], l), (v)[1]]
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, (v)[1])
+            return make_stmt("EXPR", "", [(v)[0]], l)
     # Plain expression statement (a routine call, usually).
     let r = parse_expr(tokens, p)
-    return [make_stmt("EXPR", "", [(r)[0]], l), (r)[1]]
+    let rp = vbuf_at((tokens).work, 0)
+    let pstop = vbuf_at((tokens).work, 0)
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, pstop)
+    return make_stmt("EXPR", "", [r], l)
 
 # A sentence verb, or [none, pos, 0] when the line is not one.
-action parse_verb(tokens, pos):
+action parse_verb(tokens: TokenStream, pos):
     recursion bounded 200
     ensure len(result) == 3
-    let t = tok(tokens, pos)
-    let w = (t).text
-    let l = (t).line
-    if (t).kind != "IDENT":
+    let w = tok_text(tokens, pos)
+    let l = tok_line(tokens, pos)
+    if tok_kind(tokens, pos) != "IDENT":
         return [none_node(), pos, 0]
     if w == "log":
         let q = (pos + 1)
@@ -1620,7 +1912,8 @@ action parse_verb(tokens, pos):
                 level = "warn"
             q += 1
         let r = parse_expr(tokens, q)
-        return [make_call(("log." + level), [(r)[0]], l), (r)[1], 1]
+        let rp = vbuf_at((tokens).work, 0)
+        return [make_call(("log." + level), [r], l), rp, 1]
     if w == "arm":
         let noun = tok_text(tokens, (pos + 1))
         return [make_call((family_of_word(noun) + ".arm"), [], l), (pos + 2), 1]
@@ -1629,18 +1922,21 @@ action parse_verb(tokens, pos):
         if is_word(tokens, q, "to"):
             q += 1
         let r = parse_expr(tokens, q)
-        return [make_call("drone.takeoff", [(r)[0]], l), (r)[1], 1]
+        let rp = vbuf_at((tokens).work, 0)
+        return [make_call("drone.takeoff", [r], l), rp, 1]
     if w == "fly":
         let q = (pos + 1)
         if is_word(tokens, q, "to"):
             q += 1
         let r = parse_expr(tokens, q)
-        let args = [(r)[0]]
-        let q2 = (r)[1]
+        let rp = vbuf_at((tokens).work, 0)
+        let args = [r]
+        let q2 = rp
         if is_word(tokens, q2, "at"):
             let a = parse_expr(tokens, (q2 + 1))
-            args += [(a)[0]]
-            q2 = (a)[1]
+            let ap = vbuf_at((tokens).work, 0)
+            args += [a]
+            q2 = ap
         return [make_call("drone.goto", args, l), q2, 1]
     if w == "stop":
         let noun = tok_text(tokens, (pos + 1))
@@ -1671,7 +1967,8 @@ action parse_verb(tokens, pos):
             if is_word(tokens, q, "by"):
                 q += 1
             let r = parse_expr(tokens, q)
-            return [make_call(op, [(r)[0]], l), (r)[1], 1]
+            let rp = vbuf_at((tokens).work, 0)
+            return [make_call(op, [r], l), rp, 1]
     if w == "drive":
         let op = "rover.forward"
         let q = (pos + 1)
@@ -1682,38 +1979,44 @@ action parse_verb(tokens, pos):
             q += 1
         if is_word(tokens, q, "at"):
             let r = parse_expr(tokens, (q + 1))
-            return [make_call(op, [(r)[0]], l), (r)[1], 1]
+            let rp = vbuf_at((tokens).work, 0)
+            return [make_call(op, [r], l), rp, 1]
         return [make_call(op, [], l), q, 1]
     if w == "pulse":
         let dev = make_str(tok_text(tokens, (pos + 1)), l)
         let q = (pos + 2)
         if is_word(tokens, q, "for"):
             let r = parse_expr(tokens, (q + 1))
-            return [make_call("device.pulse", [dev, (r)[0]], l), (r)[1], 1]
+            let rp = vbuf_at((tokens).work, 0)
+            return [make_call("device.pulse", [dev, r], l), rp, 1]
         return [make_call("device.pulse", [dev], l), q, 1]
     if w == "send":
         if is_word(tokens, (pos + 1), "alert"):
             let r = parse_expr(tokens, (pos + 2))
-            return [make_call("alert.send", [(r)[0]], l), (r)[1], 1]
+            let rp = vbuf_at((tokens).work, 0)
+            return [make_call("alert.send", [r], l), rp, 1]
     if w == "reject":
         let q = (pos + 1)
         if is_word(tokens, q, "with"):
             q += 1
         let r = parse_expr(tokens, q)
-        return [make_call("policy.reject", [(r)[0]], l), (r)[1], 1]
+        let rp = vbuf_at((tokens).work, 0)
+        return [make_call("policy.reject", [r], l), rp, 1]
     if w == "allow":
-        let nt = tok(tokens, (pos + 1))
-        if ((nt).kind == "NEWLINE") or ((nt).kind == "DEDENT") or ((nt).kind == "EOF") or ((nt).kind == "INDENT"):
+        if (tok_kind(tokens, (pos + 1)) == "NEWLINE") or (tok_kind(tokens, (pos + 1)) == "DEDENT") or (tok_kind(tokens, (pos + 1)) == "EOF") or (tok_kind(tokens, (pos + 1)) == "INDENT"):
             return [make_call("policy.allow", [], l), (pos + 1), 1]
         let r = parse_expr(tokens, (pos + 1))
-        return [make_call("policy.allow", [(r)[0]], l), (r)[1], 1]
+        let rp = vbuf_at((tokens).work, 0)
+        return [make_call("policy.allow", [r], l), rp, 1]
     if w == "remember":
         let r = parse_expr(tokens, (pos + 1))
-        let q = (r)[1]
+        let rp = vbuf_at((tokens).work, 0)
+        let q = rp
         if is_word(tokens, q, "as"):
             let lab = parse_expr(tokens, (q + 1))
-            return [make_call("memory.save", [(lab)[0], (r)[0]], l), (lab)[1], 1]
-        return [make_call("memory.save", [(r)[0]], l), q, 1]
+            let labp = vbuf_at((tokens).work, 0)
+            return [make_call("memory.save", [lab, r], l), labp, 1]
+        return [make_call("memory.save", [r], l), q, 1]
     if w == "recall":
         let q = (pos + 1)
         if is_word(tokens, q, "memories"):
@@ -1721,14 +2024,15 @@ action parse_verb(tokens, pos):
         if is_word(tokens, q, "matching"):
             q += 1
         let r = parse_expr(tokens, q)
-        return [make_call("memory.recall", [(r)[0]], l), (r)[1], 1]
+        let rp = vbuf_at((tokens).work, 0)
+        return [make_call("memory.recall", [r], l), rp, 1]
     return [none_node(), pos, 0]
 
 # ── items ───────────────────────────────────────────────────────────────
 
 # A routine body: contract declarations first (in any order), then statements.
 # requires / ensures / recursion bounded / needs: never become statements.
-action parse_routine_body(tokens, pos):
+action parse_routine_body(tokens: TokenStream, pos):
     recursion bounded 200
     ensure len(result) == 3
     let p = skip_nl(tokens, pos)
@@ -1755,52 +2059,51 @@ action parse_routine_body(tokens, pos):
                 if w == "ensure":
                     cname = "ensures"
                 let r = parse_expr(tokens, (p + 1))
-                contracts += [make_contract(cname, (r)[0], tok_line(tokens, p))]
-                p = (r)[1]
+                let rp = vbuf_at((tokens).work, 0)
+                contracts += [make_contract(cname, r, tok_line(tokens, p))]
+                p = rp
             elif (seen == 0) and (k == "IDENT") and (w == "recursion"):
                 let q = (p + 1)
                 if is_word(tokens, q, "bounded"):
                     q += 1
-                let bt = tok(tokens, q)
-                if (bt).kind == "NUM":
-                    contracts += [make_recursion_bound((bt).text, (bt).line)]
+                if tok_kind(tokens, q) == "NUM":
+                    contracts += [make_recursion_bound(tok_text(tokens, q), tok_line(tokens, q))]
                 else:
-                    contracts += [make_recursion_bound("?", (bt).line)]
+                    contracts += [make_recursion_bound("?", tok_line(tokens, q))]
                 p = (q + 1)
             elif (seen == 0) and (k == "IDENT") and (w == "fuel"):
-                let ft = tok(tokens, (p + 1))
-                if (ft).kind == "NUM":
-                    contracts += [make_fuel((ft).text, (ft).line)]
+                if tok_kind(tokens, (p + 1)) == "NUM":
+                    contracts += [make_fuel(tok_text(tokens, (p + 1)), tok_line(tokens, (p + 1)))]
                     p += 2
                 else:
                     p += 1
             elif (seen == 0) and (k == "IDENT") and (w == "needs"):
                 let nr = parse_cap_list(tokens, (p + 1))
-                contracts += (nr)[0]
-                p = (nr)[1]
+                let nrp = vbuf_at((tokens).work, 0)
+                contracts += nr
+                p = nrp
             else:
                 seen = 1
                 let r = parse_stmt(tokens, p)
-                stmts += [(r)[0]]
-                if (r)[1] > p:
-                    p = (r)[1]
+                let rp = vbuf_at((tokens).work, 0)
+                stmts += [r]
+                if rp > p:
+                    p = rp
                 else:
                     p += 1
     return [contracts, make_block("body", stmts, l), p]
 
 # The capability list of a routine's own needs: line.
-action parse_cap_list(tokens, pos):
+action parse_cap_list(tokens: TokenStream, pos):
     recursion bounded 200
-    ensure len(result) == 2
     let p = pos
     if is_sym(tokens, p, ":"):
         p += 1
     let out = []
     let done = 0
     while done == 0 bounded 100000:
-        let t = tok(tokens, p)
-        if (t).kind == "IDENT":
-            let nm = (t).text
+        if tok_kind(tokens, p) == "IDENT":
+            let nm = tok_text(tokens, p)
             p += 1
             if is_sym(tokens, p, "."):
                 let nxt = tok_text(tokens, (p + 1))
@@ -1815,12 +2118,14 @@ action parse_cap_list(tokens, pos):
                         if is_sym(tokens, p, ")"):
                             depth -= 1
                         p += 1
-            out += [make_routine_need(nm, (t).line)]
+            out += [make_routine_need(nm, tok_line(tokens, p))]
             if is_sym(tokens, p, ","):
                 p += 1
         else:
             done = 1
-    return [out, p]
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, p)
+    return out
 
 # ── type references ─────────────────────────────────────────────────────
 #
@@ -1830,9 +2135,8 @@ action parse_cap_list(tokens, pos):
 # what the AST stores (a param's val_str), so the machine-syntax emitter and
 # reader carry types through without a second representation.
 
-action parse_type_arg(tokens, pos):
+action parse_type_arg(tokens: TokenStream, pos):
     recursion bounded 200
-    ensure len(result) == 2
     let p = pos
     if is_sym(tokens, p, "["):
         let out = ""
@@ -1845,28 +2149,28 @@ action parse_type_arg(tokens, pos):
             elif is_sym(tokens, p, "]"):
                 p += 1
                 done = 1
+            elif (tok_kind(tokens, p) == "IDENT") or (tok_kind(tokens, p) == "NUM"):
+                if first == 0:
+                    out += ","
+                out += tok_text(tokens, p)
+                first = 0
+                p += 1
+            elif is_sym(tokens, p, ","):
+                p += 1
             else:
-                let t = tok(tokens, p)
-                if ((t).kind == "IDENT") or ((t).kind == "NUM"):
-                    if first == 0:
-                        out += ","
-                    out += (t).text
-                    first = 0
-                    p += 1
-                elif is_sym(tokens, p, ","):
-                    p += 1
-                else:
-                    done = 1
-        return [("[" + out + "]"), p]
+                done = 1
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, p)
+        return ("[" + out + "]")
     return parse_type_ref(tokens, p)
 
-action parse_type_ref(tokens, pos):
+action parse_type_ref(tokens: TokenStream, pos):
     recursion bounded 200
-    ensure len(result) == 2
-    let t = tok(tokens, pos)
-    if (t).kind != "IDENT":
-        return ["", (pos + 1)]
-    let name = (t).text
+    if tok_kind(tokens, pos) != "IDENT":
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, (pos + 1))
+        return ""
+    let name = tok_text(tokens, pos)
     let p = (pos + 1)
     if is_sym(tokens, p, "<"):
         let inner = ""
@@ -1881,21 +2185,25 @@ action parse_type_ref(tokens, pos):
                 done = 1
             else:
                 let r = parse_type_arg(tokens, p)
-                if (r)[0] != "":
+                let rp = vbuf_at((tokens).work, 0)
+                if r != "":
                     if first == 0:
                         inner += ","
-                    inner += (r)[0]
+                    inner += r
                     first = 0
-                if (r)[1] > p:
-                    p = (r)[1]
+                if rp > p:
+                    p = rp
                 else:
                     done = 1
-        return [(name + "<" + inner + ">"), p]
-    return [name, p]
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, p)
+        return (name + "<" + inner + ">")
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, p)
+    return name
 
-action parse_params(tokens, pos):
+action parse_params(tokens: TokenStream, pos):
     recursion bounded 200
-    ensure len(result) == 2
     let out = []
     let p = pos
     let done = 0
@@ -1907,31 +2215,33 @@ action parse_params(tokens, pos):
         elif (at_end(tokens, p) == 1) or is_sym(tokens, p, ":") or is_kind(tokens, p, "NEWLINE") or is_kind(tokens, p, "INDENT") or is_kind(tokens, p, "DEDENT"):
             done = 1
         else:
-            let t = tok(tokens, p)
-            if (t).kind == "IDENT":
-                let nm = (t).text
+            if tok_kind(tokens, p) == "IDENT":
+                let nm = tok_text(tokens, p)
                 let ty = ""
                 let q = (p + 1)
                 if is_sym(tokens, q, ":"):
                     let tyref = parse_type_ref(tokens, (q + 1))
-                    ty = (tyref)[0]
-                    q = (tyref)[1]
+                    let tyrefp = vbuf_at((tokens).work, 0)
+                    ty = tyref
+                    q = tyrefp
                 let defaults = []
                 if is_sym(tokens, q, "="):
                     let r = parse_expr(tokens, (q + 1))
-                    defaults = [(r)[0]]
-                    q = (r)[1]
-                out += [make_param(nm, ty, defaults, (t).line)]
+                    let rp = vbuf_at((tokens).work, 0)
+                    defaults = [r]
+                    q = rp
+                out += [make_param(nm, ty, defaults, tok_line(tokens, p))]
                 p = q
             else:
                 p += 1
             if is_sym(tokens, p, ","):
                 p += 1
-    return [out, p]
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, p)
+    return out
 
-action parse_routine(tokens, pos):
+action parse_routine(tokens: TokenStream, pos):
     recursion bounded 200
-    ensure len(result) == 2
     let kw = tok_text(tokens, pos)
     let l = tok_line(tokens, pos)
     let name = tok_text(tokens, (pos + 1))
@@ -1940,15 +2250,17 @@ action parse_routine(tokens, pos):
     let bad_params = 0
     if is_sym(tokens, p, "("):
         let pr = parse_params(tokens, (p + 1))
-        params = (pr)[0]
-        p = (pr)[1]
+        let prp = vbuf_at((tokens).work, 0)
+        params = pr
+        p = prp
         if (tok_text(tokens, (p - 1)) != ")"):
             bad_params = 1
     let result = ""
     if is_sym(tokens, p, "-") and is_sym(tokens, (p + 1), ">"):
         let rref = parse_type_ref(tokens, (p + 2))
-        result = (rref)[0]
-        p = (rref)[1]
+        let rrefp = vbuf_at((tokens).work, 0)
+        result = rref
+        p = rrefp
     if is_sym(tokens, p, ":"):
         p += 1
     let br = parse_routine_body(tokens, p)
@@ -1956,11 +2268,12 @@ action parse_routine(tokens, pos):
         return [make_node("UNKNOWN_ITEM", name, "unclosed '(' in parameter list", 0, [none_node(), none_node(), make_node("BLOCK", "", "", 0, [], l)], l), (br)[2]]
     let params_node = make_node("PARAMS", "", "", 0, params, l)
     let contracts_node = make_node("CONTRACTS", "", "", 0, (br)[0], l)
-    return [make_item(kw, name, params_node, contracts_node, result, (br)[1], l), (br)[2]]
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, (br)[2])
+    return make_item(kw, name, params_node, contracts_node, result, (br)[1], l)
 
-action parse_record(tokens, pos):
+action parse_record(tokens: TokenStream, pos):
     recursion bounded 200
-    ensure len(result) == 2
     let l = tok_line(tokens, pos)
     let name = tok_text(tokens, (pos + 1))
     let p = (pos + 2)
@@ -1985,52 +2298,63 @@ action parse_record(tokens, pos):
                 let q = (p + 1)
                 if is_sym(tokens, q, ":"):
                     let fref = parse_type_ref(tokens, (q + 1))
-                    fty = (fref)[0]
-                    q = (fref)[1]
+                    let frefp = vbuf_at((tokens).work, 0)
+                    fty = fref
+                    q = frefp
                 fields += [make_field_def(fname, fty, tok_line(tokens, p))]
                 p = q
             else:
                 p += 1
-    return [make_record_item(name, fields, l), p]
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, p)
+    return make_record_item(name, fields, l)
 
 # test "description": body. Contracts are accepted at the top of the block, so
 # a test can state its precondition with `require` before its statements.
-action parse_test(tokens, pos):
+action parse_test(tokens: TokenStream, pos):
     recursion bounded 200
-    ensure len(result) == 2
     let l = tok_line(tokens, pos)
     let desc = ""
     let p = (pos + 1)
-    let nt = tok(tokens, p)
-    if (nt).kind == "STR":
-        desc = (nt).text
+    if tok_kind(tokens, p) == "STR":
+        desc = tok_text(tokens, p)
         p += 1
     if is_sym(tokens, p, ":"):
         p += 1
     let br = parse_routine_body(tokens, p)
-    return [make_test(desc, (br)[0], (br)[1], l), (br)[2]]
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, (br)[2])
+    return make_test(desc, (br)[0], (br)[1], l)
 
-action parse_when(tokens, pos):
+action parse_when(tokens: TokenStream, pos):
     recursion bounded 200
-    ensure len(result) == 2
     let l = tok_line(tokens, pos)
     let c = parse_expr(tokens, (pos + 1))
-    let p = (c)[1]
+    let cp = vbuf_at((tokens).work, 0)
+    let p = cp
     if is_sym(tokens, p, ":"):
         p += 1
     let b = parse_block(tokens, p)
-    return [make_when((c)[0], (b)[0], l), (b)[1]]
+    let bp = vbuf_at((tokens).work, 0)
+    let pkeep26 = bp
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, pkeep26)
+    return make_when(c, b, l)
 
-action parse_every(tokens, pos):
+action parse_every(tokens: TokenStream, pos):
     recursion bounded 200
-    ensure len(result) == 2
     let l = tok_line(tokens, pos)
     let d = parse_expr(tokens, (pos + 1))
-    let p = (d)[1]
+    let dp = vbuf_at((tokens).work, 0)
+    let p = dp
     if is_sym(tokens, p, ":"):
         p += 1
     let b = parse_block(tokens, p)
-    return [make_every((d)[0], (b)[0], l), (b)[1]]
+    let bp = vbuf_at((tokens).work, 0)
+    let pkeep27 = bp
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, pkeep27)
+    return make_every(d, b, l)
 
 # use "<path>": the loader resolves it; the parser records it so the dual
 # syntax engine and the checker can both see the imports. Three forms share
@@ -2039,9 +2363,8 @@ action parse_every(tokens, pos):
 #   use "./lib.kaze"                  bare (legacy: one shared namespace)
 #   use "std/json" as json            qualified namespace
 #   use { parse, stringify } from "std/json"   selective names
-action parse_use_line(tokens, pos):
+action parse_use_line(tokens: TokenStream, pos):
     recursion bounded 200
-    ensure len(result) == 2
     let l = tok_line(tokens, pos)
     let p = skip_noise(tokens, (pos + 1))
     # Selective form: use { a, b } from "spec"
@@ -2054,11 +2377,10 @@ action parse_use_line(tokens, pos):
                 p += 1
                 done = 1
             else:
-                let t = tok(tokens, p)
-                if (t).kind == "IDENT":
-                    symbols += [make_symbol((t).text, (t).line)]
+                if tok_kind(tokens, p) == "IDENT":
+                    symbols += [make_symbol(tok_text(tokens, p), tok_line(tokens, p))]
                     p += 1
-                elif ((t).kind == "EOF") or (at_end(tokens, p) == 1):
+                elif (tok_kind(tokens, p) == "EOF") or (at_end(tokens, p) == 1):
                     done = 1
                 else:
                     p += 1
@@ -2068,65 +2390,65 @@ action parse_use_line(tokens, pos):
         if is_word(tokens, p, "from"):
             p = skip_noise(tokens, (p + 1))
         let spec = ""
-        let st = tok(tokens, p)
-        if (st).kind == "STR":
-            spec = (st).text
+        if tok_kind(tokens, p) == "STR":
+            spec = tok_text(tokens, p)
             p += 1
-        return [make_use(spec, "", symbols, 2, l), p]
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, p)
+        return make_use(spec, "", symbols, 2, l)
     # String form, with an optional `as alias`.
     let spec = ""
     let alias = ""
-    let t = tok(tokens, p)
-    if (t).kind == "STR":
-        spec = (t).text
+    if tok_kind(tokens, p) == "STR":
+        spec = tok_text(tokens, p)
         p += 1
     if is_word(tokens, p, "as") and (tok_line(tokens, p) == l):
         p = skip_noise(tokens, (p + 1))
-        let a = tok(tokens, p)
-        if (a).kind == "IDENT":
-            alias = (a).text
+        if tok_kind(tokens, p) == "IDENT":
+            alias = tok_text(tokens, p)
             p += 1
     let form = 0
     if alias != "":
         form = 1
-    return [make_use(spec, alias, [], form, l), p]
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, p)
+    return make_use(spec, alias, [], form, l)
 
-action parse_needs(tokens, pos):
+action parse_needs(tokens: TokenStream, pos):
     recursion bounded 200
-    ensure len(result) == 2
     let p = (pos + 1)
     if is_sym(tokens, p, ":"):
         p += 1
     let out = []
     let done = 0
     while done == 0 bounded 100000:
-        let t = tok(tokens, p)
-        if (t).kind == "IDENT":
-            out += [make_node("NEED", (t).text, "", 0, [], (t).line)]
+        if tok_kind(tokens, p) == "IDENT":
+            out += [make_node("NEED", tok_text(tokens, p), "", 0, [], tok_line(tokens, p))]
             p += 1
         elif is_sym(tokens, p, ","):
             p += 1
         else:
             done = 1
-    return [out, p]
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, p)
+    return out
 
-action parse_program(tokens):
+action parse_program(tokens: TokenStream):
     recursion bounded 200
     let uses = []
     let needs = []
     let items = []
     let config = []
     let p = 0
-    let len = len(tokens)
+    let len = tok_count(tokens)
     let pdepth = 0
     let di = 0
     while di < len bounded 1000000:
-        let dt = tok(tokens, di)
-        if (((dt).kind == "SYM") and (((dt).text == "(") or ((dt).text == "["))):
+        if ((tok_kind(tokens, di) == "SYM") and ((tok_text(tokens, di) == "(") or (tok_text(tokens, di) == "["))):
             pdepth += 1
             if pdepth > 256:
-                return make_program(uses, needs, [make_node("UNKNOWN_ITEM", "expression", "nested more than 256 levels", 0, [none_node(), none_node(), make_node("BLOCK", "", "", 0, [], (dt).line)], (dt).line)], config)
-        elif (((dt).kind == "SYM") and (((dt).text == ")") or ((dt).text == "]")) and (pdepth > 0)):
+                return make_program(uses, needs, [make_node("UNKNOWN_ITEM", "expression", "nested more than 256 levels", 0, [none_node(), none_node(), make_node("BLOCK", "", "", 0, [], tok_line(tokens, di))], tok_line(tokens, di))], config)
+        elif ((tok_kind(tokens, di) == "SYM") and ((tok_text(tokens, di) == ")") or (tok_text(tokens, di) == "]")) and (pdepth > 0)):
             pdepth -= 1
         di += 1
     let done = 0
@@ -2135,81 +2457,90 @@ action parse_program(tokens):
         if p >= len:
             done = 1
         else:
-            let t = tok(tokens, p)
-            let k = (t).kind
-            let w = (t).text
+            let k = tok_kind(tokens, p)
+            let w = tok_text(tokens, p)
             if k == "EOF":
                 done = 1
             elif (k == "IDENT") and (w == "use"):
                 let r = parse_use_line(tokens, p)
-                uses += [(r)[0]]
-                p = (r)[1]
+                let rp = vbuf_at((tokens).work, 0)
+                uses += [r]
+                p = rp
             elif (k == "IDENT") and (w == "pub"):
                 # pub record ... / pub action ... / pub routine ...
                 # Visibility is an item flag, so the rest of the parser
                 # and every backend see the same node shape.
                 let q = (p + 1)
-                let nk = tok(tokens, q)
-                let nw = (nk).text
+                let nw = tok_text(tokens, q)
                 let handled = 0
-                if ((nk).kind == "IDENT") and (nw == "record"):
+                if (tok_kind(tokens, q) == "IDENT") and (nw == "record"):
                     let r = parse_record(tokens, q)
-                    items += [with_pub((r)[0], 1)]
-                    p = (r)[1]
+                    let rp = vbuf_at((tokens).work, 0)
+                    items += [with_pub(r, 1)]
+                    p = rp
                     handled = 1
-                if ((nk).kind == "IDENT") and ((nw == "action") or (nw == "routine") or (nw == "func") or (nw == "check") or (nw == "filter") or (nw == "fiber")):
+                if (tok_kind(tokens, q) == "IDENT") and ((nw == "action") or (nw == "routine") or (nw == "func") or (nw == "check") or (nw == "filter") or (nw == "fiber")):
                     let r = parse_routine(tokens, q)
-                    items += [with_pub((r)[0], 1)]
-                    p = (r)[1]
+                    let rp = vbuf_at((tokens).work, 0)
+                    items += [with_pub(r, 1)]
+                    p = rp
                     handled = 1
-                if ((nk).kind == "IDENT") and (nw == "test"):
+                if (tok_kind(tokens, q) == "IDENT") and (nw == "test"):
                     let r = parse_test(tokens, q)
-                    items += [(r)[0]]
-                    p = (r)[1]
+                    let rp = vbuf_at((tokens).work, 0)
+                    items += [r]
+                    p = rp
                     handled = 1
-                if ((nk).kind == "IDENT") and (nw == "when"):
+                if (tok_kind(tokens, q) == "IDENT") and (nw == "when"):
                     let r = parse_when(tokens, q)
-                    items += [with_pub((r)[0], 1)]
-                    p = (r)[1]
+                    let rp = vbuf_at((tokens).work, 0)
+                    items += [with_pub(r, 1)]
+                    p = rp
                     handled = 1
-                if ((nk).kind == "IDENT") and (nw == "every"):
+                if (tok_kind(tokens, q) == "IDENT") and (nw == "every"):
                     let r = parse_every(tokens, q)
-                    items += [with_pub((r)[0], 1)]
-                    p = (r)[1]
+                    let rp = vbuf_at((tokens).work, 0)
+                    items += [with_pub(r, 1)]
+                    p = rp
                     handled = 1
                 if handled == 0:
                     p += 1
             elif (k == "IDENT") and (w == "needs"):
                 let r = parse_needs(tokens, p)
-                needs += (r)[0]
-                p = (r)[1]
+                let rp = vbuf_at((tokens).work, 0)
+                needs += r
+                p = rp
             elif (k == "IDENT") and (w == "record"):
                 let r = parse_record(tokens, p)
-                items += [(r)[0]]
-                p = (r)[1]
+                let rp = vbuf_at((tokens).work, 0)
+                items += [r]
+                p = rp
             elif (k == "IDENT") and ((w == "action") or (w == "routine") or (w == "func") or (w == "check") or (w == "filter") or (w == "fiber")):
                 let r = parse_routine(tokens, p)
-                items += [(r)[0]]
-                p = (r)[1]
+                let rp = vbuf_at((tokens).work, 0)
+                items += [r]
+                p = rp
             elif (k == "IDENT") and (w == "test"):
                 let r = parse_test(tokens, p)
-                items += [(r)[0]]
-                p = (r)[1]
+                let rp = vbuf_at((tokens).work, 0)
+                items += [r]
+                p = rp
             elif (k == "IDENT") and (w == "when"):
                 let r = parse_when(tokens, p)
-                items += [(r)[0]]
-                p = (r)[1]
+                let rp = vbuf_at((tokens).work, 0)
+                items += [r]
+                p = rp
             elif (k == "IDENT") and (w == "every"):
                 let r = parse_every(tokens, p)
-                items += [(r)[0]]
-                p = (r)[1]
+                let rp = vbuf_at((tokens).work, 0)
+                items += [r]
+                p = rp
             elif (k == "IDENT") and (w == "tasks"):
                 let q = (p + 1)
                 if is_word(tokens, q, "bounded"):
                     q += 1
-                let bt = tok(tokens, q)
-                if (bt).kind == "NUM":
-                    config += [make_tasks_bound((bt).text, (bt).line)]
+                if tok_kind(tokens, q) == "NUM":
+                    config += [make_tasks_bound(tok_text(tokens, q), tok_line(tokens, q))]
                     p = (q + 1)
                 else:
                     p += 1
@@ -2425,6 +2756,22 @@ action pure_builtin(name):
     # tensor_step() releases the derived tensors of one training step. It is a
     # statement, and it answers 0 like every other value-free builtin.
     if name == "tensor_step":
+        return 1
+    # Phase-arena boundaries: a compiler pass lowers one routine, renders it and
+    # releases the scratch before the next one starts. Pure in the language sense:
+    # neither reads nor writes a program value.
+    if (name == "scratch_begin") or (name == "scratch_end"):
+        return 1
+    # A growable buffer: an opaque handle whose bytes the runtime appends to in
+    # place. Pure in the same sense as the phase boundaries -- it allocates, it
+    # does not reach outside the process.
+    if (name == "buf_new") or (name == "buf_add") or (name == "buf_text") or (name == "buf_len") or (name == "buf_clear"):
+        return 1
+    if (name == "vbuf_new") or (name == "vbuf_add") or (name == "vbuf_list") or (name == "vbuf_len") or (name == "vbuf_clear") or (name == "vbuf_at") or (name == "vbuf_reserve") or (name == "nums_new") or (name == "nums_reserve") or (name == "nums_add") or (name == "nums_at") or (name == "nums_len"):
+        return 1
+    # A window into a string: a value like any other text, but it shares the
+    # source's bytes instead of copying them.
+    if name == "slice":
         return 1
     if (name == "model_open") or (name == "model_forward"):
         return 1
@@ -3048,13 +3395,29 @@ action check_stmts(stmts, names, facts, items, needs, open, diags):
 # ── recursion cycles ───────────────────────────────────────────────────
 
 action calls_in_expr(e: AstNode, out):
-    recursion bounded 200
+    # A worklist, not a recursive accumulator: a list threaded through a call is
+    # not provably append-only, so every step copied the whole accumulator (27 MB
+    # on this compiler's own monolith). Both lists here are plain locals that only
+    # grow, which the planner can do in place.
     let acc = out
-    if (e).kind == "CALL":
-        if has_dot((e).name) == 0:
-            acc += [(e).name]
-    for c in (e).children:
-        acc = calls_in_expr(c, acc)
+    let stack = []
+    stack += [e]
+    # A forward cursor over an append-only list, with the length kept in a scalar
+    # so the loop condition never reads the list itself: every node is visited
+    # once and no step copies the stack. (The earlier backward cursor read
+    # stack[top] and then decremented, so the children pushed inside the body
+    # were never reached and the walk saw exactly one node.)
+    let cursor = 0
+    let limit = len(stack)
+    while cursor < limit bounded 10000000:
+        let n = ((stack)[cursor] otherwise none_node())
+        cursor += 1
+        if (n).kind == "CALL":
+            if has_dot((n).name) == 0:
+                acc += [(n).name]
+        for c in (n).children:
+            stack += [c]
+            limit += 1
     return acc
 
 action calls_in_stmt_blocks(s: AstNode, out):
@@ -3136,15 +3499,16 @@ action reaches(start_idx, target_idx, froms, tos):
     let visited = []
     let found = 0
     let fuel = 0
-    # The stack is only ever appended to and read from its end, so it is walked
-    # with an index: the list grows in place and no step copies it. Popping by
-    # rebuilding the list (drop_last) cost a copy per node, which was 19 MB and
-    # 690,000 allocations on this compiler's own monolith.
-    let top = len(stack) - 1
-    while (top >= 0) and (found == 0) and (fuel < 100000) bounded 100000:
+    # The stack is only ever appended to, so it is walked with a forward cursor
+    # and a scalar limit: the list grows in place and no step copies it. Popping
+    # by rebuilding the list (drop_last) cost a copy per node, which was 19 MB
+    # and 690,000 allocations on this compiler's own monolith.
+    let cursor = 0
+    let limit = len(stack)
+    while (cursor < limit) and (found == 0) and (fuel < 100000) bounded 100000:
         fuel += 1
-        let cur = ((stack)[top] otherwise (0 - 1))
-        top -= 1
+        let cur = ((stack)[cursor] otherwise (0 - 1))
+        cursor += 1
         if cur == target_idx:
             found = 1
         elif list_has(visited, cur) == 0:
@@ -3157,6 +3521,7 @@ action reaches(start_idx, target_idx, froms, tos):
                 # compiler's own monolith.
                 if (list_has(visited, c) == 0) and (list_has(stack, c) == 0):
                     stack += [c]
+                    limit += 1
     return found
 
 action recursion_bound_of(item: AstNode):
@@ -3263,21 +3628,29 @@ action calls_reach_capability(call_names, items, depth) -> num:
             return 1
         let callee = routine_named(items, nm)
         if ((callee).kind != "NONE") and ((callee).kind != "RECORD"):
-            let inner = call_names_of(collect_kind(child_at(callee, 2), "CALL", [], 0))
+            let inner = call_names_of(collect_kind_list(child_at(callee, 2), "CALL"))
             if calls_reach_capability(inner, items, (depth + 1)) == 1:
                 return 1
     return 0
 
 # Every node of a given kind inside an item body, wherever it sits.
-action collect_kind(n: AstNode, want, out, depth) -> list:
+# The list form: one buffer, materialised once.
+action collect_kind_list(n: AstNode, want) -> list:
+    let buf = vbuf_new()
+    collect_kind(n, want, buf, 0)
+    return vbuf_list(buf)
+
+action collect_kind(n: AstNode, want, out, depth):
     recursion bounded 64
-    let acc = out
     if depth < 60:
         if (n).kind == want:
-            acc += [n]
+            # Into a buffer, not a list: a list is a value, so appending through
+            # this recursion copied the accumulator once per match, and the
+            # concurrency pass collects every call in every body.
+            vbuf_add(out, n)
         for c in (n).children:
-            acc = collect_kind(c, want, acc, (depth + 1))
-    return acc
+            collect_kind(c, want, out, (depth + 1))
+    return 0
 
 action fiber_declared(items, name) -> num:
     let it = routine_named(items, name)
@@ -3294,10 +3667,10 @@ action concurrency_diags_item(item: AstNode, items) -> list:
     recursion bounded 64
     let out = []
     let body = body_of(item)
-    let yields = collect_kind(body, "YIELD", [], 0)
-    let spawns = collect_kind(body, "SPAWN", [], 0)
+    let yields = collect_kind_list(body, "YIELD")
+    let spawns = collect_kind_list(body, "SPAWN")
     # every call in the body, dotted capability calls included
-    let calls = call_names_of(collect_kind(body, "CALL", [], 0))
+    let calls = call_names_of(collect_kind_list(body, "CALL"))
     # (a) a yield suspends the fiber that owns it; nothing else can suspend.
     if (item).kind != "FIBER":
         for y in yields:
@@ -3946,6 +4319,48 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
         return [["list"], ((rx)[1] otherwise ""), ((rx)[2] otherwise "")]
     if name == "cli_text":
         return [["text"], binds, diags]
+    if (name == "buf_new") or (name == "buf_clear"):
+        return [["buf"], binds, diags]
+    if name == "buf_add":
+        let rb0 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        let rb1 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [["buf"], ((rb1)[1] otherwise binds), ((rb1)[2] otherwise diags)]
+    if (name == "buf_text") or (name == "buf_len"):
+        let rb2 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        if name == "buf_text":
+            return [["text"], ((rb2)[1] otherwise binds), ((rb2)[2] otherwise diags)]
+        return [["num"], ((rb2)[1] otherwise binds), ((rb2)[2] otherwise diags)]
+    if (name == "vbuf_new") or (name == "vbuf_clear"):
+        return [["num"], binds, diags]
+    if name == "vbuf_add":
+        let rb3 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        let rb4 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [["num"], ((rb4)[1] otherwise binds), ((rb4)[2] otherwise diags)]
+    if name == "vbuf_list":
+        let rb5 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        return [["list"], ((rb5)[1] otherwise binds), ((rb5)[2] otherwise diags)]
+    if name == "slice":
+        let rs0 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        let rs1 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        let rs2 = infer_expr(child_at(e, 2), env, binds, items, diags)
+        return [["text"], ((rs2)[1] otherwise binds), ((rs2)[2] otherwise diags)]
+    if (name == "nums_new") or (name == "nums_len"):
+        return [["num"], binds, diags]
+    if (name == "nums_reserve") or (name == "nums_add") or (name == "nums_at"):
+        let rn0 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        let rn1 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [["num"], ((rn1)[1] otherwise binds), ((rn1)[2] otherwise diags)]
+    if name == "vbuf_reserve":
+        let rr0 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        let rr1 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [["num"], ((rr1)[1] otherwise binds), ((rr1)[2] otherwise diags)]
+    if name == "vbuf_at":
+        let rv0 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        let rv1 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [["num"], ((rv1)[1] otherwise binds), ((rv1)[2] otherwise diags)]
+    if name == "vbuf_len":
+        let rb6 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        return [["num"], ((rb6)[1] otherwise binds), ((rb6)[2] otherwise diags)]
     if name == "model_open":
         return [["model"], binds, diags]
     if name == "model_forward":
@@ -4098,15 +4513,17 @@ action collect_call_names(items: list) -> list:
     let stack = []
     for item in items:
         stack += [item]
-    let top = len(stack) - 1
-    while top >= 0 bounded 10000000:
-        let n = ((stack)[top] otherwise none_node())
-        top -= 1
+    let cursor = 0
+    let limit = len(stack)
+    while cursor < limit bounded 10000000:
+        let n = ((stack)[cursor] otherwise none_node())
+        cursor += 1
         if (n).kind == "CALL":
             if has_dot((n).name) == 0:
                 out += [(n).name]
         for c in (n).children:
             stack += [c]
+            limit += 1
     return out
 
 action tensor_diags(items: list, need_list: list) -> list:
@@ -5711,8 +6128,7 @@ action m_sexpr(tokens, pos):
     recursion bounded 200
     ensure len(result) == 2
     let p = skip_nl(tokens, pos)
-    let t = tok(tokens, p)
-    if (((t).kind == "SYM") and ((t).text == "(")):
+    if ((tok_kind(tokens, p) == "SYM") and (tok_text(tokens, p) == "(")):
         let kids = []
         let q = (p + 1)
         let done = 0
@@ -5729,10 +6145,10 @@ action m_sexpr(tokens, pos):
                 let r = m_sexpr(tokens, q)
                 kids += [(r)[0]]
                 q = (r)[1]
-        return [make_node("L", "", "", 0, kids, (t).line), q]
-    if (t).kind == "STR":
-        return [make_node("S", "", (t).text, 0, [], (t).line), (p + 1)]
-    return [make_node("A", (t).text, "", 0, [], (t).line), (p + 1)]
+        return [make_node("L", "", "", 0, kids, tok_line(tokens, p)), q]
+    if tok_kind(tokens, p) == "STR":
+        return [make_node("S", "", tok_text(tokens, p), 0, [], tok_line(tokens, p)), (p + 1)]
+    return [make_node("A", tok_text(tokens, p), "", 0, [], tok_line(tokens, p)), (p + 1)]
 
 action lower_expr(form: AstNode):
     recursion bounded 200
@@ -6467,8 +6883,14 @@ action emit_machine2(prog: AstNode):
     for c in program_config(prog):
         if (c).kind == "TASKS_BOUND":
             out = (out + "(tasks " + (c).val_str + ")\n")
+    # One item at a time, in a phase: the machine emitter builds an item's text
+    # as the program text grows, and the intermediate concatenations of a large
+    # routine are what make emitting a program cost the sum of its routines.
     for item in program_items(prog):
-        out += emit_item_m2(item, 1)
+        scratch_begin()
+        let piece = emit_item_m2(item, 1)
+        scratch_end()
+        out += piece
     let _kzret13 = m2_close_last(out, ")")
     return _kzret13
 
@@ -8190,7 +8612,11 @@ record IRGen:
     label: num
     slots: list
     env: list
-    body: list
+    # The value buffer that collects this routine's instructions. A list here
+    # made every push copy the chunk the instruction landed in: 3.1 million
+    # pushes, 202 MB, and the largest routine's churn set the peak of every
+    # IR-emitting command.
+    body: num
     errors: list
     ret: str
     sigs: list
@@ -8274,7 +8700,7 @@ action ir_tune(g: IRGen, temp, label, slots, env, body, errors) -> IRGen:
     return IRGen(temp: temp, label: label, slots: slots, env: env, body: body, errors: errors, ret: (g).ret, sigs: (g).sigs, loops: (g).loops)
 
 action ir_gen_new(env, ret, sigs) -> IRGen:
-    return IRGen(temp: 0, label: 0, slots: [], env: env, body: [], errors: [], ret: ret, sigs: sigs, loops: [])
+    return IRGen(temp: 0, label: 0, slots: [], env: env, body: vbuf_new(), errors: [], ret: ret, sigs: sigs, loops: [])
 
 action ir_expr(op, dst, a, b, c) -> IRInstr:
     return IRInstr(op: op, dst: dst, a: a, b: b, c: c)
@@ -8292,27 +8718,14 @@ action ir_label(g: IRGen) -> list:
 # of N instructions costs O(N/64) copies instead of the O(N) a flat append pays.
 # The flat body is materialised once, when the IRFunc is built, which keeps every
 # later pass reading a plain list.
-action ir_body_push(chunks, ins) -> list:
-    let n = len(chunks)
-    if n == 0:
-        return [[ins]]
-    let last = ((chunks)[(n - 1)] otherwise [])
-    if len(last) >= 64:
-        return (chunks + [[ins]])
-    let out = []
-    let i = 0
-    while i < (n - 1) bounded 1000000:
-        out += [((chunks)[i] otherwise [])]
-        i += 1
-    out += [(last + [ins])]
-    return out
+action ir_body_push(chunks, ins) -> num:
+    # Appending an instruction is a store into the buffer, not a copy of the
+    # chunk it lands in.
+    return vbuf_add(chunks, ins)
 
 action ir_body_flat(chunks) -> list:
-    let out = []
-    for ch in chunks:
-        for ins in ch:
-            out += [ins]
-    return out
+    # One allocation of exactly the right size, once, at the end of the routine.
+    return vbuf_list(chunks)
 
 action ir_emit(g: IRGen, op, dst, a, b, c) -> IRGen:
     return ir_tune(g, (g).temp, (g).label, (g).slots, (g).env, ir_body_push((g).body, ir_expr(op, dst, a, b, c)), (g).errors)
@@ -9118,6 +9531,146 @@ action ir_lower_call(e: AstNode, g: IRGen, items, want) -> list:
         let g2 = ((t)[0] otherwise g1)
         let dst = ((t)[1] otherwise "")
         return [ir_emit(g2, "rt:kaze_native_clock_monotonic_ns", dst, "", "f64", ""), dst, "f64"]
+    # A phase boundary is a runtime call, not an operation: the backends that do
+    # not have an arena still have to lower a compiler that uses phases.
+    if (name == "scratch_begin") and (len((e).children) == 0):
+        let t = ir_temp(g1)
+        let g2 = ((t)[0] otherwise g1)
+        let dst = ((t)[1] otherwise "")
+        return [ir_emit(g2, "rt:kz_scratch_begin", dst, "", "f64", ""), dst, "f64"]
+    if (name == "scratch_end") and (len((e).children) == 0):
+        let t = ir_temp(g1)
+        let g2 = ((t)[0] otherwise g1)
+        let dst = ((t)[1] otherwise "")
+        return [ir_emit(g2, "rt:kz_scratch_end", dst, "", "f64", ""), dst, "f64"]
+    # The growable buffer: an opaque handle, so it lowers to a runtime call and
+    # every backend that links the runtime has it.
+    if (name == "buf_new") and (len((e).children) == 0):
+        let bt0 = ir_temp(g1)
+        let bg0 = ((bt0)[0] otherwise g1)
+        let bd0 = ((bt0)[1] otherwise "")
+        return [ir_emit(bg0, "rt:kz_buf_new", bd0, "", "val", ""), bd0, "val"]
+    if ((name == "buf_text") or (name == "buf_len") or (name == "buf_clear")) and (len((e).children) == 1):
+        let ba = ir_lower_expr(child_at(e, 0), g1, items, "val")
+        g1 = ((ba)[0] otherwise g1)
+        let bc = ir_coerce(g1, ((ba)[1] otherwise ""), ((ba)[2] otherwise ""), "val")
+        g1 = ((bc)[0] otherwise g1)
+        let bt1 = ir_temp(g1)
+        let bg1 = ((bt1)[0] otherwise g1)
+        let bd1 = ((bt1)[1] otherwise "")
+        let bty = "val"
+        if name == "buf_text":
+            bty = "str"
+        if name == "buf_len":
+            bty = "f64"
+        return [ir_emit(bg1, ("rt:kz_" + name), bd1, "", bty, ("val:" + ((bc)[1] otherwise ""))), bd1, bty]
+    if (name == "buf_add") and (len((e).children) == 2):
+        let ba1 = ir_lower_expr(child_at(e, 0), g1, items, "val")
+        g1 = ((ba1)[0] otherwise g1)
+        let bc1 = ir_coerce(g1, ((ba1)[1] otherwise ""), ((ba1)[2] otherwise ""), "val")
+        g1 = ((bc1)[0] otherwise g1)
+        let bb1 = ir_lower_expr(child_at(e, 1), g1, items, "val")
+        g1 = ((bb1)[0] otherwise g1)
+        let bc2 = ir_coerce(g1, ((bb1)[1] otherwise ""), ((bb1)[2] otherwise ""), "val")
+        g1 = ((bc2)[0] otherwise g1)
+        let bt2 = ir_temp(g1)
+        let bg2 = ((bt2)[0] otherwise g1)
+        let bd2 = ((bt2)[1] otherwise "")
+        return [ir_emit(bg2, "rt:kz_buf_add", bd2, "", "val", ("val:" + ((bc1)[1] otherwise "") + " val:" + ((bc2)[1] otherwise ""))), bd2, "val"]
+    if (name == "slice") and (len((e).children) == 3):
+        let sa = ir_lower_expr(child_at(e, 0), g1, items, "val")
+        g1 = ((sa)[0] otherwise g1)
+        let sc = ir_coerce(g1, ((sa)[1] otherwise ""), ((sa)[2] otherwise ""), "val")
+        g1 = ((sc)[0] otherwise g1)
+        let sb = ir_lower_expr(child_at(e, 1), g1, items, "f64")
+        g1 = ((sb)[0] otherwise g1)
+        let sc2 = ir_coerce(g1, ((sb)[1] otherwise ""), ((sb)[2] otherwise ""), "f64")
+        g1 = ((sc2)[0] otherwise g1)
+        let scc = ir_lower_expr(child_at(e, 2), g1, items, "f64")
+        g1 = ((scc)[0] otherwise g1)
+        let sc3 = ir_coerce(g1, ((scc)[1] otherwise ""), ((scc)[2] otherwise ""), "f64")
+        g1 = ((sc3)[0] otherwise g1)
+        let st1 = ir_temp(g1)
+        let sg1 = ((st1)[0] otherwise g1)
+        let sd1 = ((st1)[1] otherwise "")
+        return [ir_emit(sg1, "rt:kz_str_span", sd1, "", "str", ("val:" + ((sc)[1] otherwise "") + " f64:" + ((sc2)[1] otherwise "") + " f64:" + ((sc3)[1] otherwise ""))), sd1, "str"]
+    if (name == "vbuf_new") and (len((e).children) == 0):
+        let vt0 = ir_temp(g1)
+        let vg0 = ((vt0)[0] otherwise g1)
+        let vd0 = ((vt0)[1] otherwise "")
+        return [ir_emit(vg0, "rt:kz_vbuf_new", vd0, "", "val", ""), vd0, "val"]
+    if ((name == "vbuf_list") or (name == "vbuf_len") or (name == "vbuf_clear")) and (len((e).children) == 1):
+        let va = ir_lower_expr(child_at(e, 0), g1, items, "val")
+        g1 = ((va)[0] otherwise g1)
+        let vc = ir_coerce(g1, ((va)[1] otherwise ""), ((va)[2] otherwise ""), "val")
+        g1 = ((vc)[0] otherwise g1)
+        let vt1 = ir_temp(g1)
+        let vg1 = ((vt1)[0] otherwise g1)
+        let vd1 = ((vt1)[1] otherwise "")
+        let vty = "val"
+        if name == "vbuf_list":
+            # vbuf_list already enters the runtime as a val, like vbuf_new and
+            # vbuf_add. Typing it as "list" made the emitter declare a void.
+            vty = "val"
+        if name == "vbuf_len":
+            vty = "f64"
+        return [ir_emit(vg1, ("rt:kz_" + name), vd1, "", vty, ("val:" + ((vc)[1] otherwise ""))), vd1, vty]
+    # Every numeric buffer builtin lowers the same way: each argument as a value,
+    # one runtime call, one result.
+    if (name == "nums_new") or (name == "nums_reserve") or (name == "nums_add") or (name == "nums_at") or (name == "nums_len"):
+        let nargc = len((e).children)
+        let nargtext = ""
+        let nai = 0
+        while nai < nargc bounded 8:
+            let nax = ir_lower_expr(child_at(e, nai), g1, items, "val")
+            g1 = ((nax)[0] otherwise g1)
+            let nac = ir_coerce(g1, ((nax)[1] otherwise ""), ((nax)[2] otherwise ""), "val")
+            g1 = ((nac)[0] otherwise g1)
+            nargtext = (nargtext + " val:" + ((nac)[1] otherwise ""))
+            nai += 1
+        let nnt = ir_temp(g1)
+        let ng2 = ((nnt)[0] otherwise g1)
+        let ndd = ((nnt)[1] otherwise "")
+        return [ir_emit(ng2, ("rt:kz_" + name), ndd, "", "val", nargtext), ndd, "val"]
+    if (name == "vbuf_reserve") and (len((e).children) == 2):
+        let vq0 = ir_lower_expr(child_at(e, 0), g1, items, "val")
+        g1 = ((vq0)[0] otherwise g1)
+        let vqc0 = ir_coerce(g1, ((vq0)[1] otherwise ""), ((vq0)[2] otherwise ""), "val")
+        g1 = ((vqc0)[0] otherwise g1)
+        let vq1 = ir_lower_expr(child_at(e, 1), g1, items, "f64")
+        g1 = ((vq1)[0] otherwise g1)
+        let vqc1 = ir_coerce(g1, ((vq1)[1] otherwise ""), ((vq1)[2] otherwise ""), "f64")
+        g1 = ((vqc1)[0] otherwise g1)
+        let vqt = ir_temp(g1)
+        let vqg = ((vqt)[0] otherwise g1)
+        let vqd = ((vqt)[1] otherwise "")
+        return [ir_emit(vqg, "rt:kz_vbuf_reserve", vqd, "", "val", ("val:" + ((vqc0)[1] otherwise "") + " f64:" + ((vqc1)[1] otherwise ""))), vqd, "val"]
+    if (name == "vbuf_at") and (len((e).children) == 2):
+        let va0 = ir_lower_expr(child_at(e, 0), g1, items, "val")
+        g1 = ((va0)[0] otherwise g1)
+        let vc0 = ir_coerce(g1, ((va0)[1] otherwise ""), ((va0)[2] otherwise ""), "val")
+        g1 = ((vc0)[0] otherwise g1)
+        let va1 = ir_lower_expr(child_at(e, 1), g1, items, "f64")
+        g1 = ((va1)[0] otherwise g1)
+        let vc1b = ir_coerce(g1, ((va1)[1] otherwise ""), ((va1)[2] otherwise ""), "f64")
+        g1 = ((vc1b)[0] otherwise g1)
+        let vt0 = ir_temp(g1)
+        let vg0b = ((vt0)[0] otherwise g1)
+        let vd0b = ((vt0)[1] otherwise "")
+        return [ir_emit(vg0b, "rt:kz_vbuf_at", vd0b, "", "val", ("val:" + ((vc0)[1] otherwise "") + " f64:" + ((vc1b)[1] otherwise ""))), vd0b, "val"]
+    if (name == "vbuf_add") and (len((e).children) == 2):
+        let va1 = ir_lower_expr(child_at(e, 0), g1, items, "val")
+        g1 = ((va1)[0] otherwise g1)
+        let vc1 = ir_coerce(g1, ((va1)[1] otherwise ""), ((va1)[2] otherwise ""), "val")
+        g1 = ((vc1)[0] otherwise g1)
+        let vb1 = ir_lower_expr(child_at(e, 1), g1, items, "val")
+        g1 = ((vb1)[0] otherwise g1)
+        let vc2 = ir_coerce(g1, ((vb1)[1] otherwise ""), ((vb1)[2] otherwise ""), "val")
+        g1 = ((vc2)[0] otherwise g1)
+        let vt2 = ir_temp(g1)
+        let vg2 = ((vt2)[0] otherwise g1)
+        let vd2 = ((vt2)[1] otherwise "")
+        return [ir_emit(vg2, "rt:kz_vbuf_add", vd2, "", "val", ("val:" + ((vc1)[1] otherwise "") + " val:" + ((vc2)[1] otherwise ""))), vd2, "val"]
     if (name == "clock_utc_seconds") and (len((e).children) == 0):
         let t = ir_temp(g1)
         let g2 = ((t)[0] otherwise g1)
@@ -9386,16 +9939,24 @@ action ir_lower_stmt(s: AstNode, g: IRGen, items) -> list:
         let g2 = ir_emit(g1, "load", slotv, slot, "", "")
         let lc = ir_coerce(g2, slotv, want, "val")
         let g3 = ((lc)[0] otherwise g2)
-        let r = ir_lower_expr(child_at(s, 0), g3, items, "val")
-        let g4 = ((r)[0] otherwise g3)
-        let rc = ir_coerce(g4, ((r)[1] otherwise ""), ((r)[2] otherwise ""), "val")
-        let g5 = ((rc)[0] otherwise g4)
-        let ar = ir_temp(g5)
-        let g6 = ((ar)[0] otherwise g5)
-        let added = ((ar)[1] otherwise "")
-        let g7 = ir_emit(g6, "val_add_own", added, ((lc)[1] otherwise ""), ((rc)[1] otherwise ""), "")
-        let bc = ir_coerce(g7, added, "val", want)
-        let g8 = ((bc)[0] otherwise g7)
+        # The rewrite stores one child per added operand, exactly as the C99
+        # emitter's `for part in (stmt).children` does. Lowering only child 0
+        # silently dropped every operand after the first: `out = out + a + b`
+        # appended a and lost b in the native backend.
+        let acc = ((lc)[1] otherwise "")
+        let gg = g3
+        for part in (s).children:
+            let r = ir_lower_expr(part, gg, items, "val")
+            let g4 = ((r)[0] otherwise gg)
+            let rc = ir_coerce(g4, ((r)[1] otherwise ""), ((r)[2] otherwise ""), "val")
+            let g5 = ((rc)[0] otherwise g4)
+            let ar = ir_temp(g5)
+            let g6 = ((ar)[0] otherwise g5)
+            let added = ((ar)[1] otherwise "")
+            gg = ir_emit(g6, "val_add_own", added, acc, ((rc)[1] otherwise ""), "")
+            acc = added
+        let bc = ir_coerce(gg, acc, "val", want)
+        let g8 = ((bc)[0] otherwise gg)
         return [ir_emit(g8, "store", "", slot, ((bc)[1] otherwise ""), ""), 0]
     if k == "SET":
         let want = ir_env_get((g).env, (s).name)
@@ -9825,6 +10386,73 @@ action ir_func_named(funcs, name: text) -> IRFunc:
 
 # ── textual form (for diagnostics and the report) ───────────────────────
 
+action ir_render_func(f: IRFunc) -> text:
+    let out = ""
+    let ps = ""
+    for p in (f).params:
+        if ps != "":
+            ps += " "
+        ps = (ps + ((p)[0] otherwise "") + ":" + ((p)[1] otherwise ""))
+    out = (out + "func " + (f).name + "(" + ps + ") -> " + (f).ret + " {\n")
+    for s in (f).slots:
+        out = (out + "  slot " + ((s)[0] otherwise "") + " : " + ((s)[1] otherwise "") + "\n")
+    for ins in (f).body:
+        out = (out + "  " + (ins).op)
+        if (ins).dst != "":
+            out = (out + " " + (ins).dst)
+        if (ins).a != "":
+            out = (out + " " + (ins).a)
+        if (ins).b != "":
+            out = (out + " " + (ins).b)
+        if (ins).c != "":
+            out = (out + " " + (ins).c)
+        out += "\n"
+    out += "}\n"
+    return out
+
+# Render the whole program one routine at a time. The lowering of a routine
+# builds its whole instruction list, and the body of a large program is hundreds
+# of megabytes of records, so materialising every routine before printing any of
+# them made the peak the sum over the program. A phase per routine keeps the peak
+# at one routine's IR plus the text already rendered, which is the only part that
+# has to survive. Output is byte-identical to ir_render(ir_lower_program(p)):
+# errors first, in item order, then the functions in item order.
+action ir_render_phase(prog: AstNode) -> text:
+    recursion bounded 32
+    let items = program_items(prog)
+    let sigs = ir_collect_sigs(items)
+    let reachable = ir_reachable_actions(items)
+    let head = ""
+    let body = ""
+    let seen = []
+    for item in items:
+        if (item).kind == "ACTION":
+            let skip = 0
+            if len(reachable) > 0:
+                skip = 1
+                for r in reachable:
+                    if r == (item).name:
+                        skip = 0
+            if skip == 0:
+                scratch_begin()
+                let r = ir_lower_func(item, items, sigs)
+                scratch_end()
+                for e in ((r)[1] otherwise []):
+                    head += ("error: " + e + "\n")
+                for f in ((r)[0] otherwise []):
+                    let nm = ((f).name + "")
+                    # Index reads cannot keep the buffer, so the duplicate scan is
+                    # written as one: the list of names then grows in place instead
+                    # of being copied once per routine.
+                    let si = 0
+                    while si < len(seen) bounded 1000000:
+                        if ((seen)[si] otherwise "") == nm:
+                            head += ("error: E_KAZE_IR_INVALID: duplicate routine '" + nm + "'\n")
+                        si += 1
+                    seen += [nm]
+                    body += ir_render_func(f)
+    return (head + body)
+
 action ir_render(prog: IRProgram) -> text:
     let out = ""
     for e in (prog).errors:
@@ -10253,12 +10881,43 @@ action qbe_zero(t: text) -> text:
 action qbe_sanitize(n: text) -> text:
     let out = ""
     let i = 0
-    while i < len(n) bounded 256:
+    while i < len(n) bounded 1000000:
         let ch = ((n)[i] otherwise "")
         if ((ch >= "a") and (ch <= "z")) or ((ch >= "A") and (ch <= "Z")) or ((ch >= "0") and (ch <= "9")) or (ch == "_"):
             out += ch
         else:
             out += "_"
+        i += 1
+    return qbe_short(out, n)
+
+# QBE stores every identifier in a char[80] and refuses anything longer. A Kaze
+# name can be longer than that, so shorten it deterministically: the first 40
+# characters plus two independent 31-bit hashes of the whole original. Keeping
+# part of the name makes the output readable; the hashes keep two names that
+# share a prefix distinct, which bare truncation did not.
+action qbe_short(out: text, original: text) -> text:
+    if len(out) <= 56:
+        return out
+    return (qbe_slice(out, 0, 40) + "_" + qbe_hex8(qbe_hash31(original, 5381)) + qbe_hex8(qbe_hash31(original, 52711)))
+
+action qbe_hash31(s: text, seed: num) -> num:
+    let h = seed
+    let i = 0
+    while i < len(s) bounded 1000000:
+        let ch = ((s)[i] otherwise "")
+        h = (((h * 131) + code(ch)) & 2147483647)
+        i += 1
+    return h
+
+action qbe_hex8(n: num) -> text:
+    let digits = "0123456789abcdef"
+    let v = n
+    let out = ""
+    let i = 0
+    while i < 8 bounded 16:
+        let nib = (v % 16)
+        out = (((digits)[nib] otherwise "0") + out)
+        v = ((v - nib) / 16)
         i += 1
     return out
 
@@ -10274,7 +10933,7 @@ action qbe_fn(name: text) -> text:
 action qbe_escape(s: text) -> text:
     let out = ""
     let i = 0
-    while i < len(s) bounded 512:
+    while i < len(s) bounded 1000000:
         let ch = ((s)[i] otherwise "")
         if ch == "\"":
             out += "\\\""
@@ -10298,8 +10957,11 @@ action qbe_msgs_add(msgs, text: text) -> list:
     return (msgs + [text])
 
 action qbe_collect_msgs(prog: IRProgram) -> list:
+    return qbe_collect_msgs_funcs((prog).funcs)
+
+action qbe_collect_msgs_funcs(funcs) -> list:
     let msgs = []
-    for f in (prog).funcs:
+    for f in funcs:
         for ins in (f).body:
             if (ins).op == "trap":
                 msgs = qbe_msgs_add(msgs, (ins).a)
@@ -10327,8 +10989,11 @@ action qbe_strs_add(strs, text: text) -> list:
     return (strs + [text])
 
 action qbe_collect_strs(prog: IRProgram) -> list:
+    return qbe_collect_strs_funcs((prog).funcs)
+
+action qbe_collect_strs_funcs(funcs) -> list:
     let strs = []
-    for f in (prog).funcs:
+    for f in funcs:
         for ins in (f).body:
             if (ins).op == "const_str":
                 strs = qbe_strs_add(strs, (ins).a)
@@ -10351,7 +11016,7 @@ action qbe_split_args(s: text) -> list:
     let out = []
     let cur = ""
     let i = 0
-    while i < len(s) bounded 512:
+    while i < len(s) bounded 1000000:
         let c = ((s)[i] otherwise "")
         if c == " ":
             if cur != "":
@@ -10367,7 +11032,7 @@ action qbe_split_args(s: text) -> list:
 action qbe_arg_ty(part: text) -> text:
     let i = 0
     let n = len(part)
-    while i < n bounded 256:
+    while i < n bounded 1000000:
         if ((part)[i] otherwise "") == ":":
             return qbe_ty(qbe_slice(part, 0, i))
         i += 1
@@ -10376,7 +11041,7 @@ action qbe_arg_ty(part: text) -> text:
 action qbe_arg_val(part: text) -> text:
     let i = 0
     let n = len(part)
-    while i < n bounded 256:
+    while i < n bounded 1000000:
         if ((part)[i] otherwise "") == ":":
             return qbe_slice(part, (i + 1), n)
         i += 1
@@ -10385,7 +11050,7 @@ action qbe_arg_val(part: text) -> text:
 action qbe_slice(s: text, from, to) -> text:
     let out = ""
     let i = from
-    while i < to bounded 512:
+    while i < to bounded 1000000:
         out += ((s)[i] otherwise "")
         i += 1
     return out
@@ -10640,7 +11305,13 @@ action qbe_stmt(ins: IRInstr, slots, msgs, strs, uid, fret) -> text:
     if (len(op) > 3) and ir_prefix(op, "rt:"):
         let name = ir_after(op, 3)
         let args = qbe_call_args((ins).c)
-        let call = ("    " + d + " =d call $" + name + "(" + args + ")\n")
+        # The IR carries the result type in b. Hardcoding =d made every
+        # value/str runtime call (vbuf_*, buf_*, str_span) store a double in a
+        # pointer slot, which qbe rejected or silently mis-typed.
+        let rt = qbe_ty((ins).b)
+        if rt == "":
+            rt = "d"
+        let call = ("    " + d + " =" + rt + " call $" + name + "(" + args + ")\n")
         return call
     if op == "call":
         let name = qbe_fn(a)
@@ -10719,6 +11390,9 @@ action qbe_main_wrapper(prog: IRProgram) -> text:
         # The C99 entry point falls back to the only action in the unit; a
         # library with zero or several actions prints the module-loaded line.
         m = qbe_single_func((prog).funcs)
+    return qbe_entry_text(m)
+
+action qbe_entry_text(m: IRFunc) -> text:
     if (m).name == "":
         let out = "data $kz_nomain = { b \"Kaze module loaded (no main entry)\", b 0 }\n"
         out += "export function w $main() {\n@start\n"
@@ -10771,6 +11445,126 @@ action qbe_main_wrapper(prog: IRProgram) -> text:
         else:
             out += "    call $kaze_native_print_bool(w %kz_r)\n"
     out += "    ret 0\n}\n"
+    return out
+
+action qbe_func_name(f: IRFunc) -> text:
+    return (f).name
+
+action qbe_is_main(f: IRFunc) -> num:
+    if (f).name == "main":
+        return 1
+    return 0
+
+# Emit QBE one routine at a time. The data section names every message and string
+# before the first function and every function refers to those names, so the whole
+# program must be lowered before the first line is printed -- but it must not be
+# kept: pass one lowers each routine in a phase and copies out only the tables and
+# the diagnostics, pass two lowers again and renders. Same bytes, one routine of
+# IR instead of the program's.
+action emit_qbe_phase(prog: AstNode) -> text:
+    recursion bounded 32
+    let items = program_items(prog)
+    let sigs = ir_collect_sigs(items)
+    let reachable = ir_reachable_actions(items)
+    # Pass one: diagnostics only. A program that does not lower returns here, so
+    # the expensive tables are never built for an error path -- which is the path
+    # this command is on today.
+    let errs = ""
+    let seen = []
+    for item in items:
+        if (item).kind == "ACTION":
+            let skip = 0
+            if len(reachable) > 0:
+                skip = 1
+                for r in reachable:
+                    if r == (item).name:
+                        skip = 0
+            if skip == 0:
+                scratch_begin()
+                let r = ir_lower_func(item, items, sigs)
+                scratch_end()
+                for e in ((r)[1] otherwise []):
+                    errs += (e + "\n")
+                for f in ((r)[0] otherwise []):
+                    let nm = (qbe_func_name(f) + "")
+                    # An index read cannot keep the buffer, so the duplicate scan
+                    # is written as one and the list grows in place.
+                    let si = 0
+                    while si < len(seen) bounded 1000000:
+                        if ((seen)[si] otherwise "") == nm:
+                            errs += ("E_KAZE_IR_INVALID: duplicate routine '" + nm + "'\n")
+                        si += 1
+                    seen += [nm]
+    if len(errs) > 0:
+        return errs
+    # Pass two: the data tables every function refers to, in first-appearance
+    # order, copied out of the phase so they survive the routine that made them.
+    let all_msgs = []
+    let all_strs = []
+    for item in items:
+        if (item).kind == "ACTION":
+            let skip = 0
+            if len(reachable) > 0:
+                skip = 1
+                for r in reachable:
+                    if r == (item).name:
+                        skip = 0
+            if skip == 0:
+                scratch_begin()
+                let r = ir_lower_func(item, items, sigs)
+                scratch_end()
+                let fs = ((r)[0] otherwise [])
+                all_msgs += qbe_collect_msgs_funcs(fs)
+                all_strs += qbe_collect_strs_funcs(fs)
+    let msgs = []
+    for m in all_msgs:
+        if has_name(msgs, m) == 0:
+            msgs += [m]
+    let strs = []
+    for s in all_strs:
+        if has_name(strs, s) == 0:
+            strs += [s]
+    let out = "# Generated by Kaze IR -> QBE (Step 11.2)\n"
+    let i = 0
+    for m in msgs:
+        out = (out + "data $kz_msg" + ir_num_text(i) + " = { b \"" + qbe_escape(m) + "\", b 0 }\n")
+        i += 1
+    let si = 0
+    for text in strs:
+        out = (out + "data $kz_str" + ir_num_text(si) + " = { b \"" + qbe_escape(text) + "\", b 0 }\n")
+        si += 1
+    out += "\n"
+    # Pass three: render, one routine at a time again.
+    let main_text = ""
+    let single_text = ""
+    let have_main = 0
+    let total_funcs = 0
+    for item in items:
+        if (item).kind == "ACTION":
+            let skip = 0
+            if len(reachable) > 0:
+                skip = 1
+                for r in reachable:
+                    if r == (item).name:
+                        skip = 0
+            if skip == 0:
+                scratch_begin()
+                let r = ir_lower_func(item, items, sigs)
+                scratch_end()
+                for f in ((r)[0] otherwise []):
+                    total_funcs += 1
+                    if (have_main == 0) and (qbe_is_main(f) == 1):
+                        main_text += qbe_entry_text(f)
+                        have_main = 1
+                    if total_funcs == 1:
+                        single_text += qbe_entry_text(f)
+                    out += (qbe_func(f, msgs, strs) + "\n")
+    if have_main == 1:
+        out += main_text
+    elif total_funcs == 1:
+        out += single_text
+    else:
+        out += qbe_entry_text(ir_func_named([], "main"))
     return out
 
 action emit_qbe(prog: IRProgram) -> text:
@@ -10892,6 +11686,27 @@ action get_c_runtime_header():
     h += "   text, which is what made emitting the compiler's own C quadratic. */\n"
     h += "KZ_GLOBAL uintptr_t kz_arena_lo KZ_INIT(0);\n"
     h += "KZ_GLOBAL uintptr_t kz_arena_hi KZ_INIT(0);\n"
+    h += "/* A phase arena: the compiler lowers and renders one routine at a time, and\n"
+    h += "   the arena is a bump allocator, so without a boundary that can be crossed\n"
+    h += "   the peak is the sum of every routine's scratch plus the output. Inside a\n"
+    h += "   phase all allocation goes to kz_scratch_arena; kz_scratch_end() points\n"
+    h += "   allocation back at the main arena and leaves the phase's values readable,\n"
+    h += "   and the next kz_scratch_begin() releases them. That is what keeps emitting\n"
+    h += "   the IR of a large program proportional to one routine, not the program. */\n"
+    h += "KZ_GLOBAL kaze_arena_t kz_scratch_arena;\n"
+    h += "KZ_GLOBAL int kz_scratch_ready KZ_INIT(0);\n"
+    h += "KZ_GLOBAL uintptr_t kz_scratch_lo KZ_INIT(0);\n"
+    h += "KZ_GLOBAL uintptr_t kz_scratch_hi KZ_INIT(0);\n"
+    h += "#if defined(_MSC_VER)\n"
+    h += "#define KZ_TLS __declspec(thread)\n"
+    h += "#elif defined(__GNUC__)\n"
+    h += "#define KZ_TLS __thread\n"
+    h += "#else\n"
+    h += "#define KZ_TLS\n"
+    h += "#endif\n"
+    h += "/* The allocation home is per thread: a parallel worker must not move the\n"
+    h += "   main thread's cursor. */\n"
+    h += "KZ_GLOBAL KZ_TLS kaze_arena_t* kz_alloc_home KZ_INIT(&kz_arena);\n"
     h += "static void kz_note_site(const char* site, size_t n) {\n"
     h += "    if (kz_stats_on < 0) {\n"
     h += "        const char* e = getenv(\"KAZE_ARENA_STATS\");\n"
@@ -10910,18 +11725,27 @@ action get_c_runtime_header():
     h += "static void* kz_alloc_site(const char* site, size_t n);\n"
     h += "#define kz_alloc(n) kz_alloc_site(__func__, (n))\n"
     h += "static void* kz_alloc_raw(size_t n) {\n"
-    h += "    void* p = kmalloc(&kz_arena, n);\n"
+    h += "    void* p = kmalloc(kz_alloc_home, n);\n"
     h += "    if (p == NULL) {\n"
     h += "        kaze_trap(KAZE_ERR_OOM, \"the arena is full; raise KAZE_ARENA_BYTES\");\n"
     h += "        KZ_EXIT(70);\n"
     h += "    }\n"
     h += "    uintptr_t u = (uintptr_t)p;\n"
-    h += "    if (kz_arena_lo == 0 || u < kz_arena_lo) kz_arena_lo = u;\n"
-    h += "    if (u + n > kz_arena_hi) kz_arena_hi = u + n;\n"
+    h += "    if (kz_alloc_home == &kz_arena) {\n"
+    h += "        if (kz_arena_lo == 0 || u < kz_arena_lo) kz_arena_lo = u;\n"
+    h += "        if (u + n > kz_arena_hi) kz_arena_hi = u + n;\n"
+    h += "    } else if (kz_alloc_home == &kz_scratch_arena) {\n"
+    h += "        if (kz_scratch_lo == 0 || u < kz_scratch_lo) kz_scratch_lo = u;\n"
+    h += "        if (u + n > kz_scratch_hi) kz_scratch_hi = u + n;\n"
+    h += "    }\n"
     h += "    return p;\n"
     h += "}\n\n"
     h += "static void* kz_alloc_site(const char* site, size_t n) {\n"
-    h += "    kz_note_site(site, n);\n"
+    h += "    /* Worker slices own a private arena; the site counters belong to the\n"
+    h += "       main thread and would race if every worker wrote them. */\n"
+    h += "    if (kz_alloc_home == &kz_arena || kz_alloc_home == &kz_scratch_arena) {\n"
+    h += "        kz_note_site(site, n);\n"
+    h += "    }\n"
     h += "    return kz_alloc_raw(n);\n"
     h += "}\n"
     h += "static void kz_print_alloc_sites(void) {\n"
@@ -10933,7 +11757,7 @@ action get_c_runtime_header():
     h += "            fprintf(stderr, \"kaze-alloc:   %-12s %12zu bytes %10zu calls\\n\", kz_site_name[i], kz_site_bytes[i], kz_site_calls[i]);\n"
     h += "    }\n"
     h += "}\n"
-    h += "typedef enum { KZ_VAL_NIL = 0, KZ_VAL_BOOL, KZ_VAL_NUM, KZ_VAL_STR, KZ_VAL_LIST, KZ_VAL_RECORD, KZ_VAL_POINT, KZ_VAL_CHAN, KZ_VAL_FIBER } KzValKind;\n"
+    h += "typedef enum { KZ_VAL_NIL = 0, KZ_VAL_BOOL, KZ_VAL_NUM, KZ_VAL_STR, KZ_VAL_LIST, KZ_VAL_RECORD, KZ_VAL_POINT, KZ_VAL_CHAN, KZ_VAL_FIBER, KZ_VAL_BUF } KzValKind;\n"
     h += "struct KzValue;\n"
     h += "typedef struct { size_t len; size_t cap; struct KzValue* items; } KzList;\n"
     h += "typedef struct { const char* type_name; size_t field_count; const char** keys; struct KzValue* values; } KzRecord;\n"
@@ -10961,6 +11785,24 @@ action get_c_runtime_header():
     h += "    v.as.str.data = s ? s : \"\";\n"
     h += "    v.as.str.len = strlen(v.as.str.data);   /* measured once, never again */\n"
     h += "    return v;\n"
+    h += "}\n"
+    h += "/* Phase boundaries. Values made inside a phase stay readable until the next\n"
+    h += "   phase begins, so a routine's IR can be rendered after its phase closes. */\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_scratch_begin(void) {\n"
+    h += "    if (kz_scratch_ready) { kaze_arena_free(&kz_scratch_arena); kz_scratch_ready = 0; }\n"
+    h += "    size_t bytes = kz_arena_bytes() / 8u;\n"
+    h += "    if (bytes < (size_t)1024 * 1024) bytes = (size_t)1024 * 1024;\n"
+    h += "    if (kaze_arena_init_heap(&kz_scratch_arena, bytes)) {\n"
+    h += "        kz_scratch_ready = 1;\n"
+    h += "        kz_scratch_lo = 0;\n"
+    h += "        kz_scratch_hi = 0;\n"
+    h += "        kz_alloc_home = &kz_scratch_arena;\n"
+    h += "    }\n"
+    h += "    return kz_num(0);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_scratch_end(void) {\n"
+    h += "    kz_alloc_home = &kz_arena;\n"
+    h += "    return kz_num(0);\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_point(KzValue x, KzValue y, KzValue z);\n"
     h += "KZ_MAYBE_UNUSED static inline double kz_pt(KzValue v, int i);\n"
@@ -10995,7 +11837,12 @@ action get_c_runtime_header():
     h += "#define KZ_STR_SLACK_MAGIC ((uint64_t)0x4b5a534252434150ULL)\n"
     h += "typedef struct { uint64_t magic; uint64_t cap; } KzStrHdr;\n"
     h += "KZ_MAYBE_UNUSED static inline char* kz_str_slack_alloc_at(const char* kz_site, size_t need) {\n"
-    h += "    size_t cap = 32;\n"
+    h += "    /* Start small and double. The minimum was 32 bytes, which is four\n"
+    h += "       times what a token, an operator name or a short identifier needs, and\n"
+    h += "       a compiler makes hundreds of thousands of those: 240 KB of source\n"
+    h += "       spent 34 MB on their slack alone. Growing a buffer that does need to\n"
+    h += "       grow costs a handful of doublings either way. */\n"
+    h += "    size_t cap = 8;\n"
     h += "    while (cap < need) cap *= 2;\n"
     h += "    KzStrHdr* hdr = (KzStrHdr*)kz_alloc_site(kz_site, sizeof(KzStrHdr) + cap);\n"
     h += "    hdr->magic = KZ_STR_SLACK_MAGIC;\n"
@@ -11010,6 +11857,11 @@ action get_c_runtime_header():
     h += "       has no header, and reading one would be undefined. The span keeps\n"
     h += "       the test safe without asking which block the string came from, so a\n"
     h += "       string that outlives its block can still grow in place. */\n"
+    h += "    if (kz_scratch_lo != 0 && u >= kz_scratch_lo + sizeof(KzStrHdr) && u < kz_scratch_hi) {\n"
+    h += "        const KzStrHdr* shdr = (const KzStrHdr*)(u - sizeof(KzStrHdr));\n"
+    h += "        if (shdr->magic != KZ_STR_SLACK_MAGIC) return 0;\n"
+    h += "        return (size_t)shdr->cap;\n"
+    h += "    }\n"
     h += "    if (u < kz_arena_lo + sizeof(KzStrHdr) || u >= kz_arena_hi) return 0;\n"
     h += "    const KzStrHdr* hdr = (const KzStrHdr*)(u - sizeof(KzStrHdr));\n"
     h += "    if (hdr->magic != KZ_STR_SLACK_MAGIC) return 0;\n"
@@ -11025,6 +11877,24 @@ action get_c_runtime_header():
     h += "    return out;\n"
     h += "}\n"
     h += "#define kz_str_concat_n(a, la, b, lb) kz_str_concat_n_at(__func__, (a), (la), (b), (lb))\n"
+    h += "/* A window into another string. The lexer copies every identifier, number\n"
+    h += "   and operator out of the source one character at a time; a window makes the\n"
+    h += "   token text cost nothing and keeps it valid for as long as the source is\n"
+    h += "   alive, which for a compiler is the whole run. Not NUL-terminated where it\n"
+    h += "   ends: equality, ordering and every str operation here carry a length. */\n"
+    h += "KZ_MAYBE_UNUSED static inline KzValue kz_str_span(KzValue s, KzValue a, KzValue b) {\n"
+    h += "    KzValue r;\n"
+    h += "    r.kind = KZ_VAL_STR;\n"
+    h += "    if (s.kind != KZ_VAL_STR || s.as.str.data == NULL) { r.as.str.data = \"\"; r.as.str.len = 0; return r; }\n"
+    h += "    size_t from = (a.kind == KZ_VAL_NUM && a.as.number > 0.0) ? (size_t)a.as.number : 0;\n"
+    h += "    size_t to = (b.kind == KZ_VAL_NUM && b.as.number > 0.0) ? (size_t)b.as.number : 0;\n"
+    h += "    if (from > s.as.str.len) from = s.as.str.len;\n"
+    h += "    if (to > s.as.str.len) to = s.as.str.len;\n"
+    h += "    if (to < from) to = from;\n"
+    h += "    r.as.str.data = s.as.str.data + from;\n"
+    h += "    r.as.str.len = to - from;\n"
+    h += "    return r;\n"
+    h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline char* kz_str_concat(const char* a, const char* b) {\n"
     h += "    size_t la = a ? strlen(a) : 0;\n"
     h += "    size_t lb = b ? strlen(b) : 0;\n"
@@ -11441,6 +12311,212 @@ action get_c_runtime_header():
     h += "    if (a.kind == KZ_VAL_LIST && b.kind == KZ_VAL_LIST) return kz_list_concat_at(kz_site, a, b);\n"
     h += "    return kz_nil();\n"
     h += "}\n"
+    h += "/* --- growable buffers ------------------------------------------------------ */\n"
+    h += "/* Every emitter builds text by appending, and \"v = v + piece\" either copies the\n"
+    h += "   whole of v or leans on the slack header, which only works while v is the newest\n"
+    h += "   allocation. A buffer is the opposite: the handle never moves, the bytes grow\n"
+    h += "   behind it, and appending n bytes in total costs n. The bytes come from the\n"
+    h += "   arena, so a phase reclaims whatever a discarded buffer grew into. */\n"
+    h += "typedef struct { char* data; size_t len; size_t cap; uint64_t magic; } KzBuf;\n"
+    h += "#define KZ_BUF_MAGIC ((uint64_t)0x4b5a4255464d4147ULL)\n"
+    h += "KZ_MAYBE_UNUSED static KzBuf* kz_buf_of(KzValue v) {\n"
+    h += "    if (v.kind != KZ_VAL_BUF) return NULL;\n"
+    h += "    KzBuf* b = (KzBuf*)v.as.ptr;\n"
+    h += "    if (b == NULL || b->magic != KZ_BUF_MAGIC) return NULL;\n"
+    h += "    return b;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_buf_wrap(KzBuf* b) {\n"
+    h += "    KzValue v; v.kind = KZ_VAL_BUF; v.as.ptr = b; return v;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_buf_new(void) {\n"
+    h += "    KzBuf* b = (KzBuf*)kz_alloc(sizeof(KzBuf));\n"
+    h += "    if (b == NULL) return kz_str(\"\");\n"
+    h += "    b->magic = KZ_BUF_MAGIC;\n"
+    h += "    b->len = 0;\n"
+    h += "    b->cap = 256;\n"
+    h += "    b->data = (char*)kz_alloc(b->cap);\n"
+    h += "    if (b->data == NULL) { b->cap = 0; b->data = (char*)\"\"; }\n"
+    h += "    else { b->data[0] = 0; }\n"
+    h += "    return kz_buf_wrap(b);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_buf_add(KzValue v, KzValue s) {\n"
+    h += "    KzBuf* b = kz_buf_of(v);\n"
+    h += "    if (b == NULL) return v;\n"
+    h += "    KzValue sv = (s.kind == KZ_VAL_STR) ? s : kz_str(kz_to_string(s));\n"
+    h += "    size_t n = sv.as.str.len;\n"
+    h += "    if (b->len + n + 1 > b->cap) {\n"
+    h += "        size_t cap = b->cap ? b->cap : 256;\n"
+    h += "        while (cap < b->len + n + 1) cap *= 2;\n"
+    h += "        char* d = (char*)kz_alloc(cap);\n"
+    h += "        if (d == NULL) return v;\n"
+    h += "        if (b->len) memcpy(d, b->data, b->len);\n"
+    h += "        d[b->len] = 0;\n"
+    h += "        b->data = d;\n"
+    h += "        b->cap = cap;\n"
+    h += "    }\n"
+    h += "    if ((n > 0) && (sv.as.str.data != NULL)) memcpy(b->data + b->len, sv.as.str.data, n);\n"
+    h += "    b->len += n;\n"
+    h += "    b->data[b->len] = 0;\n"
+    h += "    return v;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_buf_text(KzValue v) {\n"
+    h += "    KzBuf* b = kz_buf_of(v);\n"
+    h += "    KzValue r;\n"
+    h += "    r.kind = KZ_VAL_STR;\n"
+    h += "    r.as.str.data = ((b != NULL) && (b->data != NULL)) ? b->data : \"\";\n"
+    h += "    r.as.str.len = (b != NULL) ? b->len : 0;\n"
+    h += "    return r;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_buf_len(KzValue v) {\n"
+    h += "    KzBuf* b = kz_buf_of(v);\n"
+    h += "    return kz_num((b != NULL) ? (double)b->len : 0.0);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_buf_clear(KzValue v) {\n"
+    h += "    KzBuf* b = kz_buf_of(v);\n"
+    h += "    if ((b != NULL) && (b->data != NULL)) { b->len = 0; b->data[0] = 0; }\n"
+    h += "    return v;\n"
+    h += "}\n"
+    h += "/* --- the same trick for a sequence of values ------------------------------- */\n"
+    h += "/* The IR body is a list of instructions built one at a time; appending to an\n"
+    h += "   immutable list copies the chunk the instruction lands in, which made the IR\n"
+    h += "   builder the largest allocation site in the compiler. Same shape as the byte\n"
+    h += "   buffer, one element wider. */\n"
+    h += "typedef struct { KzValue* items; size_t len; size_t cap; uint64_t magic; } KzVBuf;\n"
+    h += "#define KZ_VBUF_MAGIC ((uint64_t)0x4b5a564255464d41ULL)\n"
+    h += "KZ_MAYBE_UNUSED static KzVBuf* kz_vbuf_of(KzValue v) {\n"
+    h += "    if (v.kind != KZ_VAL_BUF) return NULL;\n"
+    h += "    KzVBuf* b = (KzVBuf*)v.as.ptr;\n"
+    h += "    if (b == NULL || b->magic != KZ_VBUF_MAGIC) return NULL;\n"
+    h += "    return b;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_vbuf_new(void) {\n"
+    h += "    KzVBuf* b = (KzVBuf*)kz_alloc(sizeof(KzVBuf));\n"
+    h += "    if (b == NULL) return kz_num(0);\n"
+    h += "    b->magic = KZ_VBUF_MAGIC;\n"
+    h += "    b->len = 0;\n"
+    h += "    /* Nothing is allocated until the first element: most value buffers are\n"
+    h += "       short-lived and empty — one per item in a walk, say — and a 64-slot\n"
+    h += "       array each was 5.5 MB of the checker.\n"
+    h += "   */\n"
+    h += "    b->cap = 0;\n"
+    h += "    b->items = NULL;\n"
+    h += "    KzValue r; r.kind = KZ_VAL_BUF; r.as.ptr = b;\n"
+    h += "    return r;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_vbuf_add(KzValue v, KzValue item) {\n"
+    h += "    KzVBuf* b = kz_vbuf_of(v);\n"
+    h += "    if (b == NULL) return v;\n"
+    h += "    if (b->len + 1 > b->cap) {\n"
+    h += "        size_t cap = b->cap ? (b->cap * 2) : 64;\n"
+    h += "        KzValue* it = (KzValue*)kz_alloc(cap * sizeof(KzValue));\n"
+    h += "        if (it == NULL) return v;\n"
+    h += "        if (b->len) memcpy(it, b->items, b->len * sizeof(KzValue));\n"
+    h += "        b->items = it;\n"
+    h += "        b->cap = cap;\n"
+    h += "    }\n"
+    h += "    b->items[b->len] = item;\n"
+    h += "    b->len += 1;\n"
+    h += "    return v;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_vbuf_list(KzValue v) {\n"
+    h += "    KzVBuf* b = kz_vbuf_of(v);\n"
+    h += "    if (b == NULL) return kz_list_new(0);\n"
+    h += "    return kz_list_from_at(\"vbuf_list\", b->len, b->items);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_vbuf_len(KzValue v) {\n"
+    h += "    KzVBuf* b = kz_vbuf_of(v);\n"
+    h += "    return kz_num((b != NULL) ? (double)b->len : 0.0);\n"
+    h += "}\n"
+    h += "/* Reserve room for n elements up front. Geometric growth costs the arena\n"
+    h += "   every array it ever built — nothing frees them — so a buffer that ends at\n"
+    h += "   3 MB has cost 6 MB by the time it gets there. The lexer knows how many\n"
+    h += "   tokens to expect from the size of the source, so it says so once. */\n"
+    h += "/* --- and for the case where every element is a number --------------------- */\n"
+    h += "/* A KzValue is 32 bytes, so a vbuf holding packed tokens still costs 32 bytes\n"
+    h += "   per token for two 8-byte numbers. The token stream is two numbers per token\n"
+    h += "   and nothing else, so it wants a buffer of doubles: 8 bytes an element, a\n"
+    h += "   quarter of the footprint for the same data. Distinct magic, so a handle from\n"
+    h += "   the wrong kind of buffer fails the check instead of being misread. */\n"
+    h += "typedef struct { double* items; size_t len; size_t cap; uint64_t magic; } KzNums;\n"
+    h += "#define KZ_NUMS_MAGIC ((uint64_t)0x4b5a4e554d534d41ULL)\n"
+    h += "KZ_MAYBE_UNUSED static KzNums* kz_nums_of(KzValue v) {\n"
+    h += "    if (v.kind != KZ_VAL_BUF) return NULL;\n"
+    h += "    KzNums* b = (KzNums*)v.as.ptr;\n"
+    h += "    if (b == NULL || b->magic != KZ_NUMS_MAGIC) return NULL;\n"
+    h += "    return b;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_nums_new(void) {\n"
+    h += "    KzNums* b = (KzNums*)kz_alloc(sizeof(KzNums));\n"
+    h += "    if (b == NULL) return kz_num(0);\n"
+    h += "    b->magic = KZ_NUMS_MAGIC;\n"
+    h += "    b->len = 0;\n"
+    h += "    b->cap = 0;\n"
+    h += "    b->items = NULL;\n"
+    h += "    KzValue r; r.kind = KZ_VAL_BUF; r.as.ptr = b;\n"
+    h += "    return r;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_nums_reserve(KzValue v, KzValue n) {\n"
+    h += "    KzNums* b = kz_nums_of(v);\n"
+    h += "    if (b == NULL) return v;\n"
+    h += "    size_t want = (n.kind == KZ_VAL_NUM && n.as.number > 0.0) ? (size_t)n.as.number : 0;\n"
+    h += "    if (want < 64) want = 64;\n"
+    h += "    if (want <= b->cap) return v;\n"
+    h += "    double* it = (double*)kz_alloc(want * sizeof(double));\n"
+    h += "    if (it == NULL) return v;\n"
+    h += "    if (b->len) memcpy(it, b->items, b->len * sizeof(double));\n"
+    h += "    b->items = it;\n"
+    h += "    b->cap = want;\n"
+    h += "    return v;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_nums_add(KzValue v, KzValue x) {\n"
+    h += "    KzNums* b = kz_nums_of(v);\n"
+    h += "    if (b == NULL) return v;\n"
+    h += "    if (b->len + 1 > b->cap) {\n"
+    h += "        size_t cap = b->cap ? (b->cap * 2) : 256;\n"
+    h += "        double* it = (double*)kz_alloc(cap * sizeof(double));\n"
+    h += "        if (it == NULL) return v;\n"
+    h += "        if (b->len) memcpy(it, b->items, b->len * sizeof(double));\n"
+    h += "        b->items = it;\n"
+    h += "        b->cap = cap;\n"
+    h += "    }\n"
+    h += "    b->items[b->len] = (x.kind == KZ_VAL_NUM) ? x.as.number : 0.0;\n"
+    h += "    b->len += 1;\n"
+    h += "    return v;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_nums_at(KzValue v, KzValue i) {\n"
+    h += "    KzNums* b = kz_nums_of(v);\n"
+    h += "    size_t idx = (i.kind == KZ_VAL_NUM && i.as.number >= 0.0) ? (size_t)i.as.number : 0;\n"
+    h += "    if (b == NULL || idx >= b->len) return kz_num(0);\n"
+    h += "    return kz_num(b->items[idx]);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_nums_len(KzValue v) {\n"
+    h += "    KzNums* b = kz_nums_of(v);\n"
+    h += "    return kz_num((b != NULL) ? (double)b->len : 0.0);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static inline KzValue kz_vbuf_reserve(KzValue v, KzValue n) {\n"
+    h += "    KzVBuf* b = kz_vbuf_of(v);\n"
+    h += "    if (b == NULL) return v;\n"
+    h += "    size_t want = (n.kind == KZ_VAL_NUM && n.as.number > 0.0) ? (size_t)n.as.number : 0;\n"
+    h += "    if (want < 64) want = 64;\n"
+    h += "    if (want <= b->cap) return v;\n"
+    h += "    KzValue* it = (KzValue*)kz_alloc(want * sizeof(KzValue));\n"
+    h += "    if (it == NULL) return v;\n"
+    h += "    if (b->len) memcpy(it, b->items, b->len * sizeof(KzValue));\n"
+    h += "    b->items = it;\n"
+    h += "    b->cap = want;\n"
+    h += "    return v;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static inline KzValue kz_vbuf_at(KzValue v, KzValue i) {\n"
+    h += "    KzVBuf* b = kz_vbuf_of(v);\n"
+    h += "    size_t idx = (i.kind == KZ_VAL_NUM && i.as.number >= 0.0) ? (size_t)i.as.number : 0;\n"
+    h += "    if (b == NULL || idx >= b->len) return kz_nil();\n"
+    h += "    return b->items[idx];\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_vbuf_clear(KzValue v) {\n"
+    h += "    KzVBuf* b = kz_vbuf_of(v);\n"
+    h += "    if (b != NULL) { b->len = 0; }\n"
+    h += "    return v;\n"
+    h += "}\n"
     h += "/* Bitwise operators. Kaze numbers are doubles and the portable integer range is\n"
     h += " * the 2^53 a double holds exactly, so the operands are widened to 64 bits here\n"
     h += " * rather than to kaze_int_t: on a 32-bit target that typedef is 32 bits, and\n"
@@ -11490,13 +12566,30 @@ action get_c_runtime_header():
     h += "    return kz_num(fmod(x, y));\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_not(KzValue a) { return kz_bool(!kz_is_truthy(a)); }\n\n"
+    h += "/* Order two strings by their windows, not by whatever follows them. */\n"
+    h += "KZ_MAYBE_UNUSED static inline int kz_str_cmp(const char* a, size_t la, const char* b, size_t lb) {\n"
+    h += "    if (a == NULL || b == NULL) return (a == b) ? 0 : (a == NULL ? -1 : 1);\n"
+    h += "    size_t n = (la < lb) ? la : lb;\n"
+    h += "    int c = (n == 0) ? 0 : memcmp(a, b, n);\n"
+    h += "    if (c != 0) return c;\n"
+    h += "    if (la == lb) return 0;\n"
+    h += "    return (la < lb) ? -1 : 1;\n"
+    h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline bool kz_val_eq(KzValue a, KzValue b) {\n"
     h += "    if (a.kind != b.kind) return false;\n"
     h += "    switch (a.kind) {\n"
     h += "        case KZ_VAL_NIL: return true;\n"
     h += "        case KZ_VAL_BOOL: return a.as.boolean == b.as.boolean;\n"
     h += "        case KZ_VAL_NUM: return a.as.number == b.as.number;\n"
-    h += "        case KZ_VAL_STR: return (a.as.str.data && b.as.str.data) ? (strcmp(a.as.str.data, b.as.str.data) == 0) : (a.as.str.data == b.as.str.data);\n"
+    h += "        case KZ_VAL_STR: {\n"
+    h += "            /* Length-aware: a string may be a window into another one (see\n"
+    h += "               kz_str_span), so it is not necessarily NUL-terminated where it\n"
+    h += "               ends. Lengths agree with strlen for every string that is, so this\n"
+    h += "               compares the same values and does not walk past a window. */\n"
+    h += "            if (a.as.str.data == NULL || b.as.str.data == NULL) return a.as.str.data == b.as.str.data;\n"
+    h += "            if (a.as.str.len != b.as.str.len) return false;\n"
+    h += "            return (a.as.str.len == 0) || (memcmp(a.as.str.data, b.as.str.data, a.as.str.len) == 0);\n"
+    h += "        }\n"
     h += "        default: return a.as.list == b.as.list;\n"
     h += "    }\n"
     h += "}\n"
@@ -11504,22 +12597,22 @@ action get_c_runtime_header():
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_ne(KzValue a, KzValue b) { return kz_bool(!kz_val_eq(a, b)); }\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_lt(KzValue a, KzValue b) {\n"
     h += "    if (a.kind == KZ_VAL_NUM && b.kind == KZ_VAL_NUM) return kz_bool(a.as.number < b.as.number);\n"
-    h += "    if (a.kind == KZ_VAL_STR && b.kind == KZ_VAL_STR) return kz_bool(strcmp(a.as.str.data, b.as.str.data) < 0);\n"
+    h += "    if (a.kind == KZ_VAL_STR && b.kind == KZ_VAL_STR) return kz_bool(kz_str_cmp(a.as.str.data, a.as.str.len, b.as.str.data, b.as.str.len) < 0);\n"
     h += "    return kz_bool(false);\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_le(KzValue a, KzValue b) {\n"
     h += "    if (a.kind == KZ_VAL_NUM && b.kind == KZ_VAL_NUM) return kz_bool(a.as.number <= b.as.number);\n"
-    h += "    if (a.kind == KZ_VAL_STR && b.kind == KZ_VAL_STR) return kz_bool(strcmp(a.as.str.data, b.as.str.data) <= 0);\n"
+    h += "    if (a.kind == KZ_VAL_STR && b.kind == KZ_VAL_STR) return kz_bool(kz_str_cmp(a.as.str.data, a.as.str.len, b.as.str.data, b.as.str.len) <= 0);\n"
     h += "    return kz_bool(false);\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_gt(KzValue a, KzValue b) {\n"
     h += "    if (a.kind == KZ_VAL_NUM && b.kind == KZ_VAL_NUM) return kz_bool(a.as.number > b.as.number);\n"
-    h += "    if (a.kind == KZ_VAL_STR && b.kind == KZ_VAL_STR) return kz_bool(strcmp(a.as.str.data, b.as.str.data) > 0);\n"
+    h += "    if (a.kind == KZ_VAL_STR && b.kind == KZ_VAL_STR) return kz_bool(kz_str_cmp(a.as.str.data, a.as.str.len, b.as.str.data, b.as.str.len) > 0);\n"
     h += "    return kz_bool(false);\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_ge(KzValue a, KzValue b) {\n"
     h += "    if (a.kind == KZ_VAL_NUM && b.kind == KZ_VAL_NUM) return kz_bool(a.as.number >= b.as.number);\n"
-    h += "    if (a.kind == KZ_VAL_STR && b.kind == KZ_VAL_STR) return kz_bool(strcmp(a.as.str.data, b.as.str.data) >= 0);\n"
+    h += "    if (a.kind == KZ_VAL_STR && b.kind == KZ_VAL_STR) return kz_bool(kz_str_cmp(a.as.str.data, a.as.str.len, b.as.str.data, b.as.str.len) >= 0);\n"
     h += "    return kz_bool(false);\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_and(KzValue a, KzValue b) { return kz_bool(kz_is_truthy(a) && kz_is_truthy(b)); }\n"
@@ -11533,6 +12626,28 @@ action get_c_runtime_header():
     h += "    kaze_trap(KAZE_ERR_TYPE, \"length of does not apply to this value\");\n"
     h += "    KZ_EXIT(70);\n"
     h += "}\n\n"
+    h += "/* Indexing a string yields one character, and the lexers, parsers and scanners\n"
+    h += "   of every program ask for one per byte. Allocating a header and a two-byte\n"
+    h += "   buffer per character cost 41 bytes each: the compiler's own lexer spent\n"
+    h += "   34 MB on 830,000 characters. There are only 256 possible answers, so they\n"
+    h += "   are built once and shared. Strings are immutable values, so sharing is\n"
+    h += "   safe; the table lives in the arena, which no module frees. */\n"
+    h += "KZ_GLOBAL KzValue kz_char_cache[256];\n"
+    h += "KZ_GLOBAL char kz_char_bytes[256][2];\n"
+    h += "KZ_GLOBAL int kz_char_cache_ready KZ_INIT(0);\n"
+    h += "/* The bytes live in static storage, not on a stack frame and not in the\n"
+    h += "   arena: a stack buffer here dangles the moment this returns (that corrupted\n"
+    h += "   the compiler once), and arena memory could be grown in place by an append\n"
+    h += "   that mistook a shared character for a buffer of its own. A pointer outside\n"
+    h += "   the arena is never grown by kz_str_slack_cap. */\n"
+    h += "static void kz_char_cache_init(void) {\n"
+    h += "    for (int c = 0; c < 256; c++) {\n"
+    h += "        kz_char_bytes[c][0] = (char)c;\n"
+    h += "        kz_char_bytes[c][1] = '\\0';\n"
+    h += "        kz_char_cache[c] = kz_str(kz_char_bytes[c]);\n"
+    h += "    }\n"
+    h += "    kz_char_cache_ready = 1;\n"
+    h += "}\n\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_index(KzValue coll, KzValue idx) {\n"
     h += "    size_t i = (idx.kind == KZ_VAL_NUM && idx.as.number >= 0.0) ? (size_t)idx.as.number : 0;\n"
     h += "    if (coll.kind == KZ_VAL_LIST && coll.as.list) {\n"
@@ -11542,12 +12657,11 @@ action get_c_runtime_header():
     h += "    if (coll.kind == KZ_VAL_STR && coll.as.str.data) {\n"
     h += "        size_t l = coll.as.str.len;\n"
     h += "        if (i < l) {\n"
-    h += "            char* one = (char*)kz_alloc(2);\n"
-    h += "            one[0] = coll.as.str.data[i];\n"
-    h += "            one[1] = '\\0';\n"
-    h += "            return kz_str(one);\n"
+    h += "            if (!kz_char_cache_ready) kz_char_cache_init();\n"
+    h += "            return kz_char_cache[(unsigned char)coll.as.str.data[i]];\n"
     h += "        }\n"
-    h += "        return kz_str(\"\");\n"
+    h += "        if (!kz_char_cache_ready) kz_char_cache_init();\n"
+    h += "        return kz_char_cache[0];\n"
     h += "    }\n"
     h += "    return kz_nil();\n"
     h += "}\n\n"
@@ -11564,7 +12678,15 @@ action get_c_runtime_header():
     h += "    size_t n;\n"
     h += "    while ((n = fread(buf + len, 1, cap - len - 1, f)) > 0) {\n"
     h += "        len += n;\n"
-    h += "        if (len + 1024 >= cap) { cap *= 2; char* nb = (char*)realloc(buf, cap); if (!nb) break; buf = nb; }\n"
+    h += "        if (len + 1024 >= cap) {\n"
+    h += "            /* The buffer came from an arena: realloc on it is undefined.\n"
+    h += "               Allocate double, copy the bytes, keep the old block. */\n"
+    h += "            size_t next = cap * 2;\n"
+    h += "            char* nb = (char*)kz_alloc(next);\n"
+    h += "            if (!nb) break;\n"
+    h += "            memcpy(nb, buf, len);\n"
+    h += "            buf = nb; cap = next;\n"
+    h += "        }\n"
     h += "    }\n"
     h += "    buf[len] = '\\0';\n"
     h += "    if (len == 0) return kz_nil();   /* nothing on stdin is no value, not empty text */\n"
@@ -11751,11 +12873,13 @@ action get_c_runtime_header():
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline int kz_div_ok(KzValue a, KzValue b) {\n"
     h += "    (void)a;\n"
-    h += "    return !(b.kind == KZ_VAL_NUM && b.as.number == 0.0);\n"
+    h += "    /* kz_div coerces a non-number to 0.0 and then traps, so the guard must\n"
+    h += "       send that same value to the fallback instead of letting it through. */\n"
+    h += "    return b.kind == KZ_VAL_NUM && b.as.number != 0.0;\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline int kz_mod_ok(KzValue a, KzValue b) {\n"
     h += "    (void)a;\n"
-    h += "    return !(b.kind == KZ_VAL_NUM && b.as.number == 0.0);\n"
+    h += "    return b.kind == KZ_VAL_NUM && b.as.number != 0.0;\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline void kz_record_set(KzValue* vals, const char** keys, size_t count, size_t pos, const char* key, KzValue value) {\n"
     h += "    if (key != NULL) {\n"
@@ -12255,6 +13379,46 @@ action emit_c_call(node: AstNode):
         return ("kz_character(" + nth_arg(args, 0) + ")")
     if name == "tensor_step":
         return "kz_tensor_step()"
+    if name == "scratch_begin":
+        return "kz_scratch_begin()"
+    if name == "scratch_end":
+        return "kz_scratch_end()"
+    if name == "buf_new":
+        return "kz_buf_new()"
+    if name == "buf_add":
+        return ("kz_buf_add(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "buf_text":
+        return ("kz_buf_text(" + nth_arg(args, 0) + ")")
+    if name == "buf_len":
+        return ("kz_buf_len(" + nth_arg(args, 0) + ")")
+    if name == "buf_clear":
+        return ("kz_buf_clear(" + nth_arg(args, 0) + ")")
+    if name == "slice":
+        return ("kz_str_span(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ")")
+    if name == "vbuf_new":
+        return "kz_vbuf_new()"
+    if name == "vbuf_add":
+        return ("kz_vbuf_add(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "vbuf_list":
+        return ("kz_vbuf_list(" + nth_arg(args, 0) + ")")
+    if name == "vbuf_len":
+        return ("kz_vbuf_len(" + nth_arg(args, 0) + ")")
+    if name == "vbuf_clear":
+        return ("kz_vbuf_clear(" + nth_arg(args, 0) + ")")
+    if name == "vbuf_at":
+        return ("kz_vbuf_at(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "vbuf_reserve":
+        return ("kz_vbuf_reserve(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "nums_new":
+        return "kz_nums_new()"
+    if name == "nums_len":
+        return ("kz_nums_len(" + nth_arg(args, 0) + ")")
+    if name == "nums_reserve":
+        return ("kz_nums_reserve(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "nums_add":
+        return ("kz_nums_add(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "nums_at":
+        return ("kz_nums_at(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
     if name == "sin":
         return ("kz_math_sin(" + nth_arg(args, 0) + ")")
     if name == "cos":
@@ -12350,14 +13514,58 @@ action is_plain_integer(t: text) -> num:
             i += 1
     return 1
 
+# The unit tables shared by both emitters. A unit literal is normalised into
+# its dimension's base unit, exactly as bc_unit_scale/bc_unit_offset does in
+# the bytecode writer; the C path used to fold only degrees, so `2 km` became
+# 2 while the VM saw 2000.
+action unit_scale_text(u: text) -> text:
+    if (u == "km") or (u == "kilometers"):
+        return "1000.0"
+    if (u == "cm") or (u == "centimeters"):
+        return "0.01"
+    if (u == "mm") or (u == "millimeters"):
+        return "0.001"
+    if u == "km/h":
+        return "(1000.0 / 3600.0)"
+    if (u == "degrees") or (u == "degree") or (u == "deg"):
+        return "0.017453292519943295"
+    if (u == "radians") or (u == "radian") or (u == "rad"):
+        return "1.0"
+    if (u == "h") or (u == "hours"):
+        return "3600.0"
+    if (u == "min") or (u == "minutes"):
+        return "60.0"
+    if (u == "ms") or (u == "milliseconds"):
+        return "0.001"
+    if (u == "g") or (u == "gram") or (u == "grams"):
+        return "0.001"
+    if (u == "mbar") or (u == "millibars"):
+        return "100.0"
+    if (u == "hPa") or (u == "hectopascals"):
+        return "100.0"
+    return "1.0"
+
+action unit_offset_text(u: text) -> text:
+    if (u == "C") or (u == "Celsius") or (u == "celsius"):
+        return "273.15"
+    return "0.0"
+
 action emit_c_expr(node: AstNode):
     recursion bounded 200
     let k = (node).kind
     if k == "NUM":
-        # An angle literal is folded to radians on the way out, the same
-        # lowering the reference engine applies, so sin/cos agree.
-        if (node).name == "degrees":
+        let u = (node).name
+        if (u == "degrees") or (u == "degree") or (u == "deg"):
             return ("kz_math_to_radians(kz_num(" + (node).val_str + "))")
+        if u != "":
+            let sc = unit_scale_text(u)
+            let of = unit_offset_text(u)
+            if (sc != "1.0") and (of != "0.0"):
+                return ("(kz_num((kaze_float_t)" + (node).val_str + ") * " + sc + " + " + of + ")")
+            if sc != "1.0":
+                return ("(kz_num((kaze_float_t)" + (node).val_str + ") * " + sc + ")")
+            if of != "0.0":
+                return ("(kz_num((kaze_float_t)" + (node).val_str + ") + " + of + ")")
         if is_plain_integer((node).val_str) == 1:
             # INT64_C-style portability without an integer literal: 3300000000 is
             # an int on a 64-bit host and does not fit one on a 32-bit target.
@@ -12582,7 +13790,7 @@ action emit_c_stmt_inner(stmt: AstNode, ind, fx: EmitFx):
             return (ind + "if (!kz_is_truthy(" + emit_c_expr(child_at(stmt, 0)) + ")) { " + action + " }\n")
         if (fx).fiber == 1:
             return (ind + "if (!kz_is_truthy(" + emit_c_expr(child_at(stmt, 0)) + ")) { fprintf(stderr, \"E_KAZE_GUARD: the invariant at line " + (stmt).line + " is false\\n\"); KZ_EXIT(70); }\n")
-        return (ind + "if (!kz_is_truthy(" + emit_c_expr(child_at(stmt, 0)) + ")) { fprintf(stderr, \"E_KAZE_GUARD: the invariant at line " + (stmt).line + " is false\\n\"); return kz_nil(); }\n")
+        return (ind + "if (!kz_is_truthy(" + emit_c_expr(child_at(stmt, 0)) + ")) { fprintf(stderr, \"E_KAZE_GUARD: the invariant at line " + (stmt).line + " is false\\n\"); KZ_EXIT(70); }\n")
     if k == "BREAK":
         return (ind + "break;\n")
     if k == "CONTINUE":
@@ -12629,7 +13837,7 @@ action emit_c_stmt_inner(stmt: AstNode, ind, fx: EmitFx):
         if ((bound).val_str == "") or ((bound).val_str == "?"):
             out = (out + ind + "        /* no ceiling declared */\n")
         else:
-            out = (out + ind + "        if (" + guard_id + " >= " + (bound).val_str + "L) { fprintf(stderr, \"E_KAZE_LOOP_BOUND: loop exceeded its declared bound\\n\"); return kz_nil(); }\n")
+            out = (out + ind + "        if (" + guard_id + " >= " + (bound).val_str + "L) { fprintf(stderr, \"E_KAZE_LOOP_BOUND: loop exceeded its declared bound\\n\"); KZ_EXIT(70); }\n")
         out = (out + ind + "        " + guard_id + " = " + guard_id + " + 1;\n")
         for s in (body).children:
             out += emit_c_stmt(s, (ind + "        "), fx)
@@ -13104,6 +14312,63 @@ action count_return_reads(n: AstNode, v: text) -> num:
         total += count_return_reads(c, v)
     return total
 
+action returned_names(n: AstNode, acc: list) -> list:
+    recursion bounded 256
+    # The names a routine hands back: 'return x' and 'return x.f' both name x.
+    let out = acc
+    if (n).kind == "RETURN":
+        for c in (n).children:
+            if (c).kind == "IDENT":
+                if has_name(out, (c).name) == 0:
+                    out += [(c).name]
+    for c in (n).children:
+        out = returned_names(c, out)
+    return out
+
+action count_tail_let_reads(n: AstNode, v: text, names: list) -> num:
+    recursion bounded 256
+    # 'let x = f(buf)' followed by 'return x' is a tail read of buf, and f cannot
+    # keep hold of it: with no module-level state, a parameter dies with the call.
+    # Counting only RETURN subtrees missed this shape, which is how every emitter
+    # in this compiler ends, so their accumulators copied whole buffers (the
+    # machine emitter alone copied a two-megabyte text 874 times.)
+    if (n).kind == "LET":
+        let rhs = child_at(n, 0)
+        if ((rhs).kind == "CALL") and has_name(names, (n).name):
+            return count_ident(rhs, v)
+    let total = 0
+    for c in (n).children:
+        total += count_tail_let_reads(c, v, names)
+    return total
+
+action count_kept(n: AstNode, v: text, handed: list) -> num:
+    recursion bounded 256
+    # The one number the proof needs: occurrences that could keep the buffer.
+    # Everything else is skipped whole -- a length or an index copies a value out,
+    # a return ends the routine, and a 'let x = f(v)' whose x is handed back dies
+    # with the call. Counting these separately and subtracting was wrong: an
+    # occurrence both inside a return and inside len() was dropped twice, so the
+    # arithmetic could not balance and a plainly append-only accumulator was
+    # rejected. That is why a 200 KB text built 100 bytes at a time still cost
+    # 295 MB instead of 400 KB.
+    # A return ends the routine whether or not it carries contract checks, so
+    # RETURN_CHECKED is exempt for the same reason RETURN is. This was the whole
+    # cost of a routine with an 'ensure': its accumulator was read inside the
+    # checked return, counted as a read that could keep the buffer, and every
+    # append copied. The parser builds nearly every routine body that way.
+    if ((n).kind == "LEN") or ((n).kind == "INDEX") or ((n).kind == "RETURN") or ((n).kind == "RETURN_CHECKED"):
+        return 0
+    if (n).kind == "LET":
+        let rhs = child_at(n, 0)
+        if ((rhs).kind == "CALL") and has_name(handed, (n).name):
+            return 0
+    if ((n).kind == "IDENT") and ((n).name == v):
+        return 1
+    let total = 0
+    for c in (n).children:
+        total += count_kept(c, v, handed)
+    return total
+
 action count_index_reads(n: AstNode, v: text) -> num:
     recursion bounded 256
     # 'len(x)' and 'x[i]' read the list for one value and cannot keep the buffer:
@@ -13131,23 +14396,23 @@ action string_lets(n: AstNode, acc: list) -> list:
 
 action append_plan(body: AstNode) -> list:
     recursion bounded 200
-    # A name qualifies when every occurrence of it is either the left operand of an
-    # append, inside a return, or a length/index read. Those two reads copy a value
-    # out and cannot keep the buffer, so a variable that is only appended to and
-    # walked by index really is append-only.
+    # A name qualifies when the only occurrences of it that are neither appends,
+    # returns, length/index reads, nor a tail 'let x = f(name)' happen to be the
+    # appends themselves: count_kept counts exactly those, and nothing can hold the
+    # buffer past them.
     let out = []
+    let handed_back = returned_names(body, [])
     for v in string_lets(body, []):
         let app = count_appends(body, v)
         if app > 0:
-            let occ = count_ident(body, v)
-            let ret = count_return_reads(body, v)
-            let plain = occ - count_index_reads(body, v)
-            if plain == (app + ret):
+            if count_kept(body, v, handed_back) == app:
                 out += [v]
     return out
 
 action rewrite_appends(n: AstNode, plan: list) -> AstNode:
     recursion bounded 256
+    if len(plan) == 0:
+        return n
     if ((n).kind == "SET") and has_name(plan, (n).name):
         let parts = append_parts(child_at(n, 0), (n).name)
         if len(parts) > 0:
@@ -13173,6 +14438,27 @@ action collect_declared(n: AstNode, acc: list) -> list:
     for c in (n).children:
         out = collect_declared(c, out)
     return out
+
+action has_telemetry(n: AstNode) -> num:
+    recursion bounded 256
+    # A rewrite that copies the tree when there is nothing to rewrite is pure
+    # waste: mark_item cloned every routine body up to four times, and emitting
+    # the compiler's own C ended up holding three copies of the AST (69 MB of
+    # nodes where the parse made 22 MB). This walk allocates nothing, so the
+    # copies only happen for routines that actually need them.
+    if (n).kind == "IDENT":
+        if is_telemetry((n).name) == 1:
+            return 1
+        return 0
+    for c in (n).children:
+        if has_telemetry(c) == 1:
+            return 1
+    return 0
+
+action relabel_if(n: AstNode, declared: list) -> AstNode:
+    if has_telemetry(n) == 0:
+        return n
+    return relabel_telemetry(n, declared)
 
 action relabel_telemetry(n: AstNode, declared: list) -> AstNode:
     recursion bounded 256
@@ -13386,7 +14672,9 @@ action ensures_clauses(contracts: AstNode) -> list:
 
 action rewrite_returns(n: AstNode, clauses: list) -> AstNode:
     recursion bounded 256
-    if ((n).kind == "RETURN") and (len(clauses) > 0) and (len((n).children) > 0):
+    if len(clauses) == 0:
+        return n
+    if ((n).kind == "RETURN") and (len((n).children) > 0):
         let kids = [child_at(n, 0)]
         for cl in clauses:
             kids += [cl]
@@ -13415,19 +14703,19 @@ action mark_item(item: AstNode, elided: list) -> AstNode:
     recursion bounded 200
     if ((item).kind == "WHEN") or ((item).kind == "EVERY"):
         let declared = collect_declared(child_at(item, 1), [])
-        let cond = relabel_telemetry(child_at(item, 0), declared)
-        let body = relabel_telemetry(child_at(item, 1), declared)
+        let cond = relabel_if(child_at(item, 0), declared)
+        let body = relabel_if(child_at(item, 1), declared)
         return make_node((item).kind, (item).name, (item).val_str, (item).val_num, [cond, body], (item).line)
     if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER"):
         let params = child_at(item, 0)
         let declared = collect_declared(params, [])
         declared = collect_declared(child_at(item, 2), declared)
         let raw_contracts = drop_proved_requires(child_at(item, 1), (item).name, elided)
-        let contracts = relabel_telemetry(raw_contracts, declared)
+        let contracts = relabel_if(raw_contracts, declared)
         let checked = rewrite_returns(child_at(item, 2), ensures_clauses(drop_proved_ensures(raw_contracts, child_at(item, 2))))
         let plan = append_plan(checked)
         checked = rewrite_appends(checked, plan)
-        let body = relabel_telemetry(checked, declared)
+        let body = relabel_if(checked, declared)
         return make_node((item).kind, (item).name, (item).val_str, (item).val_num, [params, contracts, body], (item).line)
     return item
 
@@ -13553,9 +14841,14 @@ action get_c_parallel_header() -> text:
     h += "} kz_worker_slice_t;\n\n"
     h += "static void* kz_parallel_worker_thread(void* arg) {\n"
     h += "    kz_worker_slice_t* s = (kz_worker_slice_t*)arg;\n"
+    h += "    /* The slice owns its arena: install it for this thread so allocations\n"
+    h += "       made by the worker body do not race on the main cursor. */\n"
+    h += "    kaze_arena_t* prev_home = kz_alloc_home;\n"
+    h += "    if (s->arena.base != NULL) kz_alloc_home = &s->arena;\n"
     h += "    for (size_t i = s->start; i < s->end; i++) {\n"
     h += "        s->results[i] = s->fn(s->items[i]);\n"
     h += "    }\n"
+    h += "    kz_alloc_home = prev_home;\n"
     h += "    return NULL;\n"
     h += "}\n"
     h += "#endif\n\n"
@@ -13574,6 +14867,7 @@ action get_c_parallel_header() -> text:
     h += "        if (workers > (int)total) workers = (int)total;\n"
     h += "        if (workers > 64) workers = 64;\n"
     h += "        pthread_t tids[64];\n"
+    h += "        int started[64];\n"
     h += "        kz_worker_slice_t slices[64];\n"
     h += "        size_t per_thread = (total + (size_t)workers - 1) / (size_t)workers;\n"
     h += "        for (int t = 0; t < workers; t++) {\n"
@@ -13587,10 +14881,11 @@ action get_c_parallel_header() -> text:
     h += "            slices[t].end = i1;\n"
     h += "            slices[t].fn = fn;\n"
     h += "            kaze_arena_init_heap(&slices[t].arena, 4 * 1024 * 1024);\n"
-    h += "            pthread_create(&tids[t], NULL, kz_parallel_worker_thread, &slices[t]);\n"
+    h += "            started[t] = pthread_create(&tids[t], NULL, kz_parallel_worker_thread, &slices[t]) == 0;\n"
+    h += "            if (!started[t]) kz_parallel_worker_thread(&slices[t]);  /* run it here instead */\n"
     h += "        }\n"
     h += "        for (int t = 0; t < workers; t++) {\n"
-    h += "            pthread_join(tids[t], NULL);\n"
+    h += "            if (started[t]) pthread_join(tids[t], NULL);\n"
     h += "            kaze_arena_adopt(&kz_arena, &slices[t].arena);\n"
     h += "        }\n"
     h += "        return res;\n"
@@ -13822,6 +15117,8 @@ action scalar_int_bound(e: AstNode, env: list) -> num:
     recursion bounded 64
     let k = (e).kind
     if k == "NUM":
+        if (e).name != "":
+            return (0 - 1)
         if scalar_int_literal((e).val_str) == 0:
             return (0 - 1)
         let v = text_to_num((e).val_str)
@@ -13885,6 +15182,11 @@ action scalar_expr_type(e: AstNode, env: list, known: list) -> text:
     recursion bounded 128
     let k = (e).kind
     if k == "NUM":
+        # A unit literal is a physical quantity, always f64, even when its
+        # scale is one: treating `90 degrees` as an int truncated it to 1
+        # before sin() converted it.
+        if (e).name != "":
+            return "num"
         if scalar_int_bound(e, env) >= 0:
             return "int"
         return "num"
@@ -14310,8 +15612,18 @@ action scalar_c_expr(e: AstNode, env: list) -> text:
     recursion bounded 128
     let k = (e).kind
     if k == "NUM":
-        if (e).name == "degrees":
+        let u = (e).name
+        if (u == "degrees") or (u == "degree") or (u == "deg"):
             return ("(" + scalar_num_text((e).val_str) + " * 0.017453292519943295)")
+        if u != "":
+            let sc = unit_scale_text(u)
+            let of = unit_offset_text(u)
+            if (sc != "1.0") and (of != "0.0"):
+                return ("(" + scalar_num_text((e).val_str) + " * " + sc + " + " + of + ")")
+            if sc != "1.0":
+                return ("(" + scalar_num_text((e).val_str) + " * " + sc + ")")
+            if of != "0.0":
+                return ("(" + scalar_num_text((e).val_str) + " + " + of + ")")
         if scalar_expr_type(e, env, []) == "int":
             return ("((long long)" + (e).val_str + ")")
         return scalar_num_text((e).val_str)
@@ -14737,27 +16049,39 @@ action emit_c_program_impl(prog: AstNode, extras: list, want_main: num, shared: 
     out += "\n/* --- Record Constructors --- */\n"
     for item in items:
         if (item).kind == "RECORD":
-            out += emit_record_ctor(item)
+            scratch_begin()
+            let ctor = emit_record_ctor(item)
+            scratch_end()
+            out += ctor
     # 3. Routines. A when/every hook has no native scheduler, so it is named in
     # a comment rather than dropped in silence.
     out += "/* --- Routines --- */\n"
+    # One routine at a time, in a phase: the emitter builds a routine's whole C
+    # body as text before appending it, and a body is far larger than its final
+    # text once the intermediate concatenations are counted. Building it in the
+    # phase arena and copying only the finished text into the program text is
+    # what makes the peak one routine instead of the whole program.
     for item in items:
+        scratch_begin()
+        let piece = ""
         if is_routine(item) == 1:
             let sid = sanitize_c_id((item).name)
             if scalar_has(scalars, (item).name) == 1:
-                out += emit_scalar_unboxed(item, sid)
+                piece += emit_scalar_unboxed(item, sid)
                 if len((child_at(item, 0)).children) > 0:
-                    out += emit_routine_named(item, ("kaze_fn_" + sid + "_boxed"))
-                out += emit_scalar_wrapper(item, sid)
+                    piece += emit_routine_named(item, ("kaze_fn_" + sid + "_boxed"))
+                piece += emit_scalar_wrapper(item, sid)
             else:
-                out += emit_routine(item)
+                piece += emit_routine(item)
         else:
             if (item).kind == "FIBER":
-                out += emit_fiber(item)
+                piece += emit_fiber(item)
             if ((item).kind == "WHEN") or ((item).kind == "EVERY"):
-                out += emit_hook(item)
+                piece += emit_hook(item)
             if ((item).kind == "TEST") and (test_mode == 1):
-                out += emit_routine(item)
+                piece += emit_routine(item)
+        scratch_end()
+        out += piece
     # 4. Hook driver, then the entry point. A library unit has neither.
     if want_main == 1:
         out = (out + "\n" + emit_hook_driver(items))
@@ -15847,6 +17171,7 @@ action lsp_looks_like_session(v) -> num:
 #   <bin> emit-c <file.kaze>       the same, said explicitly
 #   <bin> check <file.kaze>        parse and check, print diagnostics
 #   <bin> fmt <file.kaze>          parse and print the canonical human form
+#   <bin> migrate <file.kaze>      rewrite legacy spelling, line for line
 #   <bin> compile <file.kaze>      parse, check, print the bytecode module (hex)
 #   <bin> to-machine <file.kaze>   emit the canonical machine S-expression form
 #   <bin> to-human <file.kaze>     read machine S-expressions, print human syntax
@@ -15865,7 +17190,7 @@ action mode_of(word):
         return word
     if (word == "emit-ir") or (word == "emit-qbe") or (word == "emit-ir-c"):
         return word
-    if (word == "fmt") or (word == "compile") or (word == "lsp") or (word == "surface") or (word == "test-c"):
+    if (word == "fmt") or (word == "compile") or (word == "lsp") or (word == "surface") or (word == "test-c") or (word == "migrate"):
         return word
     if (word == "holes") or (word == "ast-hash"):
         return word
@@ -16039,7 +17364,7 @@ action emit_ir_source(src: text) -> text:
     let diags = ((prepared)[1] otherwise [])
     if len(diags) > 0:
         return backend_diag_text(diags)
-    return ir_render(ir_lower_program(((prepared)[0] otherwise parse_source(src))))
+    return ir_render_phase(((prepared)[0] otherwise parse_source(src)))
 
 action emit_qbe_source(src: text) -> text:
     # `emit_qbe` writes diagnostics into its result, and a diagnostic is not
@@ -16049,7 +17374,7 @@ action emit_qbe_source(src: text) -> text:
     let diags = ((prepared)[1] otherwise [])
     if len(diags) > 0:
         return backend_diag_text(diags)
-    let out = emit_qbe(ir_lower_program(((prepared)[0] otherwise parse_source(src))))
+    let out = emit_qbe_phase(((prepared)[0] otherwise parse_source(src)))
     if ir_prefix(out, "E_KAZE_"):
         let status = exit_code(1)
     return out
@@ -16650,8 +17975,10 @@ action bc_unit_scale(u):
         return 0.001
     if u == "km/h":
         return (1000 / 3600)
-    if u == "radians":
-        return (180 / 3.141592653589793)
+    if (u == "degrees") or (u == "degree") or (u == "deg"):
+        return (3.141592653589793 / 180)
+    if (u == "radians") or (u == "radian") or (u == "rad"):
+        return 1
     if (u == "h") or (u == "hours"):
         return 3600
     if (u == "min") or (u == "minutes"):
@@ -16744,10 +18071,9 @@ action bc_trig_args(st, args, target):
     let n = len(args)
     while i < n bounded 256:
         let a = ((args)[i] otherwise none_node())
+        # A unit literal is already normalised by bc_unit_scale, so an angle
+        # argument must not be converted a second time here.
         st1 = bc_expr(st1, a, 0)
-        if (i == 0) and ((target == "sin") or (target == "cos")):
-            if ((a).kind == "NUM") and (((a).name == "degrees") or ((a).name == "radians")):
-                st1 = bc_emit(st1, 41, 0)
         i += 1
     return st1
 

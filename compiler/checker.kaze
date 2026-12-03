@@ -208,6 +208,22 @@ action pure_builtin(name):
     # statement, and it answers 0 like every other value-free builtin.
     if name == "tensor_step":
         return 1
+    # Phase-arena boundaries: a compiler pass lowers one routine, renders it and
+    # releases the scratch before the next one starts. Pure in the language sense:
+    # neither reads nor writes a program value.
+    if (name == "scratch_begin") or (name == "scratch_end"):
+        return 1
+    # A growable buffer: an opaque handle whose bytes the runtime appends to in
+    # place. Pure in the same sense as the phase boundaries -- it allocates, it
+    # does not reach outside the process.
+    if (name == "buf_new") or (name == "buf_add") or (name == "buf_text") or (name == "buf_len") or (name == "buf_clear"):
+        return 1
+    if (name == "vbuf_new") or (name == "vbuf_add") or (name == "vbuf_list") or (name == "vbuf_len") or (name == "vbuf_clear") or (name == "vbuf_at") or (name == "vbuf_reserve") or (name == "nums_new") or (name == "nums_reserve") or (name == "nums_add") or (name == "nums_at") or (name == "nums_len"):
+        return 1
+    # A window into a string: a value like any other text, but it shares the
+    # source's bytes instead of copying them.
+    if name == "slice":
+        return 1
     if (name == "model_open") or (name == "model_forward"):
         return 1
     if name == "cli_text":
@@ -830,13 +846,29 @@ action check_stmts(stmts, names, facts, items, needs, open, diags):
 # ── recursion cycles ───────────────────────────────────────────────────
 
 action calls_in_expr(e: AstNode, out):
-    recursion bounded 200
+    # A worklist, not a recursive accumulator: a list threaded through a call is
+    # not provably append-only, so every step copied the whole accumulator (27 MB
+    # on this compiler's own monolith). Both lists here are plain locals that only
+    # grow, which the planner can do in place.
     let acc = out
-    if (e).kind == "CALL":
-        if has_dot((e).name) == 0:
-            acc += [(e).name]
-    for c in (e).children:
-        acc = calls_in_expr(c, acc)
+    let stack = []
+    stack += [e]
+    # A forward cursor over an append-only list, with the length kept in a scalar
+    # so the loop condition never reads the list itself: every node is visited
+    # once and no step copies the stack. (The earlier backward cursor read
+    # stack[top] and then decremented, so the children pushed inside the body
+    # were never reached and the walk saw exactly one node.)
+    let cursor = 0
+    let limit = len(stack)
+    while cursor < limit bounded 10000000:
+        let n = ((stack)[cursor] otherwise none_node())
+        cursor += 1
+        if (n).kind == "CALL":
+            if has_dot((n).name) == 0:
+                acc += [(n).name]
+        for c in (n).children:
+            stack += [c]
+            limit += 1
     return acc
 
 action calls_in_stmt_blocks(s: AstNode, out):
@@ -918,15 +950,16 @@ action reaches(start_idx, target_idx, froms, tos):
     let visited = []
     let found = 0
     let fuel = 0
-    # The stack is only ever appended to and read from its end, so it is walked
-    # with an index: the list grows in place and no step copies it. Popping by
-    # rebuilding the list (drop_last) cost a copy per node, which was 19 MB and
-    # 690,000 allocations on this compiler's own monolith.
-    let top = len(stack) - 1
-    while (top >= 0) and (found == 0) and (fuel < 100000) bounded 100000:
+    # The stack is only ever appended to, so it is walked with a forward cursor
+    # and a scalar limit: the list grows in place and no step copies it. Popping
+    # by rebuilding the list (drop_last) cost a copy per node, which was 19 MB
+    # and 690,000 allocations on this compiler's own monolith.
+    let cursor = 0
+    let limit = len(stack)
+    while (cursor < limit) and (found == 0) and (fuel < 100000) bounded 100000:
         fuel += 1
-        let cur = ((stack)[top] otherwise (0 - 1))
-        top -= 1
+        let cur = ((stack)[cursor] otherwise (0 - 1))
+        cursor += 1
         if cur == target_idx:
             found = 1
         elif list_has(visited, cur) == 0:
@@ -939,6 +972,7 @@ action reaches(start_idx, target_idx, froms, tos):
                 # compiler's own monolith.
                 if (list_has(visited, c) == 0) and (list_has(stack, c) == 0):
                     stack += [c]
+                    limit += 1
     return found
 
 action recursion_bound_of(item: AstNode):
@@ -1045,21 +1079,29 @@ action calls_reach_capability(call_names, items, depth) -> num:
             return 1
         let callee = routine_named(items, nm)
         if ((callee).kind != "NONE") and ((callee).kind != "RECORD"):
-            let inner = call_names_of(collect_kind(child_at(callee, 2), "CALL", [], 0))
+            let inner = call_names_of(collect_kind_list(child_at(callee, 2), "CALL"))
             if calls_reach_capability(inner, items, (depth + 1)) == 1:
                 return 1
     return 0
 
 # Every node of a given kind inside an item body, wherever it sits.
-action collect_kind(n: AstNode, want, out, depth) -> list:
+# The list form: one buffer, materialised once.
+action collect_kind_list(n: AstNode, want) -> list:
+    let buf = vbuf_new()
+    collect_kind(n, want, buf, 0)
+    return vbuf_list(buf)
+
+action collect_kind(n: AstNode, want, out, depth):
     recursion bounded 64
-    let acc = out
     if depth < 60:
         if (n).kind == want:
-            acc += [n]
+            # Into a buffer, not a list: a list is a value, so appending through
+            # this recursion copied the accumulator once per match, and the
+            # concurrency pass collects every call in every body.
+            vbuf_add(out, n)
         for c in (n).children:
-            acc = collect_kind(c, want, acc, (depth + 1))
-    return acc
+            collect_kind(c, want, out, (depth + 1))
+    return 0
 
 action fiber_declared(items, name) -> num:
     let it = routine_named(items, name)
@@ -1076,10 +1118,10 @@ action concurrency_diags_item(item: AstNode, items) -> list:
     recursion bounded 64
     let out = []
     let body = body_of(item)
-    let yields = collect_kind(body, "YIELD", [], 0)
-    let spawns = collect_kind(body, "SPAWN", [], 0)
+    let yields = collect_kind_list(body, "YIELD")
+    let spawns = collect_kind_list(body, "SPAWN")
     # every call in the body, dotted capability calls included
-    let calls = call_names_of(collect_kind(body, "CALL", [], 0))
+    let calls = call_names_of(collect_kind_list(body, "CALL"))
     # (a) a yield suspends the fiber that owns it; nothing else can suspend.
     if (item).kind != "FIBER":
         for y in yields:
@@ -1728,6 +1770,48 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
         return [["list"], ((rx)[1] otherwise ""), ((rx)[2] otherwise "")]
     if name == "cli_text":
         return [["text"], binds, diags]
+    if (name == "buf_new") or (name == "buf_clear"):
+        return [["buf"], binds, diags]
+    if name == "buf_add":
+        let rb0 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        let rb1 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [["buf"], ((rb1)[1] otherwise binds), ((rb1)[2] otherwise diags)]
+    if (name == "buf_text") or (name == "buf_len"):
+        let rb2 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        if name == "buf_text":
+            return [["text"], ((rb2)[1] otherwise binds), ((rb2)[2] otherwise diags)]
+        return [["num"], ((rb2)[1] otherwise binds), ((rb2)[2] otherwise diags)]
+    if (name == "vbuf_new") or (name == "vbuf_clear"):
+        return [["num"], binds, diags]
+    if name == "vbuf_add":
+        let rb3 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        let rb4 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [["num"], ((rb4)[1] otherwise binds), ((rb4)[2] otherwise diags)]
+    if name == "vbuf_list":
+        let rb5 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        return [["list"], ((rb5)[1] otherwise binds), ((rb5)[2] otherwise diags)]
+    if name == "slice":
+        let rs0 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        let rs1 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        let rs2 = infer_expr(child_at(e, 2), env, binds, items, diags)
+        return [["text"], ((rs2)[1] otherwise binds), ((rs2)[2] otherwise diags)]
+    if (name == "nums_new") or (name == "nums_len"):
+        return [["num"], binds, diags]
+    if (name == "nums_reserve") or (name == "nums_add") or (name == "nums_at"):
+        let rn0 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        let rn1 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [["num"], ((rn1)[1] otherwise binds), ((rn1)[2] otherwise diags)]
+    if name == "vbuf_reserve":
+        let rr0 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        let rr1 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [["num"], ((rr1)[1] otherwise binds), ((rr1)[2] otherwise diags)]
+    if name == "vbuf_at":
+        let rv0 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        let rv1 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [["num"], ((rv1)[1] otherwise binds), ((rv1)[2] otherwise diags)]
+    if name == "vbuf_len":
+        let rb6 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        return [["num"], ((rb6)[1] otherwise binds), ((rb6)[2] otherwise diags)]
     if name == "model_open":
         return [["model"], binds, diags]
     if name == "model_forward":
@@ -1880,15 +1964,17 @@ action collect_call_names(items: list) -> list:
     let stack = []
     for item in items:
         stack += [item]
-    let top = len(stack) - 1
-    while top >= 0 bounded 10000000:
-        let n = ((stack)[top] otherwise none_node())
-        top -= 1
+    let cursor = 0
+    let limit = len(stack)
+    while cursor < limit bounded 10000000:
+        let n = ((stack)[cursor] otherwise none_node())
+        cursor += 1
         if (n).kind == "CALL":
             if has_dot((n).name) == 0:
                 out += [(n).name]
         for c in (n).children:
             stack += [c]
+            limit += 1
     return out
 
 action tensor_diags(items: list, need_list: list) -> list:

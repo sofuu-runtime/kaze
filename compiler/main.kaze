@@ -6,6 +6,7 @@
 #   <bin> emit-c <file.kaze>       the same, said explicitly
 #   <bin> check <file.kaze>        parse and check, print diagnostics
 #   <bin> fmt <file.kaze>          parse and print the canonical human form
+#   <bin> migrate <file.kaze>      rewrite legacy spelling, line for line
 #   <bin> compile <file.kaze>      parse, check, print the bytecode module (hex)
 #   <bin> to-machine <file.kaze>   emit the canonical machine S-expression form
 #   <bin> to-human <file.kaze>     read machine S-expressions, print human syntax
@@ -36,7 +37,7 @@ action mode_of(word):
         return word
     if (word == "emit-ir") or (word == "emit-qbe") or (word == "emit-ir-c"):
         return word
-    if (word == "fmt") or (word == "compile") or (word == "lsp") or (word == "surface") or (word == "test-c"):
+    if (word == "fmt") or (word == "compile") or (word == "lsp") or (word == "surface") or (word == "test-c") or (word == "migrate"):
         return word
     if (word == "holes") or (word == "ast-hash"):
         return word
@@ -210,7 +211,7 @@ action emit_ir_source(src: text) -> text:
     let diags = ((prepared)[1] otherwise [])
     if len(diags) > 0:
         return backend_diag_text(diags)
-    return ir_render(ir_lower_program(((prepared)[0] otherwise parse_source(src))))
+    return ir_render_phase(((prepared)[0] otherwise parse_source(src)))
 
 action emit_qbe_source(src: text) -> text:
     # `emit_qbe` writes diagnostics into its result, and a diagnostic is not
@@ -220,7 +221,7 @@ action emit_qbe_source(src: text) -> text:
     let diags = ((prepared)[1] otherwise [])
     if len(diags) > 0:
         return backend_diag_text(diags)
-    let out = emit_qbe(ir_lower_program(((prepared)[0] otherwise parse_source(src))))
+    let out = emit_qbe_phase(((prepared)[0] otherwise parse_source(src)))
     if ir_prefix(out, "E_KAZE_"):
         let status = exit_code(1)
     return out
@@ -821,8 +822,10 @@ action bc_unit_scale(u):
         return 0.001
     if u == "km/h":
         return (1000 / 3600)
-    if u == "radians":
-        return (180 / 3.141592653589793)
+    if (u == "degrees") or (u == "degree") or (u == "deg"):
+        return (3.141592653589793 / 180)
+    if (u == "radians") or (u == "radian") or (u == "rad"):
+        return 1
     if (u == "h") or (u == "hours"):
         return 3600
     if (u == "min") or (u == "minutes"):
@@ -915,10 +918,9 @@ action bc_trig_args(st, args, target):
     let n = len(args)
     while i < n bounded 256:
         let a = ((args)[i] otherwise none_node())
+        # A unit literal is already normalised by bc_unit_scale, so an angle
+        # argument must not be converted a second time here.
         st1 = bc_expr(st1, a, 0)
-        if (i == 0) and ((target == "sin") or (target == "cos")):
-            if ((a).kind == "NUM") and (((a).name == "degrees") or ((a).name == "radians")):
-                st1 = bc_emit(st1, 41, 0)
         i += 1
     return st1
 

@@ -325,8 +325,7 @@ action m_sexpr(tokens, pos):
     recursion bounded 200
     ensure len(result) == 2
     let p = skip_nl(tokens, pos)
-    let t = tok(tokens, p)
-    if (((t).kind == "SYM") and ((t).text == "(")):
+    if ((tok_kind(tokens, p) == "SYM") and (tok_text(tokens, p) == "(")):
         let kids = []
         let q = (p + 1)
         let done = 0
@@ -343,10 +342,10 @@ action m_sexpr(tokens, pos):
                 let r = m_sexpr(tokens, q)
                 kids += [(r)[0]]
                 q = (r)[1]
-        return [make_node("L", "", "", 0, kids, (t).line), q]
-    if (t).kind == "STR":
-        return [make_node("S", "", (t).text, 0, [], (t).line), (p + 1)]
-    return [make_node("A", (t).text, "", 0, [], (t).line), (p + 1)]
+        return [make_node("L", "", "", 0, kids, tok_line(tokens, p)), q]
+    if tok_kind(tokens, p) == "STR":
+        return [make_node("S", "", tok_text(tokens, p), 0, [], tok_line(tokens, p)), (p + 1)]
+    return [make_node("A", tok_text(tokens, p), "", 0, [], tok_line(tokens, p)), (p + 1)]
 
 action lower_expr(form: AstNode):
     recursion bounded 200
@@ -1081,8 +1080,14 @@ action emit_machine2(prog: AstNode):
     for c in program_config(prog):
         if (c).kind == "TASKS_BOUND":
             out = (out + "(tasks " + (c).val_str + ")\n")
+    # One item at a time, in a phase: the machine emitter builds an item's text
+    # as the program text grows, and the intermediate concatenations of a large
+    # routine are what make emitting a program cost the sum of its routines.
     for item in program_items(prog):
-        out += emit_item_m2(item, 1)
+        scratch_begin()
+        let piece = emit_item_m2(item, 1)
+        scratch_end()
+        out += piece
     let _kzret13 = m2_close_last(out, ")")
     return _kzret13
 

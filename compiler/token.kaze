@@ -1,14 +1,115 @@
-# token.kaze — Kaze Token representations
+# token.kaze — the token stream
 
-record Token:
-    kind: str
-    text: str
-    line: num
-    col: num
-    # Byte offset of the token's first character in the source. Line and column
-    # are what a diagnostic prints; the offset is what a source-to-source tool
-    # needs to splice text without re-scanning.
-    at: num
+# A program's tokens are packed arrays, not a list of records. A record pays 16
+# bytes of header plus 16 for each field, and the compiler's own source has
+# 347,000 tokens: 22 MB of records against 6 MB of numbers. A token's text is
+# usually not stored at all, because it is a window into the source, so the
+# stream keeps the source and two numbers per token: where it starts and how long
+# it is. They carry more than they look like:
+#
+#   meta = kind * 2^38 + line * 2^20 + offset
+#   lens = override * 2^20 + length
+#
+# Offsets and lines stay under 2^20 (a megabyte of source, a million lines), the
+# kind is a small code, and the override is a 1-based index into `strs` for the
+# literals that are not a window into the source because they carry escapes.
+record TokenStream:
+    src: str
+    meta: num
+    lens: num
+    strs: list
+    # One number of scratch: the expression parser records where it stopped here
+    # instead of in a two-element result list per call.
+    work: num
 
-action make_token(k, t, l, c, at):
-    return Token(kind: k, text: t, line: l, col: c, at: at)
+action token_stream_new(src):
+    return TokenStream(src: src, meta: nums_new(), lens: nums_new(), strs: [], work: vbuf_new())
+
+action token_kind_code(k):
+    if k == "NEWLINE":
+        return 1
+    if k == "INDENT":
+        return 2
+    if k == "DEDENT":
+        return 3
+    if k == "STR":
+        return 4
+    if k == "UNTERMINATED_STR":
+        return 5
+    if k == "NUM":
+        return 6
+    if k == "IDENT":
+        return 7
+    if k == "OP":
+        return 8
+    if k == "SYM":
+        return 9
+    if k == "BAD_NUM":
+        return 10
+    return 11
+
+action token_kind_name(c):
+    if c == 1:
+        return "NEWLINE"
+    if c == 2:
+        return "INDENT"
+    if c == 3:
+        return "DEDENT"
+    if c == 4:
+        return "STR"
+    if c == 5:
+        return "UNTERMINATED_STR"
+    if c == 6:
+        return "NUM"
+    if c == 7:
+        return "IDENT"
+    if c == 8:
+        return "OP"
+    if c == 9:
+        return "SYM"
+    if c == 10:
+        return "BAD_NUM"
+    return "EOF"
+
+# A token whose text is a window into the source at (at, at + len(t)).
+action token_push(meta, lens, k, t, l, at):
+    nums_add(meta, ((token_kind_code(k) * 274877906944) + (l * 1048576) + at))
+    nums_add(lens, len(t))
+    return 0
+
+# A token whose text is not in the source (a literal that was unescaped). The
+# texts are collected in a buffer and turned into a list once, at the end: a list
+# is a value, so appending to one through a routine call copies it every time —
+# 41,000 literals did that and cost 1.7 GB before the buffer replaced it.
+action token_push_text(meta, lens, strs, k, t, l, at):
+    nums_add(meta, ((token_kind_code(k) * 274877906944) + (l * 1048576) + at))
+    vbuf_add(strs, t)
+    nums_add(lens, ((vbuf_len(strs) * 1048576) + len(t)))
+    return 0
+
+action tok_count(ts: TokenStream):
+    return nums_len((ts).meta)
+
+action tok_at(ts: TokenStream, pos):
+    let m = nums_at((ts).meta, pos)
+    return (m - (floor(((m / 1048576) otherwise 0)) * 1048576))
+
+action tok_line(ts: TokenStream, pos):
+    let m = nums_at((ts).meta, pos)
+    return (floor(((m / 1048576) otherwise 0)) - (floor(((m / 274877906944) otherwise 0)) * 262144))
+
+action tok_kind(ts: TokenStream, pos):
+    let m = nums_at((ts).meta, pos)
+    return token_kind_name(floor(((m / 274877906944) otherwise 0)))
+
+action tok_len(ts: TokenStream, pos):
+    let x = nums_at((ts).lens, pos)
+    return (x - (floor(((x / 1048576) otherwise 0)) * 1048576))
+
+action tok_text(ts: TokenStream, pos):
+    let x = nums_at((ts).lens, pos)
+    let ov = floor(((x / 1048576) otherwise 0))
+    if ov > 0:
+        return (((ts).strs)[(ov - 1)] otherwise "")
+    let a = tok_at(ts, pos)
+    return slice((ts).src, a, (a + (x - (ov * 1048576))))

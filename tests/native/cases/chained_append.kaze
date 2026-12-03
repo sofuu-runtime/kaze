@@ -1,0 +1,17 @@
+# A chained append keeps every operand, in text and in lists.
+#
+# The IR rewrite stores one child per added operand. Lowering only the first
+# child dropped everything after it, so the native backend counted a shorter
+# string and built a shorter list than the C emitter.
+action join_tail(a, b) -> text:
+    let t = "a"
+    t = (t + a + b)
+    return t
+
+action grow_tail(a, b) -> list:
+    let xs = [1]
+    xs = (xs + [a] + [b])
+    return xs
+
+action main() -> num:
+    return ((len(join_tail("b", "c")) * 10) + len(grow_tail(2, 3)))

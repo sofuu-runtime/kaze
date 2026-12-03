@@ -152,25 +152,25 @@ gate_end $rc
 
 # ── gates 2-5: the four heaviest commands on the monolith ───────────────
 gate_begin "check on the monolith"
-budget check 1200 600 300 0 "$COMPILER" check "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
+budget check 1200 66 54 0 "$COMPILER" check "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
 gate_end $rc
 
 gate_begin "compile on the monolith"
-budget compile 1200 600 320 0 "$COMPILER" compile "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
+budget compile 1200 68 54 0 "$COMPILER" compile "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
 gate_end $rc
 
 gate_begin "to-machine on the monolith"
-budget to-machine 1000 500 300 0 "$COMPILER" to-machine "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
+budget to-machine 1000 55 42 0 "$COMPILER" to-machine "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
 gate_end $rc
 
 gate_begin "emit-c on the monolith"
-budget emit-c 1400 700 350 0 "$COMPILER" emit-c "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
+budget emit-c 1400 88 70 0 "$COMPILER" emit-c "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
 gate_end $rc
 
 # The native backend lowers the whole program to the shared IR before QBE sees
 # it, so these two carry the IR pass as well as the front end.
 gate_begin "emit-ir on the monolith"
-budget emit-ir 1400 800 400 0 "$COMPILER" emit-ir "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
+budget emit-ir 1400 125 100 0 "$COMPILER" emit-ir "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
 gate_end $rc
 
 # emit-qbe exits 1 on the monolith: the IR validator rejects str/f64 conversions
@@ -179,7 +179,7 @@ gate_end $rc
 # what actually happens instead of hiding it, and the footprint is still held to
 # the same ceiling.
 gate_begin "emit-qbe on the monolith"
-budget emit-qbe 1400 800 400 1 "$COMPILER" emit-qbe "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
+budget emit-qbe 1400 110 85 1 "$COMPILER" emit-qbe "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
 gate_end $rc
 
 # ── gates: the developer-facing CLI ─────────────────────────────────────
@@ -187,7 +187,7 @@ gate_end $rc
 # system linker in one process, so this is the footprint a person actually sees.
 gate_begin "CLI check on the monolith"
 if [ -x bin/kaze ]; then
-    budget_rss cli-check 900 400 0 ./bin/kaze check "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
+    budget_rss cli-check 66 54 0 ./bin/kaze check "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
 else
     echo "bin/kaze is not built (run scripts/build-cli.sh)" >>"$GATE_OUT"; rc=1
 fi
@@ -447,6 +447,84 @@ if "$COMPILER" emit-c examples/hello.kaze > "$TMP/hello.c" 2>>"$GATE_OUT"; then
 fi
 gate_end $rc
 
+
+# ── gate: an append-only accumulator stays linear ───────────────────────
+# The emitter proves `v = v + x` append-only to grow the buffer in place. When
+# the proof fails, every append copies the buffer and a text costs the square of
+# its length: building 200 KB one hundred bytes at a time cost 295 MB, and 4 MB
+# cost more than the arena cap. This gate builds that shape and reads the arena
+# figure back, so a regression shows up here as megabytes rather than as a
+# mystery in somebody's build.
+gate_begin "append-only text grows linearly"
+rc=1
+cat > "$TMP/append.kaze" <<'KZ'
+action main():
+    let chunk = "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+    let s = ""
+    let i = 0
+    while i < 6000 bounded 1000000:
+        s += chunk
+        i += 1
+    return len(s)
+KZ
+if "$COMPILER" emit-c "$TMP/append.kaze" > "$TMP/append.c" 2>>"$GATE_OUT" && \
+   $CC -std=c99 -O2 -w -I dist "$TMP/append.c" dist/kaze_rt.c -lm -o "$TMP/append" >>"$GATE_OUT" 2>&1; then
+    arena_kb=$(KAZE_ARENA_STATS=1 "$TMP/append" 2>&1 >/dev/null | awk '/kaze-alloc: [0-9]+ bytes used/{print int($2/1024)}' | head -1)
+    text=$("$TMP/append" 2>/dev/null)
+    if [ "$text" = "600000" ] && [ -n "$arena_kb" ] && [ "$arena_kb" -le 4096 ]; then
+        echo "600 KB text via 6,000 appends: arena ${arena_kb} KB (ceiling 4096 KB)"
+        rc=0
+    else
+        echo "text=$text arena=${arena_kb} KB: the append proof regressed to copying"
+    fi
+fi
+gate_end $rc
+
+# ── gate: limb-list arithmetic checks without churn ─────────────────────
+# ed25519 builds its bignums as limb lists, the shape that used to churn past
+# five gigabytes and stop the compiler with E_KAZE_OOM. It checks now, and this
+# gate keeps the cost of a list-heavy module small enough to notice a relapse.
+gate_begin "limb-list module checks without churn"
+budget_rss ed25519 120 40 0 "$COMPILER" check lib/ed25519.kaze
+rc=$?
+gate_end $rc
+
+# gate: a phase releases its scratch
+# The emitter lowers and renders one routine per phase so the peak is one
+# routine, not the program. That only works if allocation really follows the
+# phase arena: the first version switched the bookkeeping and left the allocator
+# on the main arena, so every phase still grew the peak and the mechanism looked
+# like a no-op. This gate is that mistake, caught.
+gate_begin "phase arena releases per-item scratch"
+rc=1
+cat > "$TMP/phase.kaze" <<'KZ'
+action churn(n):
+    scratch_begin()
+    let junk = ""
+    let i = 0
+    while i < n bounded 1000000:
+        junk += "abcdefghij"
+        i += 1
+    scratch_end()
+    return len(junk)
+
+action main():
+    let a = churn(20000)
+    let b = churn(20000)
+    let c = churn(20000)
+    return a + b + c
+KZ
+if "$COMPILER" emit-c "$TMP/phase.kaze" > "$TMP/phase.c" 2>>"$GATE_OUT" && \
+   $CC -std=c99 -O2 -w -I dist "$TMP/phase.c" dist/kaze_rt.c -lm -o "$TMP/phase" >>"$GATE_OUT" 2>&1; then
+    main_kb=$(KAZE_ARENA_STATS=1 "$TMP/phase" 2>&1 >/dev/null | awk '/bytes used in the arena/{print int($2/1024)}' | head -1)
+    if [ -n "$main_kb" ] && [ "$main_kb" -le 256 ]; then
+        echo "three 200 KB churns in phases: main arena ${main_kb} KB (ceiling 256 KB)"
+        rc=0
+    else
+        echo "main arena ${main_kb} KB: the phase is not releasing its scratch"
+    fi
+fi
+gate_end $rc
 echo
 total=$((PASS + FAIL))
 elapsed=$(( $(date +%s) - STARTED ))

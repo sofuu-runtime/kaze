@@ -72,12 +72,15 @@ for src in "$ROOT"/tests/native/cases/*.kaze; do
     # One optional line of program arguments, whitespace separated.  This is
     # how parameterized main cases carry `--arg d=4`; values with spaces are
     # not supported by this harness.
-    case_args=''
+    case_args=()
     if [ -f "${src%.kaze}.args" ]; then
-        case_args=$(tr '\n' ' ' < "${src%.kaze}.args")
+        while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            read -r -a words <<< "$line"
+            case_args+=("${words[@]}")
+        done < "${src%.kaze}.args"
     fi
-    set -f
-    "$NATIVE" run "$src" $case_args >"$nout" 2>"$nerr"
+    "$NATIVE" run "$src" ${case_args[@]+"${case_args[@]}"} >"$nout" 2>"$nerr"
     nrc=$?
     if grep -q 'E_KAZE_BACKEND_UNSUPPORTED' "$nerr" 2>/dev/null; then
         unsupported=$((unsupported + 1))
@@ -95,9 +98,8 @@ for src in "$ROOT"/tests/native/cases/*.kaze; do
         printf 'FAIL        %-22s C99 build failed\n' "$name"
         continue
     fi
-    "$TMP/$name.c99" $case_args >"$cout" 2>"$cerr"
+    "$TMP/$name.c99" ${case_args[@]+"${case_args[@]}"} >"$cout" 2>"$cerr"
     crc=$?
-    set +f
     if [ "$nrc" -eq "$crc" ] && cmp -s "$nout" "$cout" && cmp -s "$nerr" "$cerr"; then
         passed=$((passed + 1))
         printf 'PASS        %-22s rc=%d\n' "$name" "$nrc"
@@ -109,7 +111,7 @@ for src in "$ROOT"/tests/native/cases/*.kaze; do
     fi
 done
 
-full_cases=0; full_passed=0; full_failed=0
+full_cases=0; full_passed=0; full_skipped=0; full_failed=0
 if [ "$FULL" -eq 1 ] && [ "$ONLY" = '' ]; then
     # Whole programs, run through the unified front end exactly as a user
     # would. The fixture loop above deliberately disables the checker for
@@ -117,14 +119,86 @@ if [ "$FULL" -eq 1 ] && [ "$ONLY" = '' ]; then
     unset KAZE_NATIVE_NO_CHECK
     ftmp="$TMP/full"
     mkdir -p "$ftmp"
+
+    # A gap is only a skip when it is named here with the date it was accepted
+    # and the reason. Anything else is a failure, so new coverage loss cannot
+    # hide behind an "unsupported" line.
+    waivers="$ROOT/scripts/backend-diff.waivers"
+    waived() {
+        [ -f "$waivers" ] || return 1
+        awk -v n="$1" '$1 == n && $2 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ { found = 1 } END { exit !found }' "$waivers"
+    }
+    waive_reason() { awk -v n="$1" '$1 == n { $1 = ""; $2 = ""; sub(/^ +/, ""); print; exit }' "$waivers" 2>/dev/null; }
+
     for src in "$ROOT"/tests/fixtures/strict/*.kaze; do
         [ -f "$src" ] || continue
         name=$(basename "$src" .kaze)
         full_cases=$((full_cases + 1))
-        "$KAZE" run --backend=native "$src" >"$ftmp/$name.n.out" 2>"$ftmp/$name.n.err"; nrc=$?
-        "$KAZE" run "$src" >"$ftmp/$name.c.out" 2>"$ftmp/$name.c.err"; crc=$?
-        if [ "$nrc" -eq "$crc" ] && cmp -s "$ftmp/$name.n.out" "$ftmp/$name.c.out" && cmp -s "$ftmp/$name.n.err" "$ftmp/$name.c.err"; then
+        expect=$(sed -n 's/^# expect: *//p' "$src" | head -1 | awk '{print $1}')
+        [ -n "$expect" ] || expect='<missing>'
+        # The verdict is the contract for a strict fixture. Comparing the two
+        # backends only with each other was not enough: eighteen fixtures that
+        # were really emitted C failed identically in both and counted as
+        # passes until this check compared them with their own header.
+        "$KAZE" check "$src" >"$ftmp/$name.check.out" 2>&1
+        chk=$?
+        runnable=0
+        if [ "$chk" -eq 0 ] && grep -q '^check: ok' "$ftmp/$name.check.out"; then
+            # The header may promise a run-time trap rather than a diagnostic
+            # (`recursion_depth_exceeded` is accepted by the checker and stops
+            # only when the VM counts the frames). Either way the program runs.
+            runnable=1
+        elif [ "$chk" -eq 1 ] && [ "$expect" != "ok" ] && [ "$expect" != "<missing>" ] && grep -q -- "$expect" "$ftmp/$name.check.out"; then
+            # A refused program is a front-end case: refusing it with its named
+            # code is the whole test, and there is nothing to execute.
             full_passed=$((full_passed + 1))
+            continue
+        fi
+        if [ "$runnable" -ne 1 ]; then
+            full_failed=$((full_failed + 1))
+            printf 'FULL FAIL   %-22s verdict is not %s\n' "$name" "$expect"
+            sed -n '1,4p' "$ftmp/$name.check.out" | sed 's/^/    /'
+            continue
+        fi
+        # A positive control is also a runnable program: both emitters must
+        # agree on what it prints and how it exits. Arguments live next to the
+        # source in <name>.args, the same convention as tests/native/cases.
+        case_args=()
+        if [ -f "${src%.kaze}.args" ]; then
+            while IFS= read -r line; do
+                [ -n "$line" ] || continue
+                read -r -a words <<< "$line"
+                case_args+=("${words[@]}")
+            done < "${src%.kaze}.args"
+        fi
+        "$KAZE" run --backend=native "$src" ${case_args[@]+"${case_args[@]}"} >"$ftmp/$name.n.out" 2>"$ftmp/$name.n.err"; nrc=$?
+        "$KAZE" run "$src" ${case_args[@]+"${case_args[@]}"} >"$ftmp/$name.c.out" 2>"$ftmp/$name.c.err"; crc=$?
+        if grep -q 'E_KAZE_BACKEND_UNSUPPORTED' "$ftmp/$name.n.err" 2>/dev/null; then
+            if waived "$name"; then
+                full_skipped=$((full_skipped + 1))
+                printf 'FULL WAIVED %-22s %s\n' "$name" "$(waive_reason "$name")"
+                continue
+            fi
+            full_failed=$((full_failed + 1))
+            printf 'FULL FAIL   %-22s native does not implement it and it is not waived\n' "$name"
+            continue
+        fi
+        if [ "$nrc" -eq "$crc" ] && cmp -s "$ftmp/$name.n.out" "$ftmp/$name.c.out" && cmp -s "$ftmp/$name.n.err" "$ftmp/$name.c.err"; then
+            if [ "$expect" != "ok" ] && [ "$expect" != "<missing>" ] && ! grep -q -- "$expect" "$ftmp/$name.c.err"; then
+                if waived "$name"; then
+                    full_skipped=$((full_skipped + 1))
+                    printf 'FULL WAIVED %-22s %s\n' "$name" "$(waive_reason "$name")"
+                    continue
+                fi
+                full_failed=$((full_failed + 1))
+                printf 'FULL FAIL   %-22s ran without stopping at %s\n' "$name" "$expect"
+                sed -n '1,4p' "$ftmp/$name.c.err" | sed 's/^/    /'
+                continue
+            fi
+            full_passed=$((full_passed + 1))
+        elif waived "$name"; then
+            full_skipped=$((full_skipped + 1))
+            printf 'FULL WAIVED %-22s %s\n' "$name" "$(waive_reason "$name")"
         else
             full_failed=$((full_failed + 1))
             printf 'FULL FAIL   %-22s native rc=%d c99 rc=%d\n' "$name" "$nrc" "$crc"
@@ -140,6 +214,9 @@ if [ "$FULL" -eq 1 ] && [ "$ONLY" = '' ]; then
         "$KAZE" run "$src" --ticks 4 >"$ftmp/$name.c.out" 2>"$ftmp/$name.c.err"; crc=$?
         if [ "$nrc" -eq "$crc" ] && cmp -s "$ftmp/$name.n.out" "$ftmp/$name.c.out" && cmp -s "$ftmp/$name.n.err" "$ftmp/$name.c.err"; then
             full_passed=$((full_passed + 1))
+        elif waived "$name"; then
+            full_skipped=$((full_skipped + 1))
+            printf 'FULL WAIVED %-22s %s\n' "$name" "$(waive_reason "$name")"
         else
             full_failed=$((full_failed + 1))
             printf 'FULL FAIL   %-22s native rc=%d c99 rc=%d\n' "$name" "$nrc" "$crc"
@@ -157,13 +234,20 @@ if [ "$FULL" -eq 1 ] && [ "$ONLY" = '' ]; then
         "$KAZE" run "$src" >"$ftmp/$name.c.out" 2>"$ftmp/$name.c.err"; crc=$?
         if [ "$nrc" -eq "$crc" ] && cmp -s "$ftmp/$name.n.out" "$ftmp/$name.c.out" && cmp -s "$ftmp/$name.n.err" "$ftmp/$name.c.err"; then
             full_passed=$((full_passed + 1))
+        elif waived "$name"; then
+            full_skipped=$((full_skipped + 1))
+            printf 'FULL WAIVED %-22s %s\n' "$name" "$(waive_reason "$name")"
         else
             full_failed=$((full_failed + 1))
             printf 'FULL FAIL   %-22s native rc=%d c99 rc=%d\n' "$name" "$nrc" "$crc"
             diff -u "$ftmp/$name.c.out" "$ftmp/$name.n.out" | sed 's/^/    /' | head -8
         fi
     done
-    printf 'FULL        %d of %d strict+stdlib+parallel programs match\n' "$full_passed" "$full_cases"
+    if [ "$full_skipped" -gt 0 ]; then
+        printf 'FULL        %d of %d match, %d waived (see scripts/backend-diff.waivers)\n' "$full_passed" "$full_cases" "$full_skipped"
+    else
+        printf 'FULL        %d of %d strict+stdlib+parallel programs match\n' "$full_passed" "$full_cases"
+    fi
 fi
 
 abi=1

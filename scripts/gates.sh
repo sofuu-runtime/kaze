@@ -42,6 +42,13 @@ if [ "${1:-}" = '--list' ]; then
 fi
 
 run 'bootstrap + fixed point' bash scripts/kaze-bootstrap-verify.sh
+run 'corpus shape' bash scripts/fixture-check.sh
+run 'numeric literals' bash scripts/literal-check.sh
+run 'unit constants' env KAZE_BIN="$ROOT/bin/kaze" python3 scripts/unit-check.py
+run 'piped stdin growth' bash scripts/stdin-check.sh
+run 'runtime substrate' bash scripts/runtime-substrate-check.sh
+run 'runtime safety' bash scripts/rt-check.sh
+run 'worker arenas' bash scripts/worker-arena-check.sh
 run 'multi-file modules (phase 13)' bash scripts/module-gates.sh
 run 'verdict parity' bash scripts/golden-check.sh
 run 'bytecode writer' env KAZE_BIN="$ROOT/bin/kaze" python3 scripts/bytecode-check.py
@@ -59,6 +66,7 @@ run 'memory budgets (plan 17)' bash scripts/memory-gates.sh
 run 'python parity (plan 19)' bash scripts/phase19/phase19-gates.sh
 run 'formatter' bash scripts/fmt-check.sh
 run 'human syntax (phase 15)' bash scripts/phase15-syntax-gates.sh
+run 'QBE type lowering' bash scripts/qbe-type-check.sh
 run 'native backend' bash scripts/backend-diff.sh --full
 run 'phase 7 strict gates' bash scripts/phase7-gates.sh
 run 'concurrency (phase 13)' bash scripts/phase13-gates.sh

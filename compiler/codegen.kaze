@@ -95,6 +95,27 @@ action get_c_runtime_header():
     h += "   text, which is what made emitting the compiler's own C quadratic. */\n"
     h += "KZ_GLOBAL uintptr_t kz_arena_lo KZ_INIT(0);\n"
     h += "KZ_GLOBAL uintptr_t kz_arena_hi KZ_INIT(0);\n"
+    h += "/* A phase arena: the compiler lowers and renders one routine at a time, and\n"
+    h += "   the arena is a bump allocator, so without a boundary that can be crossed\n"
+    h += "   the peak is the sum of every routine's scratch plus the output. Inside a\n"
+    h += "   phase all allocation goes to kz_scratch_arena; kz_scratch_end() points\n"
+    h += "   allocation back at the main arena and leaves the phase's values readable,\n"
+    h += "   and the next kz_scratch_begin() releases them. That is what keeps emitting\n"
+    h += "   the IR of a large program proportional to one routine, not the program. */\n"
+    h += "KZ_GLOBAL kaze_arena_t kz_scratch_arena;\n"
+    h += "KZ_GLOBAL int kz_scratch_ready KZ_INIT(0);\n"
+    h += "KZ_GLOBAL uintptr_t kz_scratch_lo KZ_INIT(0);\n"
+    h += "KZ_GLOBAL uintptr_t kz_scratch_hi KZ_INIT(0);\n"
+    h += "#if defined(_MSC_VER)\n"
+    h += "#define KZ_TLS __declspec(thread)\n"
+    h += "#elif defined(__GNUC__)\n"
+    h += "#define KZ_TLS __thread\n"
+    h += "#else\n"
+    h += "#define KZ_TLS\n"
+    h += "#endif\n"
+    h += "/* The allocation home is per thread: a parallel worker must not move the\n"
+    h += "   main thread's cursor. */\n"
+    h += "KZ_GLOBAL KZ_TLS kaze_arena_t* kz_alloc_home KZ_INIT(&kz_arena);\n"
     h += "static void kz_note_site(const char* site, size_t n) {\n"
     h += "    if (kz_stats_on < 0) {\n"
     h += "        const char* e = getenv(\"KAZE_ARENA_STATS\");\n"
@@ -113,18 +134,27 @@ action get_c_runtime_header():
     h += "static void* kz_alloc_site(const char* site, size_t n);\n"
     h += "#define kz_alloc(n) kz_alloc_site(__func__, (n))\n"
     h += "static void* kz_alloc_raw(size_t n) {\n"
-    h += "    void* p = kmalloc(&kz_arena, n);\n"
+    h += "    void* p = kmalloc(kz_alloc_home, n);\n"
     h += "    if (p == NULL) {\n"
     h += "        kaze_trap(KAZE_ERR_OOM, \"the arena is full; raise KAZE_ARENA_BYTES\");\n"
     h += "        KZ_EXIT(70);\n"
     h += "    }\n"
     h += "    uintptr_t u = (uintptr_t)p;\n"
-    h += "    if (kz_arena_lo == 0 || u < kz_arena_lo) kz_arena_lo = u;\n"
-    h += "    if (u + n > kz_arena_hi) kz_arena_hi = u + n;\n"
+    h += "    if (kz_alloc_home == &kz_arena) {\n"
+    h += "        if (kz_arena_lo == 0 || u < kz_arena_lo) kz_arena_lo = u;\n"
+    h += "        if (u + n > kz_arena_hi) kz_arena_hi = u + n;\n"
+    h += "    } else if (kz_alloc_home == &kz_scratch_arena) {\n"
+    h += "        if (kz_scratch_lo == 0 || u < kz_scratch_lo) kz_scratch_lo = u;\n"
+    h += "        if (u + n > kz_scratch_hi) kz_scratch_hi = u + n;\n"
+    h += "    }\n"
     h += "    return p;\n"
     h += "}\n\n"
     h += "static void* kz_alloc_site(const char* site, size_t n) {\n"
-    h += "    kz_note_site(site, n);\n"
+    h += "    /* Worker slices own a private arena; the site counters belong to the\n"
+    h += "       main thread and would race if every worker wrote them. */\n"
+    h += "    if (kz_alloc_home == &kz_arena || kz_alloc_home == &kz_scratch_arena) {\n"
+    h += "        kz_note_site(site, n);\n"
+    h += "    }\n"
     h += "    return kz_alloc_raw(n);\n"
     h += "}\n"
     h += "static void kz_print_alloc_sites(void) {\n"
@@ -136,7 +166,7 @@ action get_c_runtime_header():
     h += "            fprintf(stderr, \"kaze-alloc:   %-12s %12zu bytes %10zu calls\\n\", kz_site_name[i], kz_site_bytes[i], kz_site_calls[i]);\n"
     h += "    }\n"
     h += "}\n"
-    h += "typedef enum { KZ_VAL_NIL = 0, KZ_VAL_BOOL, KZ_VAL_NUM, KZ_VAL_STR, KZ_VAL_LIST, KZ_VAL_RECORD, KZ_VAL_POINT, KZ_VAL_CHAN, KZ_VAL_FIBER } KzValKind;\n"
+    h += "typedef enum { KZ_VAL_NIL = 0, KZ_VAL_BOOL, KZ_VAL_NUM, KZ_VAL_STR, KZ_VAL_LIST, KZ_VAL_RECORD, KZ_VAL_POINT, KZ_VAL_CHAN, KZ_VAL_FIBER, KZ_VAL_BUF } KzValKind;\n"
     h += "struct KzValue;\n"
     h += "typedef struct { size_t len; size_t cap; struct KzValue* items; } KzList;\n"
     h += "typedef struct { const char* type_name; size_t field_count; const char** keys; struct KzValue* values; } KzRecord;\n"
@@ -164,6 +194,24 @@ action get_c_runtime_header():
     h += "    v.as.str.data = s ? s : \"\";\n"
     h += "    v.as.str.len = strlen(v.as.str.data);   /* measured once, never again */\n"
     h += "    return v;\n"
+    h += "}\n"
+    h += "/* Phase boundaries. Values made inside a phase stay readable until the next\n"
+    h += "   phase begins, so a routine's IR can be rendered after its phase closes. */\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_scratch_begin(void) {\n"
+    h += "    if (kz_scratch_ready) { kaze_arena_free(&kz_scratch_arena); kz_scratch_ready = 0; }\n"
+    h += "    size_t bytes = kz_arena_bytes() / 8u;\n"
+    h += "    if (bytes < (size_t)1024 * 1024) bytes = (size_t)1024 * 1024;\n"
+    h += "    if (kaze_arena_init_heap(&kz_scratch_arena, bytes)) {\n"
+    h += "        kz_scratch_ready = 1;\n"
+    h += "        kz_scratch_lo = 0;\n"
+    h += "        kz_scratch_hi = 0;\n"
+    h += "        kz_alloc_home = &kz_scratch_arena;\n"
+    h += "    }\n"
+    h += "    return kz_num(0);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_scratch_end(void) {\n"
+    h += "    kz_alloc_home = &kz_arena;\n"
+    h += "    return kz_num(0);\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_point(KzValue x, KzValue y, KzValue z);\n"
     h += "KZ_MAYBE_UNUSED static inline double kz_pt(KzValue v, int i);\n"
@@ -198,7 +246,12 @@ action get_c_runtime_header():
     h += "#define KZ_STR_SLACK_MAGIC ((uint64_t)0x4b5a534252434150ULL)\n"
     h += "typedef struct { uint64_t magic; uint64_t cap; } KzStrHdr;\n"
     h += "KZ_MAYBE_UNUSED static inline char* kz_str_slack_alloc_at(const char* kz_site, size_t need) {\n"
-    h += "    size_t cap = 32;\n"
+    h += "    /* Start small and double. The minimum was 32 bytes, which is four\n"
+    h += "       times what a token, an operator name or a short identifier needs, and\n"
+    h += "       a compiler makes hundreds of thousands of those: 240 KB of source\n"
+    h += "       spent 34 MB on their slack alone. Growing a buffer that does need to\n"
+    h += "       grow costs a handful of doublings either way. */\n"
+    h += "    size_t cap = 8;\n"
     h += "    while (cap < need) cap *= 2;\n"
     h += "    KzStrHdr* hdr = (KzStrHdr*)kz_alloc_site(kz_site, sizeof(KzStrHdr) + cap);\n"
     h += "    hdr->magic = KZ_STR_SLACK_MAGIC;\n"
@@ -213,6 +266,11 @@ action get_c_runtime_header():
     h += "       has no header, and reading one would be undefined. The span keeps\n"
     h += "       the test safe without asking which block the string came from, so a\n"
     h += "       string that outlives its block can still grow in place. */\n"
+    h += "    if (kz_scratch_lo != 0 && u >= kz_scratch_lo + sizeof(KzStrHdr) && u < kz_scratch_hi) {\n"
+    h += "        const KzStrHdr* shdr = (const KzStrHdr*)(u - sizeof(KzStrHdr));\n"
+    h += "        if (shdr->magic != KZ_STR_SLACK_MAGIC) return 0;\n"
+    h += "        return (size_t)shdr->cap;\n"
+    h += "    }\n"
     h += "    if (u < kz_arena_lo + sizeof(KzStrHdr) || u >= kz_arena_hi) return 0;\n"
     h += "    const KzStrHdr* hdr = (const KzStrHdr*)(u - sizeof(KzStrHdr));\n"
     h += "    if (hdr->magic != KZ_STR_SLACK_MAGIC) return 0;\n"
@@ -228,6 +286,24 @@ action get_c_runtime_header():
     h += "    return out;\n"
     h += "}\n"
     h += "#define kz_str_concat_n(a, la, b, lb) kz_str_concat_n_at(__func__, (a), (la), (b), (lb))\n"
+    h += "/* A window into another string. The lexer copies every identifier, number\n"
+    h += "   and operator out of the source one character at a time; a window makes the\n"
+    h += "   token text cost nothing and keeps it valid for as long as the source is\n"
+    h += "   alive, which for a compiler is the whole run. Not NUL-terminated where it\n"
+    h += "   ends: equality, ordering and every str operation here carry a length. */\n"
+    h += "KZ_MAYBE_UNUSED static inline KzValue kz_str_span(KzValue s, KzValue a, KzValue b) {\n"
+    h += "    KzValue r;\n"
+    h += "    r.kind = KZ_VAL_STR;\n"
+    h += "    if (s.kind != KZ_VAL_STR || s.as.str.data == NULL) { r.as.str.data = \"\"; r.as.str.len = 0; return r; }\n"
+    h += "    size_t from = (a.kind == KZ_VAL_NUM && a.as.number > 0.0) ? (size_t)a.as.number : 0;\n"
+    h += "    size_t to = (b.kind == KZ_VAL_NUM && b.as.number > 0.0) ? (size_t)b.as.number : 0;\n"
+    h += "    if (from > s.as.str.len) from = s.as.str.len;\n"
+    h += "    if (to > s.as.str.len) to = s.as.str.len;\n"
+    h += "    if (to < from) to = from;\n"
+    h += "    r.as.str.data = s.as.str.data + from;\n"
+    h += "    r.as.str.len = to - from;\n"
+    h += "    return r;\n"
+    h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline char* kz_str_concat(const char* a, const char* b) {\n"
     h += "    size_t la = a ? strlen(a) : 0;\n"
     h += "    size_t lb = b ? strlen(b) : 0;\n"
@@ -644,6 +720,212 @@ action get_c_runtime_header():
     h += "    if (a.kind == KZ_VAL_LIST && b.kind == KZ_VAL_LIST) return kz_list_concat_at(kz_site, a, b);\n"
     h += "    return kz_nil();\n"
     h += "}\n"
+    h += "/* --- growable buffers ------------------------------------------------------ */\n"
+    h += "/* Every emitter builds text by appending, and \"v = v + piece\" either copies the\n"
+    h += "   whole of v or leans on the slack header, which only works while v is the newest\n"
+    h += "   allocation. A buffer is the opposite: the handle never moves, the bytes grow\n"
+    h += "   behind it, and appending n bytes in total costs n. The bytes come from the\n"
+    h += "   arena, so a phase reclaims whatever a discarded buffer grew into. */\n"
+    h += "typedef struct { char* data; size_t len; size_t cap; uint64_t magic; } KzBuf;\n"
+    h += "#define KZ_BUF_MAGIC ((uint64_t)0x4b5a4255464d4147ULL)\n"
+    h += "KZ_MAYBE_UNUSED static KzBuf* kz_buf_of(KzValue v) {\n"
+    h += "    if (v.kind != KZ_VAL_BUF) return NULL;\n"
+    h += "    KzBuf* b = (KzBuf*)v.as.ptr;\n"
+    h += "    if (b == NULL || b->magic != KZ_BUF_MAGIC) return NULL;\n"
+    h += "    return b;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_buf_wrap(KzBuf* b) {\n"
+    h += "    KzValue v; v.kind = KZ_VAL_BUF; v.as.ptr = b; return v;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_buf_new(void) {\n"
+    h += "    KzBuf* b = (KzBuf*)kz_alloc(sizeof(KzBuf));\n"
+    h += "    if (b == NULL) return kz_str(\"\");\n"
+    h += "    b->magic = KZ_BUF_MAGIC;\n"
+    h += "    b->len = 0;\n"
+    h += "    b->cap = 256;\n"
+    h += "    b->data = (char*)kz_alloc(b->cap);\n"
+    h += "    if (b->data == NULL) { b->cap = 0; b->data = (char*)\"\"; }\n"
+    h += "    else { b->data[0] = 0; }\n"
+    h += "    return kz_buf_wrap(b);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_buf_add(KzValue v, KzValue s) {\n"
+    h += "    KzBuf* b = kz_buf_of(v);\n"
+    h += "    if (b == NULL) return v;\n"
+    h += "    KzValue sv = (s.kind == KZ_VAL_STR) ? s : kz_str(kz_to_string(s));\n"
+    h += "    size_t n = sv.as.str.len;\n"
+    h += "    if (b->len + n + 1 > b->cap) {\n"
+    h += "        size_t cap = b->cap ? b->cap : 256;\n"
+    h += "        while (cap < b->len + n + 1) cap *= 2;\n"
+    h += "        char* d = (char*)kz_alloc(cap);\n"
+    h += "        if (d == NULL) return v;\n"
+    h += "        if (b->len) memcpy(d, b->data, b->len);\n"
+    h += "        d[b->len] = 0;\n"
+    h += "        b->data = d;\n"
+    h += "        b->cap = cap;\n"
+    h += "    }\n"
+    h += "    if ((n > 0) && (sv.as.str.data != NULL)) memcpy(b->data + b->len, sv.as.str.data, n);\n"
+    h += "    b->len += n;\n"
+    h += "    b->data[b->len] = 0;\n"
+    h += "    return v;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_buf_text(KzValue v) {\n"
+    h += "    KzBuf* b = kz_buf_of(v);\n"
+    h += "    KzValue r;\n"
+    h += "    r.kind = KZ_VAL_STR;\n"
+    h += "    r.as.str.data = ((b != NULL) && (b->data != NULL)) ? b->data : \"\";\n"
+    h += "    r.as.str.len = (b != NULL) ? b->len : 0;\n"
+    h += "    return r;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_buf_len(KzValue v) {\n"
+    h += "    KzBuf* b = kz_buf_of(v);\n"
+    h += "    return kz_num((b != NULL) ? (double)b->len : 0.0);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_buf_clear(KzValue v) {\n"
+    h += "    KzBuf* b = kz_buf_of(v);\n"
+    h += "    if ((b != NULL) && (b->data != NULL)) { b->len = 0; b->data[0] = 0; }\n"
+    h += "    return v;\n"
+    h += "}\n"
+    h += "/* --- the same trick for a sequence of values ------------------------------- */\n"
+    h += "/* The IR body is a list of instructions built one at a time; appending to an\n"
+    h += "   immutable list copies the chunk the instruction lands in, which made the IR\n"
+    h += "   builder the largest allocation site in the compiler. Same shape as the byte\n"
+    h += "   buffer, one element wider. */\n"
+    h += "typedef struct { KzValue* items; size_t len; size_t cap; uint64_t magic; } KzVBuf;\n"
+    h += "#define KZ_VBUF_MAGIC ((uint64_t)0x4b5a564255464d41ULL)\n"
+    h += "KZ_MAYBE_UNUSED static KzVBuf* kz_vbuf_of(KzValue v) {\n"
+    h += "    if (v.kind != KZ_VAL_BUF) return NULL;\n"
+    h += "    KzVBuf* b = (KzVBuf*)v.as.ptr;\n"
+    h += "    if (b == NULL || b->magic != KZ_VBUF_MAGIC) return NULL;\n"
+    h += "    return b;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_vbuf_new(void) {\n"
+    h += "    KzVBuf* b = (KzVBuf*)kz_alloc(sizeof(KzVBuf));\n"
+    h += "    if (b == NULL) return kz_num(0);\n"
+    h += "    b->magic = KZ_VBUF_MAGIC;\n"
+    h += "    b->len = 0;\n"
+    h += "    /* Nothing is allocated until the first element: most value buffers are\n"
+    h += "       short-lived and empty — one per item in a walk, say — and a 64-slot\n"
+    h += "       array each was 5.5 MB of the checker.\n"
+    h += "   */\n"
+    h += "    b->cap = 0;\n"
+    h += "    b->items = NULL;\n"
+    h += "    KzValue r; r.kind = KZ_VAL_BUF; r.as.ptr = b;\n"
+    h += "    return r;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_vbuf_add(KzValue v, KzValue item) {\n"
+    h += "    KzVBuf* b = kz_vbuf_of(v);\n"
+    h += "    if (b == NULL) return v;\n"
+    h += "    if (b->len + 1 > b->cap) {\n"
+    h += "        size_t cap = b->cap ? (b->cap * 2) : 64;\n"
+    h += "        KzValue* it = (KzValue*)kz_alloc(cap * sizeof(KzValue));\n"
+    h += "        if (it == NULL) return v;\n"
+    h += "        if (b->len) memcpy(it, b->items, b->len * sizeof(KzValue));\n"
+    h += "        b->items = it;\n"
+    h += "        b->cap = cap;\n"
+    h += "    }\n"
+    h += "    b->items[b->len] = item;\n"
+    h += "    b->len += 1;\n"
+    h += "    return v;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_vbuf_list(KzValue v) {\n"
+    h += "    KzVBuf* b = kz_vbuf_of(v);\n"
+    h += "    if (b == NULL) return kz_list_new(0);\n"
+    h += "    return kz_list_from_at(\"vbuf_list\", b->len, b->items);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_vbuf_len(KzValue v) {\n"
+    h += "    KzVBuf* b = kz_vbuf_of(v);\n"
+    h += "    return kz_num((b != NULL) ? (double)b->len : 0.0);\n"
+    h += "}\n"
+    h += "/* Reserve room for n elements up front. Geometric growth costs the arena\n"
+    h += "   every array it ever built — nothing frees them — so a buffer that ends at\n"
+    h += "   3 MB has cost 6 MB by the time it gets there. The lexer knows how many\n"
+    h += "   tokens to expect from the size of the source, so it says so once. */\n"
+    h += "/* --- and for the case where every element is a number --------------------- */\n"
+    h += "/* A KzValue is 32 bytes, so a vbuf holding packed tokens still costs 32 bytes\n"
+    h += "   per token for two 8-byte numbers. The token stream is two numbers per token\n"
+    h += "   and nothing else, so it wants a buffer of doubles: 8 bytes an element, a\n"
+    h += "   quarter of the footprint for the same data. Distinct magic, so a handle from\n"
+    h += "   the wrong kind of buffer fails the check instead of being misread. */\n"
+    h += "typedef struct { double* items; size_t len; size_t cap; uint64_t magic; } KzNums;\n"
+    h += "#define KZ_NUMS_MAGIC ((uint64_t)0x4b5a4e554d534d41ULL)\n"
+    h += "KZ_MAYBE_UNUSED static KzNums* kz_nums_of(KzValue v) {\n"
+    h += "    if (v.kind != KZ_VAL_BUF) return NULL;\n"
+    h += "    KzNums* b = (KzNums*)v.as.ptr;\n"
+    h += "    if (b == NULL || b->magic != KZ_NUMS_MAGIC) return NULL;\n"
+    h += "    return b;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_nums_new(void) {\n"
+    h += "    KzNums* b = (KzNums*)kz_alloc(sizeof(KzNums));\n"
+    h += "    if (b == NULL) return kz_num(0);\n"
+    h += "    b->magic = KZ_NUMS_MAGIC;\n"
+    h += "    b->len = 0;\n"
+    h += "    b->cap = 0;\n"
+    h += "    b->items = NULL;\n"
+    h += "    KzValue r; r.kind = KZ_VAL_BUF; r.as.ptr = b;\n"
+    h += "    return r;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_nums_reserve(KzValue v, KzValue n) {\n"
+    h += "    KzNums* b = kz_nums_of(v);\n"
+    h += "    if (b == NULL) return v;\n"
+    h += "    size_t want = (n.kind == KZ_VAL_NUM && n.as.number > 0.0) ? (size_t)n.as.number : 0;\n"
+    h += "    if (want < 64) want = 64;\n"
+    h += "    if (want <= b->cap) return v;\n"
+    h += "    double* it = (double*)kz_alloc(want * sizeof(double));\n"
+    h += "    if (it == NULL) return v;\n"
+    h += "    if (b->len) memcpy(it, b->items, b->len * sizeof(double));\n"
+    h += "    b->items = it;\n"
+    h += "    b->cap = want;\n"
+    h += "    return v;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_nums_add(KzValue v, KzValue x) {\n"
+    h += "    KzNums* b = kz_nums_of(v);\n"
+    h += "    if (b == NULL) return v;\n"
+    h += "    if (b->len + 1 > b->cap) {\n"
+    h += "        size_t cap = b->cap ? (b->cap * 2) : 256;\n"
+    h += "        double* it = (double*)kz_alloc(cap * sizeof(double));\n"
+    h += "        if (it == NULL) return v;\n"
+    h += "        if (b->len) memcpy(it, b->items, b->len * sizeof(double));\n"
+    h += "        b->items = it;\n"
+    h += "        b->cap = cap;\n"
+    h += "    }\n"
+    h += "    b->items[b->len] = (x.kind == KZ_VAL_NUM) ? x.as.number : 0.0;\n"
+    h += "    b->len += 1;\n"
+    h += "    return v;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_nums_at(KzValue v, KzValue i) {\n"
+    h += "    KzNums* b = kz_nums_of(v);\n"
+    h += "    size_t idx = (i.kind == KZ_VAL_NUM && i.as.number >= 0.0) ? (size_t)i.as.number : 0;\n"
+    h += "    if (b == NULL || idx >= b->len) return kz_num(0);\n"
+    h += "    return kz_num(b->items[idx]);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_nums_len(KzValue v) {\n"
+    h += "    KzNums* b = kz_nums_of(v);\n"
+    h += "    return kz_num((b != NULL) ? (double)b->len : 0.0);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static inline KzValue kz_vbuf_reserve(KzValue v, KzValue n) {\n"
+    h += "    KzVBuf* b = kz_vbuf_of(v);\n"
+    h += "    if (b == NULL) return v;\n"
+    h += "    size_t want = (n.kind == KZ_VAL_NUM && n.as.number > 0.0) ? (size_t)n.as.number : 0;\n"
+    h += "    if (want < 64) want = 64;\n"
+    h += "    if (want <= b->cap) return v;\n"
+    h += "    KzValue* it = (KzValue*)kz_alloc(want * sizeof(KzValue));\n"
+    h += "    if (it == NULL) return v;\n"
+    h += "    if (b->len) memcpy(it, b->items, b->len * sizeof(KzValue));\n"
+    h += "    b->items = it;\n"
+    h += "    b->cap = want;\n"
+    h += "    return v;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static inline KzValue kz_vbuf_at(KzValue v, KzValue i) {\n"
+    h += "    KzVBuf* b = kz_vbuf_of(v);\n"
+    h += "    size_t idx = (i.kind == KZ_VAL_NUM && i.as.number >= 0.0) ? (size_t)i.as.number : 0;\n"
+    h += "    if (b == NULL || idx >= b->len) return kz_nil();\n"
+    h += "    return b->items[idx];\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_vbuf_clear(KzValue v) {\n"
+    h += "    KzVBuf* b = kz_vbuf_of(v);\n"
+    h += "    if (b != NULL) { b->len = 0; }\n"
+    h += "    return v;\n"
+    h += "}\n"
     h += "/* Bitwise operators. Kaze numbers are doubles and the portable integer range is\n"
     h += " * the 2^53 a double holds exactly, so the operands are widened to 64 bits here\n"
     h += " * rather than to kaze_int_t: on a 32-bit target that typedef is 32 bits, and\n"
@@ -693,13 +975,30 @@ action get_c_runtime_header():
     h += "    return kz_num(fmod(x, y));\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_not(KzValue a) { return kz_bool(!kz_is_truthy(a)); }\n\n"
+    h += "/* Order two strings by their windows, not by whatever follows them. */\n"
+    h += "KZ_MAYBE_UNUSED static inline int kz_str_cmp(const char* a, size_t la, const char* b, size_t lb) {\n"
+    h += "    if (a == NULL || b == NULL) return (a == b) ? 0 : (a == NULL ? -1 : 1);\n"
+    h += "    size_t n = (la < lb) ? la : lb;\n"
+    h += "    int c = (n == 0) ? 0 : memcmp(a, b, n);\n"
+    h += "    if (c != 0) return c;\n"
+    h += "    if (la == lb) return 0;\n"
+    h += "    return (la < lb) ? -1 : 1;\n"
+    h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline bool kz_val_eq(KzValue a, KzValue b) {\n"
     h += "    if (a.kind != b.kind) return false;\n"
     h += "    switch (a.kind) {\n"
     h += "        case KZ_VAL_NIL: return true;\n"
     h += "        case KZ_VAL_BOOL: return a.as.boolean == b.as.boolean;\n"
     h += "        case KZ_VAL_NUM: return a.as.number == b.as.number;\n"
-    h += "        case KZ_VAL_STR: return (a.as.str.data && b.as.str.data) ? (strcmp(a.as.str.data, b.as.str.data) == 0) : (a.as.str.data == b.as.str.data);\n"
+    h += "        case KZ_VAL_STR: {\n"
+    h += "            /* Length-aware: a string may be a window into another one (see\n"
+    h += "               kz_str_span), so it is not necessarily NUL-terminated where it\n"
+    h += "               ends. Lengths agree with strlen for every string that is, so this\n"
+    h += "               compares the same values and does not walk past a window. */\n"
+    h += "            if (a.as.str.data == NULL || b.as.str.data == NULL) return a.as.str.data == b.as.str.data;\n"
+    h += "            if (a.as.str.len != b.as.str.len) return false;\n"
+    h += "            return (a.as.str.len == 0) || (memcmp(a.as.str.data, b.as.str.data, a.as.str.len) == 0);\n"
+    h += "        }\n"
     h += "        default: return a.as.list == b.as.list;\n"
     h += "    }\n"
     h += "}\n"
@@ -707,22 +1006,22 @@ action get_c_runtime_header():
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_ne(KzValue a, KzValue b) { return kz_bool(!kz_val_eq(a, b)); }\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_lt(KzValue a, KzValue b) {\n"
     h += "    if (a.kind == KZ_VAL_NUM && b.kind == KZ_VAL_NUM) return kz_bool(a.as.number < b.as.number);\n"
-    h += "    if (a.kind == KZ_VAL_STR && b.kind == KZ_VAL_STR) return kz_bool(strcmp(a.as.str.data, b.as.str.data) < 0);\n"
+    h += "    if (a.kind == KZ_VAL_STR && b.kind == KZ_VAL_STR) return kz_bool(kz_str_cmp(a.as.str.data, a.as.str.len, b.as.str.data, b.as.str.len) < 0);\n"
     h += "    return kz_bool(false);\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_le(KzValue a, KzValue b) {\n"
     h += "    if (a.kind == KZ_VAL_NUM && b.kind == KZ_VAL_NUM) return kz_bool(a.as.number <= b.as.number);\n"
-    h += "    if (a.kind == KZ_VAL_STR && b.kind == KZ_VAL_STR) return kz_bool(strcmp(a.as.str.data, b.as.str.data) <= 0);\n"
+    h += "    if (a.kind == KZ_VAL_STR && b.kind == KZ_VAL_STR) return kz_bool(kz_str_cmp(a.as.str.data, a.as.str.len, b.as.str.data, b.as.str.len) <= 0);\n"
     h += "    return kz_bool(false);\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_gt(KzValue a, KzValue b) {\n"
     h += "    if (a.kind == KZ_VAL_NUM && b.kind == KZ_VAL_NUM) return kz_bool(a.as.number > b.as.number);\n"
-    h += "    if (a.kind == KZ_VAL_STR && b.kind == KZ_VAL_STR) return kz_bool(strcmp(a.as.str.data, b.as.str.data) > 0);\n"
+    h += "    if (a.kind == KZ_VAL_STR && b.kind == KZ_VAL_STR) return kz_bool(kz_str_cmp(a.as.str.data, a.as.str.len, b.as.str.data, b.as.str.len) > 0);\n"
     h += "    return kz_bool(false);\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_ge(KzValue a, KzValue b) {\n"
     h += "    if (a.kind == KZ_VAL_NUM && b.kind == KZ_VAL_NUM) return kz_bool(a.as.number >= b.as.number);\n"
-    h += "    if (a.kind == KZ_VAL_STR && b.kind == KZ_VAL_STR) return kz_bool(strcmp(a.as.str.data, b.as.str.data) >= 0);\n"
+    h += "    if (a.kind == KZ_VAL_STR && b.kind == KZ_VAL_STR) return kz_bool(kz_str_cmp(a.as.str.data, a.as.str.len, b.as.str.data, b.as.str.len) >= 0);\n"
     h += "    return kz_bool(false);\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_and(KzValue a, KzValue b) { return kz_bool(kz_is_truthy(a) && kz_is_truthy(b)); }\n"
@@ -736,6 +1035,28 @@ action get_c_runtime_header():
     h += "    kaze_trap(KAZE_ERR_TYPE, \"length of does not apply to this value\");\n"
     h += "    KZ_EXIT(70);\n"
     h += "}\n\n"
+    h += "/* Indexing a string yields one character, and the lexers, parsers and scanners\n"
+    h += "   of every program ask for one per byte. Allocating a header and a two-byte\n"
+    h += "   buffer per character cost 41 bytes each: the compiler's own lexer spent\n"
+    h += "   34 MB on 830,000 characters. There are only 256 possible answers, so they\n"
+    h += "   are built once and shared. Strings are immutable values, so sharing is\n"
+    h += "   safe; the table lives in the arena, which no module frees. */\n"
+    h += "KZ_GLOBAL KzValue kz_char_cache[256];\n"
+    h += "KZ_GLOBAL char kz_char_bytes[256][2];\n"
+    h += "KZ_GLOBAL int kz_char_cache_ready KZ_INIT(0);\n"
+    h += "/* The bytes live in static storage, not on a stack frame and not in the\n"
+    h += "   arena: a stack buffer here dangles the moment this returns (that corrupted\n"
+    h += "   the compiler once), and arena memory could be grown in place by an append\n"
+    h += "   that mistook a shared character for a buffer of its own. A pointer outside\n"
+    h += "   the arena is never grown by kz_str_slack_cap. */\n"
+    h += "static void kz_char_cache_init(void) {\n"
+    h += "    for (int c = 0; c < 256; c++) {\n"
+    h += "        kz_char_bytes[c][0] = (char)c;\n"
+    h += "        kz_char_bytes[c][1] = '\\0';\n"
+    h += "        kz_char_cache[c] = kz_str(kz_char_bytes[c]);\n"
+    h += "    }\n"
+    h += "    kz_char_cache_ready = 1;\n"
+    h += "}\n\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_index(KzValue coll, KzValue idx) {\n"
     h += "    size_t i = (idx.kind == KZ_VAL_NUM && idx.as.number >= 0.0) ? (size_t)idx.as.number : 0;\n"
     h += "    if (coll.kind == KZ_VAL_LIST && coll.as.list) {\n"
@@ -745,12 +1066,11 @@ action get_c_runtime_header():
     h += "    if (coll.kind == KZ_VAL_STR && coll.as.str.data) {\n"
     h += "        size_t l = coll.as.str.len;\n"
     h += "        if (i < l) {\n"
-    h += "            char* one = (char*)kz_alloc(2);\n"
-    h += "            one[0] = coll.as.str.data[i];\n"
-    h += "            one[1] = '\\0';\n"
-    h += "            return kz_str(one);\n"
+    h += "            if (!kz_char_cache_ready) kz_char_cache_init();\n"
+    h += "            return kz_char_cache[(unsigned char)coll.as.str.data[i]];\n"
     h += "        }\n"
-    h += "        return kz_str(\"\");\n"
+    h += "        if (!kz_char_cache_ready) kz_char_cache_init();\n"
+    h += "        return kz_char_cache[0];\n"
     h += "    }\n"
     h += "    return kz_nil();\n"
     h += "}\n\n"
@@ -767,7 +1087,15 @@ action get_c_runtime_header():
     h += "    size_t n;\n"
     h += "    while ((n = fread(buf + len, 1, cap - len - 1, f)) > 0) {\n"
     h += "        len += n;\n"
-    h += "        if (len + 1024 >= cap) { cap *= 2; char* nb = (char*)realloc(buf, cap); if (!nb) break; buf = nb; }\n"
+    h += "        if (len + 1024 >= cap) {\n"
+    h += "            /* The buffer came from an arena: realloc on it is undefined.\n"
+    h += "               Allocate double, copy the bytes, keep the old block. */\n"
+    h += "            size_t next = cap * 2;\n"
+    h += "            char* nb = (char*)kz_alloc(next);\n"
+    h += "            if (!nb) break;\n"
+    h += "            memcpy(nb, buf, len);\n"
+    h += "            buf = nb; cap = next;\n"
+    h += "        }\n"
     h += "    }\n"
     h += "    buf[len] = '\\0';\n"
     h += "    if (len == 0) return kz_nil();   /* nothing on stdin is no value, not empty text */\n"
@@ -954,11 +1282,13 @@ action get_c_runtime_header():
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline int kz_div_ok(KzValue a, KzValue b) {\n"
     h += "    (void)a;\n"
-    h += "    return !(b.kind == KZ_VAL_NUM && b.as.number == 0.0);\n"
+    h += "    /* kz_div coerces a non-number to 0.0 and then traps, so the guard must\n"
+    h += "       send that same value to the fallback instead of letting it through. */\n"
+    h += "    return b.kind == KZ_VAL_NUM && b.as.number != 0.0;\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline int kz_mod_ok(KzValue a, KzValue b) {\n"
     h += "    (void)a;\n"
-    h += "    return !(b.kind == KZ_VAL_NUM && b.as.number == 0.0);\n"
+    h += "    return b.kind == KZ_VAL_NUM && b.as.number != 0.0;\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline void kz_record_set(KzValue* vals, const char** keys, size_t count, size_t pos, const char* key, KzValue value) {\n"
     h += "    if (key != NULL) {\n"
@@ -1458,6 +1788,46 @@ action emit_c_call(node: AstNode):
         return ("kz_character(" + nth_arg(args, 0) + ")")
     if name == "tensor_step":
         return "kz_tensor_step()"
+    if name == "scratch_begin":
+        return "kz_scratch_begin()"
+    if name == "scratch_end":
+        return "kz_scratch_end()"
+    if name == "buf_new":
+        return "kz_buf_new()"
+    if name == "buf_add":
+        return ("kz_buf_add(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "buf_text":
+        return ("kz_buf_text(" + nth_arg(args, 0) + ")")
+    if name == "buf_len":
+        return ("kz_buf_len(" + nth_arg(args, 0) + ")")
+    if name == "buf_clear":
+        return ("kz_buf_clear(" + nth_arg(args, 0) + ")")
+    if name == "slice":
+        return ("kz_str_span(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ")")
+    if name == "vbuf_new":
+        return "kz_vbuf_new()"
+    if name == "vbuf_add":
+        return ("kz_vbuf_add(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "vbuf_list":
+        return ("kz_vbuf_list(" + nth_arg(args, 0) + ")")
+    if name == "vbuf_len":
+        return ("kz_vbuf_len(" + nth_arg(args, 0) + ")")
+    if name == "vbuf_clear":
+        return ("kz_vbuf_clear(" + nth_arg(args, 0) + ")")
+    if name == "vbuf_at":
+        return ("kz_vbuf_at(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "vbuf_reserve":
+        return ("kz_vbuf_reserve(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "nums_new":
+        return "kz_nums_new()"
+    if name == "nums_len":
+        return ("kz_nums_len(" + nth_arg(args, 0) + ")")
+    if name == "nums_reserve":
+        return ("kz_nums_reserve(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "nums_add":
+        return ("kz_nums_add(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "nums_at":
+        return ("kz_nums_at(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
     if name == "sin":
         return ("kz_math_sin(" + nth_arg(args, 0) + ")")
     if name == "cos":
@@ -1553,14 +1923,58 @@ action is_plain_integer(t: text) -> num:
             i += 1
     return 1
 
+# The unit tables shared by both emitters. A unit literal is normalised into
+# its dimension's base unit, exactly as bc_unit_scale/bc_unit_offset does in
+# the bytecode writer; the C path used to fold only degrees, so `2 km` became
+# 2 while the VM saw 2000.
+action unit_scale_text(u: text) -> text:
+    if (u == "km") or (u == "kilometers"):
+        return "1000.0"
+    if (u == "cm") or (u == "centimeters"):
+        return "0.01"
+    if (u == "mm") or (u == "millimeters"):
+        return "0.001"
+    if u == "km/h":
+        return "(1000.0 / 3600.0)"
+    if (u == "degrees") or (u == "degree") or (u == "deg"):
+        return "0.017453292519943295"
+    if (u == "radians") or (u == "radian") or (u == "rad"):
+        return "1.0"
+    if (u == "h") or (u == "hours"):
+        return "3600.0"
+    if (u == "min") or (u == "minutes"):
+        return "60.0"
+    if (u == "ms") or (u == "milliseconds"):
+        return "0.001"
+    if (u == "g") or (u == "gram") or (u == "grams"):
+        return "0.001"
+    if (u == "mbar") or (u == "millibars"):
+        return "100.0"
+    if (u == "hPa") or (u == "hectopascals"):
+        return "100.0"
+    return "1.0"
+
+action unit_offset_text(u: text) -> text:
+    if (u == "C") or (u == "Celsius") or (u == "celsius"):
+        return "273.15"
+    return "0.0"
+
 action emit_c_expr(node: AstNode):
     recursion bounded 200
     let k = (node).kind
     if k == "NUM":
-        # An angle literal is folded to radians on the way out, the same
-        # lowering the reference engine applies, so sin/cos agree.
-        if (node).name == "degrees":
+        let u = (node).name
+        if (u == "degrees") or (u == "degree") or (u == "deg"):
             return ("kz_math_to_radians(kz_num(" + (node).val_str + "))")
+        if u != "":
+            let sc = unit_scale_text(u)
+            let of = unit_offset_text(u)
+            if (sc != "1.0") and (of != "0.0"):
+                return ("(kz_num((kaze_float_t)" + (node).val_str + ") * " + sc + " + " + of + ")")
+            if sc != "1.0":
+                return ("(kz_num((kaze_float_t)" + (node).val_str + ") * " + sc + ")")
+            if of != "0.0":
+                return ("(kz_num((kaze_float_t)" + (node).val_str + ") + " + of + ")")
         if is_plain_integer((node).val_str) == 1:
             # INT64_C-style portability without an integer literal: 3300000000 is
             # an int on a 64-bit host and does not fit one on a 32-bit target.
@@ -1785,7 +2199,7 @@ action emit_c_stmt_inner(stmt: AstNode, ind, fx: EmitFx):
             return (ind + "if (!kz_is_truthy(" + emit_c_expr(child_at(stmt, 0)) + ")) { " + action + " }\n")
         if (fx).fiber == 1:
             return (ind + "if (!kz_is_truthy(" + emit_c_expr(child_at(stmt, 0)) + ")) { fprintf(stderr, \"E_KAZE_GUARD: the invariant at line " + (stmt).line + " is false\\n\"); KZ_EXIT(70); }\n")
-        return (ind + "if (!kz_is_truthy(" + emit_c_expr(child_at(stmt, 0)) + ")) { fprintf(stderr, \"E_KAZE_GUARD: the invariant at line " + (stmt).line + " is false\\n\"); return kz_nil(); }\n")
+        return (ind + "if (!kz_is_truthy(" + emit_c_expr(child_at(stmt, 0)) + ")) { fprintf(stderr, \"E_KAZE_GUARD: the invariant at line " + (stmt).line + " is false\\n\"); KZ_EXIT(70); }\n")
     if k == "BREAK":
         return (ind + "break;\n")
     if k == "CONTINUE":
@@ -1832,7 +2246,7 @@ action emit_c_stmt_inner(stmt: AstNode, ind, fx: EmitFx):
         if ((bound).val_str == "") or ((bound).val_str == "?"):
             out = (out + ind + "        /* no ceiling declared */\n")
         else:
-            out = (out + ind + "        if (" + guard_id + " >= " + (bound).val_str + "L) { fprintf(stderr, \"E_KAZE_LOOP_BOUND: loop exceeded its declared bound\\n\"); return kz_nil(); }\n")
+            out = (out + ind + "        if (" + guard_id + " >= " + (bound).val_str + "L) { fprintf(stderr, \"E_KAZE_LOOP_BOUND: loop exceeded its declared bound\\n\"); KZ_EXIT(70); }\n")
         out = (out + ind + "        " + guard_id + " = " + guard_id + " + 1;\n")
         for s in (body).children:
             out += emit_c_stmt(s, (ind + "        "), fx)
@@ -2307,6 +2721,63 @@ action count_return_reads(n: AstNode, v: text) -> num:
         total += count_return_reads(c, v)
     return total
 
+action returned_names(n: AstNode, acc: list) -> list:
+    recursion bounded 256
+    # The names a routine hands back: 'return x' and 'return x.f' both name x.
+    let out = acc
+    if (n).kind == "RETURN":
+        for c in (n).children:
+            if (c).kind == "IDENT":
+                if has_name(out, (c).name) == 0:
+                    out += [(c).name]
+    for c in (n).children:
+        out = returned_names(c, out)
+    return out
+
+action count_tail_let_reads(n: AstNode, v: text, names: list) -> num:
+    recursion bounded 256
+    # 'let x = f(buf)' followed by 'return x' is a tail read of buf, and f cannot
+    # keep hold of it: with no module-level state, a parameter dies with the call.
+    # Counting only RETURN subtrees missed this shape, which is how every emitter
+    # in this compiler ends, so their accumulators copied whole buffers (the
+    # machine emitter alone copied a two-megabyte text 874 times.)
+    if (n).kind == "LET":
+        let rhs = child_at(n, 0)
+        if ((rhs).kind == "CALL") and has_name(names, (n).name):
+            return count_ident(rhs, v)
+    let total = 0
+    for c in (n).children:
+        total += count_tail_let_reads(c, v, names)
+    return total
+
+action count_kept(n: AstNode, v: text, handed: list) -> num:
+    recursion bounded 256
+    # The one number the proof needs: occurrences that could keep the buffer.
+    # Everything else is skipped whole -- a length or an index copies a value out,
+    # a return ends the routine, and a 'let x = f(v)' whose x is handed back dies
+    # with the call. Counting these separately and subtracting was wrong: an
+    # occurrence both inside a return and inside len() was dropped twice, so the
+    # arithmetic could not balance and a plainly append-only accumulator was
+    # rejected. That is why a 200 KB text built 100 bytes at a time still cost
+    # 295 MB instead of 400 KB.
+    # A return ends the routine whether or not it carries contract checks, so
+    # RETURN_CHECKED is exempt for the same reason RETURN is. This was the whole
+    # cost of a routine with an 'ensure': its accumulator was read inside the
+    # checked return, counted as a read that could keep the buffer, and every
+    # append copied. The parser builds nearly every routine body that way.
+    if ((n).kind == "LEN") or ((n).kind == "INDEX") or ((n).kind == "RETURN") or ((n).kind == "RETURN_CHECKED"):
+        return 0
+    if (n).kind == "LET":
+        let rhs = child_at(n, 0)
+        if ((rhs).kind == "CALL") and has_name(handed, (n).name):
+            return 0
+    if ((n).kind == "IDENT") and ((n).name == v):
+        return 1
+    let total = 0
+    for c in (n).children:
+        total += count_kept(c, v, handed)
+    return total
+
 action count_index_reads(n: AstNode, v: text) -> num:
     recursion bounded 256
     # 'len(x)' and 'x[i]' read the list for one value and cannot keep the buffer:
@@ -2334,23 +2805,23 @@ action string_lets(n: AstNode, acc: list) -> list:
 
 action append_plan(body: AstNode) -> list:
     recursion bounded 200
-    # A name qualifies when every occurrence of it is either the left operand of an
-    # append, inside a return, or a length/index read. Those two reads copy a value
-    # out and cannot keep the buffer, so a variable that is only appended to and
-    # walked by index really is append-only.
+    # A name qualifies when the only occurrences of it that are neither appends,
+    # returns, length/index reads, nor a tail 'let x = f(name)' happen to be the
+    # appends themselves: count_kept counts exactly those, and nothing can hold the
+    # buffer past them.
     let out = []
+    let handed_back = returned_names(body, [])
     for v in string_lets(body, []):
         let app = count_appends(body, v)
         if app > 0:
-            let occ = count_ident(body, v)
-            let ret = count_return_reads(body, v)
-            let plain = occ - count_index_reads(body, v)
-            if plain == (app + ret):
+            if count_kept(body, v, handed_back) == app:
                 out += [v]
     return out
 
 action rewrite_appends(n: AstNode, plan: list) -> AstNode:
     recursion bounded 256
+    if len(plan) == 0:
+        return n
     if ((n).kind == "SET") and has_name(plan, (n).name):
         let parts = append_parts(child_at(n, 0), (n).name)
         if len(parts) > 0:
@@ -2376,6 +2847,27 @@ action collect_declared(n: AstNode, acc: list) -> list:
     for c in (n).children:
         out = collect_declared(c, out)
     return out
+
+action has_telemetry(n: AstNode) -> num:
+    recursion bounded 256
+    # A rewrite that copies the tree when there is nothing to rewrite is pure
+    # waste: mark_item cloned every routine body up to four times, and emitting
+    # the compiler's own C ended up holding three copies of the AST (69 MB of
+    # nodes where the parse made 22 MB). This walk allocates nothing, so the
+    # copies only happen for routines that actually need them.
+    if (n).kind == "IDENT":
+        if is_telemetry((n).name) == 1:
+            return 1
+        return 0
+    for c in (n).children:
+        if has_telemetry(c) == 1:
+            return 1
+    return 0
+
+action relabel_if(n: AstNode, declared: list) -> AstNode:
+    if has_telemetry(n) == 0:
+        return n
+    return relabel_telemetry(n, declared)
 
 action relabel_telemetry(n: AstNode, declared: list) -> AstNode:
     recursion bounded 256
@@ -2589,7 +3081,9 @@ action ensures_clauses(contracts: AstNode) -> list:
 
 action rewrite_returns(n: AstNode, clauses: list) -> AstNode:
     recursion bounded 256
-    if ((n).kind == "RETURN") and (len(clauses) > 0) and (len((n).children) > 0):
+    if len(clauses) == 0:
+        return n
+    if ((n).kind == "RETURN") and (len((n).children) > 0):
         let kids = [child_at(n, 0)]
         for cl in clauses:
             kids += [cl]
@@ -2618,19 +3112,19 @@ action mark_item(item: AstNode, elided: list) -> AstNode:
     recursion bounded 200
     if ((item).kind == "WHEN") or ((item).kind == "EVERY"):
         let declared = collect_declared(child_at(item, 1), [])
-        let cond = relabel_telemetry(child_at(item, 0), declared)
-        let body = relabel_telemetry(child_at(item, 1), declared)
+        let cond = relabel_if(child_at(item, 0), declared)
+        let body = relabel_if(child_at(item, 1), declared)
         return make_node((item).kind, (item).name, (item).val_str, (item).val_num, [cond, body], (item).line)
     if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER"):
         let params = child_at(item, 0)
         let declared = collect_declared(params, [])
         declared = collect_declared(child_at(item, 2), declared)
         let raw_contracts = drop_proved_requires(child_at(item, 1), (item).name, elided)
-        let contracts = relabel_telemetry(raw_contracts, declared)
+        let contracts = relabel_if(raw_contracts, declared)
         let checked = rewrite_returns(child_at(item, 2), ensures_clauses(drop_proved_ensures(raw_contracts, child_at(item, 2))))
         let plan = append_plan(checked)
         checked = rewrite_appends(checked, plan)
-        let body = relabel_telemetry(checked, declared)
+        let body = relabel_if(checked, declared)
         return make_node((item).kind, (item).name, (item).val_str, (item).val_num, [params, contracts, body], (item).line)
     return item
 
@@ -2756,9 +3250,14 @@ action get_c_parallel_header() -> text:
     h += "} kz_worker_slice_t;\n\n"
     h += "static void* kz_parallel_worker_thread(void* arg) {\n"
     h += "    kz_worker_slice_t* s = (kz_worker_slice_t*)arg;\n"
+    h += "    /* The slice owns its arena: install it for this thread so allocations\n"
+    h += "       made by the worker body do not race on the main cursor. */\n"
+    h += "    kaze_arena_t* prev_home = kz_alloc_home;\n"
+    h += "    if (s->arena.base != NULL) kz_alloc_home = &s->arena;\n"
     h += "    for (size_t i = s->start; i < s->end; i++) {\n"
     h += "        s->results[i] = s->fn(s->items[i]);\n"
     h += "    }\n"
+    h += "    kz_alloc_home = prev_home;\n"
     h += "    return NULL;\n"
     h += "}\n"
     h += "#endif\n\n"
@@ -2777,6 +3276,7 @@ action get_c_parallel_header() -> text:
     h += "        if (workers > (int)total) workers = (int)total;\n"
     h += "        if (workers > 64) workers = 64;\n"
     h += "        pthread_t tids[64];\n"
+    h += "        int started[64];\n"
     h += "        kz_worker_slice_t slices[64];\n"
     h += "        size_t per_thread = (total + (size_t)workers - 1) / (size_t)workers;\n"
     h += "        for (int t = 0; t < workers; t++) {\n"
@@ -2790,10 +3290,11 @@ action get_c_parallel_header() -> text:
     h += "            slices[t].end = i1;\n"
     h += "            slices[t].fn = fn;\n"
     h += "            kaze_arena_init_heap(&slices[t].arena, 4 * 1024 * 1024);\n"
-    h += "            pthread_create(&tids[t], NULL, kz_parallel_worker_thread, &slices[t]);\n"
+    h += "            started[t] = pthread_create(&tids[t], NULL, kz_parallel_worker_thread, &slices[t]) == 0;\n"
+    h += "            if (!started[t]) kz_parallel_worker_thread(&slices[t]);  /* run it here instead */\n"
     h += "        }\n"
     h += "        for (int t = 0; t < workers; t++) {\n"
-    h += "            pthread_join(tids[t], NULL);\n"
+    h += "            if (started[t]) pthread_join(tids[t], NULL);\n"
     h += "            kaze_arena_adopt(&kz_arena, &slices[t].arena);\n"
     h += "        }\n"
     h += "        return res;\n"
@@ -3025,6 +3526,8 @@ action scalar_int_bound(e: AstNode, env: list) -> num:
     recursion bounded 64
     let k = (e).kind
     if k == "NUM":
+        if (e).name != "":
+            return (0 - 1)
         if scalar_int_literal((e).val_str) == 0:
             return (0 - 1)
         let v = text_to_num((e).val_str)
@@ -3088,6 +3591,11 @@ action scalar_expr_type(e: AstNode, env: list, known: list) -> text:
     recursion bounded 128
     let k = (e).kind
     if k == "NUM":
+        # A unit literal is a physical quantity, always f64, even when its
+        # scale is one: treating `90 degrees` as an int truncated it to 1
+        # before sin() converted it.
+        if (e).name != "":
+            return "num"
         if scalar_int_bound(e, env) >= 0:
             return "int"
         return "num"
@@ -3513,8 +4021,18 @@ action scalar_c_expr(e: AstNode, env: list) -> text:
     recursion bounded 128
     let k = (e).kind
     if k == "NUM":
-        if (e).name == "degrees":
+        let u = (e).name
+        if (u == "degrees") or (u == "degree") or (u == "deg"):
             return ("(" + scalar_num_text((e).val_str) + " * 0.017453292519943295)")
+        if u != "":
+            let sc = unit_scale_text(u)
+            let of = unit_offset_text(u)
+            if (sc != "1.0") and (of != "0.0"):
+                return ("(" + scalar_num_text((e).val_str) + " * " + sc + " + " + of + ")")
+            if sc != "1.0":
+                return ("(" + scalar_num_text((e).val_str) + " * " + sc + ")")
+            if of != "0.0":
+                return ("(" + scalar_num_text((e).val_str) + " + " + of + ")")
         if scalar_expr_type(e, env, []) == "int":
             return ("((long long)" + (e).val_str + ")")
         return scalar_num_text((e).val_str)
@@ -3940,27 +4458,39 @@ action emit_c_program_impl(prog: AstNode, extras: list, want_main: num, shared: 
     out += "\n/* --- Record Constructors --- */\n"
     for item in items:
         if (item).kind == "RECORD":
-            out += emit_record_ctor(item)
+            scratch_begin()
+            let ctor = emit_record_ctor(item)
+            scratch_end()
+            out += ctor
     # 3. Routines. A when/every hook has no native scheduler, so it is named in
     # a comment rather than dropped in silence.
     out += "/* --- Routines --- */\n"
+    # One routine at a time, in a phase: the emitter builds a routine's whole C
+    # body as text before appending it, and a body is far larger than its final
+    # text once the intermediate concatenations are counted. Building it in the
+    # phase arena and copying only the finished text into the program text is
+    # what makes the peak one routine instead of the whole program.
     for item in items:
+        scratch_begin()
+        let piece = ""
         if is_routine(item) == 1:
             let sid = sanitize_c_id((item).name)
             if scalar_has(scalars, (item).name) == 1:
-                out += emit_scalar_unboxed(item, sid)
+                piece += emit_scalar_unboxed(item, sid)
                 if len((child_at(item, 0)).children) > 0:
-                    out += emit_routine_named(item, ("kaze_fn_" + sid + "_boxed"))
-                out += emit_scalar_wrapper(item, sid)
+                    piece += emit_routine_named(item, ("kaze_fn_" + sid + "_boxed"))
+                piece += emit_scalar_wrapper(item, sid)
             else:
-                out += emit_routine(item)
+                piece += emit_routine(item)
         else:
             if (item).kind == "FIBER":
-                out += emit_fiber(item)
+                piece += emit_fiber(item)
             if ((item).kind == "WHEN") or ((item).kind == "EVERY"):
-                out += emit_hook(item)
+                piece += emit_hook(item)
             if ((item).kind == "TEST") and (test_mode == 1):
-                out += emit_routine(item)
+                piece += emit_routine(item)
+        scratch_end()
+        out += piece
     # 4. Hook driver, then the entry point. A library unit has neither.
     if want_main == 1:
         out = (out + "\n" + emit_hook_driver(items))
