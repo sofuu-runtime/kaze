@@ -1,5 +1,6 @@
+# rule: MISSING_FALLBACK — a dynamic modulo with an inline fallback is accepted and runs
 # expect: ok — a dynamic modulo with an inline fallback is accepted and runs
 # value: 1 with total=10, parts=3
-action main(total, parts):
+action main(total: num, parts: num):
     let left = total % parts otherwise 0
     return left

@@ -1,3 +1,4 @@
+# rule: LOOP_UNBOUNDED — a while loop with a declared fuel ceiling is accepted
 # expect: ok — a while loop with a declared fuel ceiling is accepted
 # value: 3
 action main():

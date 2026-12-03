@@ -1,0 +1,22 @@
+# rule: RECURSION_UNBOUNDED — a three-routine call cycle with a ceiling on every routine is accepted
+# expect: ok — a cycle three levels deep needs (and honours) a ceiling on each routine
+action main():
+    return alpha(3)
+
+action alpha(n):
+    recursion bounded 32
+    if n <= 0:
+        return 0
+    return beta(n - 1)
+
+action beta(n):
+    recursion bounded 32
+    if n <= 0:
+        return 1
+    return gamma(n - 1)
+
+action gamma(n):
+    recursion bounded 32
+    if n <= 0:
+        return 2
+    return alpha(n - 1)

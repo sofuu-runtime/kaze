@@ -1,0 +1,4 @@
+# rule: CAP_UNDECLARED — model_open reads the host filesystem and needs the memory family
+# expect: E_CAP_UNDECLARED
+action main():
+    return model_open("fixture.gguf")  # BAD

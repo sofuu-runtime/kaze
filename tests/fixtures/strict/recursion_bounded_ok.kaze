@@ -1,3 +1,4 @@
+# rule: RECURSION_UNBOUNDED — a routine that declares its recursion ceiling compiles and runs
 # expect: ok — a routine that declares its recursion ceiling compiles and runs
 # value: 120
 action main():

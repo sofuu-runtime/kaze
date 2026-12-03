@@ -1,3 +1,4 @@
+# rule: BOUNDS — a provable constant index nested in arithmetic is fine
 # expect: ok — a provable constant index nested in arithmetic is fine
 # value: 5
 action main():

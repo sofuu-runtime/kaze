@@ -1,3 +1,4 @@
+# rule: RECURSION_UNBOUNDED — mutual recursion with a declared ceiling on both routines is accepted
 # expect: ok — mutual recursion with a declared ceiling on both routines is accepted
 # value: true
 action main():

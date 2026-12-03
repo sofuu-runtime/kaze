@@ -1,3 +1,4 @@
+# rule: BOUNDS — a constant index inside a literal's known length needs no fallback
 # expect: ok — a constant index inside a literal's known length needs no fallback
 # value: 20
 action main():

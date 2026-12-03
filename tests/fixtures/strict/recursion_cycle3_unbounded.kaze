@@ -1,0 +1,19 @@
+# rule: RECURSION_UNBOUNDED — a three-routine call cycle with no ceiling is refused
+# expect: E_KAZE_RECURSION_UNBOUNDED
+action main():
+    return alpha(3)
+
+action alpha(n):
+    if n <= 0:
+        return 0
+    return beta(n - 1)
+
+action beta(n):
+    if n <= 0:
+        return 1
+    return gamma(n - 1)
+
+action gamma(n):
+    if n <= 0:
+        return 2
+    return alpha(n - 1)  # BAD

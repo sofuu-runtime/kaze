@@ -1,0 +1,5 @@
+# rule: CAP_UNDECLARED — declaring the memory family permits model_open
+# expect: ok — the same call is accepted once the family is declared
+needs memory
+action main():
+    return model_open("fixture.gguf")

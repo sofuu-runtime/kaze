@@ -1,3 +1,4 @@
+# rule: LOOP_UNBOUNDED — a bounded while loop that accumulates runs to completion
 # expect: ok — a bounded while loop that accumulates runs to completion
 # value: 15
 action main():
