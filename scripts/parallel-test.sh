@@ -10,14 +10,14 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 CC=${CC:-cc}
-BIN="$ROOT/bin/kaze"
 TEST_DIR="$ROOT/tests/parallel"
-mkdir -p "$ROOT/bin"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/kaze-parallel-test.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
-# Rebuild compiler
+# Build the compiler inside $WORK: a gate must not overwrite bin/kaze, which is
+# the unified CLI other gates and the developer rely on.
+BIN="$WORK/kaze-parallel"
 "$CC" -O2 -w -I "$ROOT/dist" "$ROOT/dist/kaze.c" "$ROOT/dist/kaze_rt.c" -lm -o "$BIN"
 
 echo "=== 1. Testing parallel_map numerical correctness and order ==="
