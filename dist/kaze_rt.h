@@ -130,7 +130,8 @@ typedef enum kaze_code_t {
     KAZE_ERR_SHAPE,            /* "E_KAZE_SHAPE_MISMATCH" — tensor shapes do not unify */
     KAZE_ERR_QUANT,            /* "E_KAZE_QUANT" — a malformed or unsupported quant block */
     KAZE_ERR_IO,               /* "E_KAZE_IO" — a model file could not be opened or read */
-    KAZE_ERR_FORMAT            /* "E_KAZE_FORMAT" — a weight file is malformed */
+    KAZE_ERR_FORMAT,           /* "E_KAZE_FORMAT" — a weight file is malformed */
+    KAZE_ERR_THREAD            /* "E_KAZE_THREAD" — a worker could not start or be joined */
 } kaze_code_t;
 
 /* A handler receives the code string and a human message and returns an int

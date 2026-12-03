@@ -776,25 +776,44 @@ static bool j_number(json_reader_t *r, double *out)
     char buf[64];
     size_t k = 0;
 
+    /* One bound, before every write. A 200-digit metadata number must be
+     * rejected, not walked off the stack, so an over-long number is an error
+     * at the first write that would not fit. */
     j_ws(r);
     if (r->i < r->n && r->p[r->i] == '-') {
+        if (k + 1 >= sizeof buf) return false;
         buf[k++] = r->p[r->i++];
     }
-    while (r->i < r->n && r->p[r->i] >= '0' && r->p[r->i] <= '9' && k + 1 < sizeof buf) {
+    if (r->i >= r->n || r->p[r->i] < '0' || r->p[r->i] > '9') {
+        return false;
+    }
+    while (r->i < r->n && r->p[r->i] >= '0' && r->p[r->i] <= '9') {
+        if (k + 1 >= sizeof buf) return false;
         buf[k++] = r->p[r->i++];
     }
     if (r->i < r->n && r->p[r->i] == '.') {
+        if (k + 1 >= sizeof buf) return false;
         buf[k++] = r->p[r->i++];
-        while (r->i < r->n && r->p[r->i] >= '0' && r->p[r->i] <= '9' && k + 1 < sizeof buf) {
+        if (r->i >= r->n || r->p[r->i] < '0' || r->p[r->i] > '9') {
+            return false;
+        }
+        while (r->i < r->n && r->p[r->i] >= '0' && r->p[r->i] <= '9') {
+            if (k + 1 >= sizeof buf) return false;
             buf[k++] = r->p[r->i++];
         }
     }
     if (r->i < r->n && (r->p[r->i] == 'e' || r->p[r->i] == 'E')) {
+        if (k + 1 >= sizeof buf) return false;
         buf[k++] = r->p[r->i++];
         if (r->i < r->n && (r->p[r->i] == '+' || r->p[r->i] == '-')) {
+            if (k + 1 >= sizeof buf) return false;
             buf[k++] = r->p[r->i++];
         }
-        while (r->i < r->n && r->p[r->i] >= '0' && r->p[r->i] <= '9' && k + 1 < sizeof buf) {
+        if (r->i >= r->n || r->p[r->i] < '0' || r->p[r->i] > '9') {
+            return false;
+        }
+        while (r->i < r->n && r->p[r->i] >= '0' && r->p[r->i] <= '9') {
+            if (k + 1 >= sizeof buf) return false;
             buf[k++] = r->p[r->i++];
         }
     }

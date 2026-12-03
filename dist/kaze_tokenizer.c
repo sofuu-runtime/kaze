@@ -196,6 +196,9 @@ static void kt_vocab_init(kaze_arena_t *arena, kt_vocab_t *v, size_t expected)
     v->len = 0;
     v->entries = (kt_vocab_entry_t *)kmalloc(arena, cap * sizeof(kt_vocab_entry_t));
     if (v->entries == NULL) {
+        /* Atomic failure: a cap without entries would make the next put blame
+         * a null table. Leave the vocabulary unusable but consistent. */
+        v->cap = 0;
         (void)kaze_trap(KAZE_ERR_OOM, "tokenizer vocabulary table did not fit");
         return;
     }
@@ -205,9 +208,15 @@ static void kt_vocab_init(kaze_arena_t *arena, kt_vocab_t *v, size_t expected)
 static void kt_vocab_put(kt_vocab_t *v, const uint8_t *key, uint32_t len, int32_t id)
 {
     uint64_t h = kt_hash(key, len);
-    size_t mask = v->cap - 1;
-    size_t i = (size_t)h & mask;
+    size_t mask;
+    size_t i;
     size_t probes = 0;
+
+    if (v == NULL || v->entries == NULL || v->cap == 0) {
+        return;
+    }
+    mask = v->cap - 1;
+    i = (size_t)h & mask;
 
     while (v->entries[i].key != NULL) {
         if (v->entries[i].hash == h && v->entries[i].len == len &&
@@ -231,9 +240,15 @@ static void kt_vocab_put(kt_vocab_t *v, const uint8_t *key, uint32_t len, int32_
 static int32_t kt_vocab_get(const kt_vocab_t *v, const uint8_t *key, uint32_t len)
 {
     uint64_t h = kt_hash(key, len);
-    size_t mask = v->cap - 1;
-    size_t i = (size_t)h & mask;
+    size_t mask;
+    size_t i;
     size_t probes = 0;
+
+    if (v == NULL || v->entries == NULL || v->cap == 0) {
+        return -1;
+    }
+    mask = v->cap - 1;
+    i = (size_t)h & mask;
 
     while (v->entries[i].key != NULL) {
         if (v->entries[i].hash == h && v->entries[i].len == len &&
@@ -333,7 +348,7 @@ kaze_tokenizer_t *kaze_tokenizer_from_gguf(kaze_arena_t *arena, const kaze_gguf_
     const char **tokens = NULL;
     const char **merges = NULL;
     const int32_t *types = NULL;
-    size_t n_tokens = 0, n_merges = 0, i;
+    size_t n_tokens = 0, n_merges = 0, n_types = 0, i;
     const char *model = NULL;
     int64_t special;
 
@@ -352,7 +367,12 @@ kaze_tokenizer_t *kaze_tokenizer_from_gguf(kaze_arena_t *arena, const kaze_gguf_
         (void)kaze_trap(KAZE_ERR_FORMAT, "GGUF tokenizer metadata is missing tokens or merges");
         return NULL;
     }
-    (void)kaze_gguf_meta_i32_array(g, "tokenizer.ggml.token_type", &types, &n_tokens);
+    (void)kaze_gguf_meta_i32_array(g, "tokenizer.ggml.token_type", &types, &n_types);
+    if (types != NULL && n_types != n_tokens) {
+        (void)kaze_trap(KAZE_ERR_FORMAT,
+                        "tokenizer.ggml.token_type and tokenizer.ggml.tokens disagree on the vocabulary size");
+        return NULL;
+    }
     kt_init_c2b();
     t = (kaze_tokenizer_t *)kmalloc(arena, sizeof(kaze_tokenizer_t));
     if (t == NULL) {
@@ -369,6 +389,9 @@ kaze_tokenizer_t *kaze_tokenizer_from_gguf(kaze_arena_t *arena, const kaze_gguf_
         return NULL;
     }
     kt_vocab_init(arena, &t->vocab, n_tokens);
+    if (t->vocab.entries == NULL) {
+        return NULL;
+    }
     for (i = 0; i < n_tokens; i++) {
         kt_str_t key;
         t->token_text[i] = (char *)tokens[i];

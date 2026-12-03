@@ -183,16 +183,16 @@ kaze_llama_t *kaze_llama_open(const char *path)
     if (!kaze_arena_init_heap(&m->meta_arena, KAZE_LLAMA_META_BYTES) ||
         !kaze_arena_init_heap(&m->scratch_arena, KAZE_LLAMA_SCRATCH_BYTES)) {
         (void)kaze_trap(KAZE_ERR_OOM, "model arenas could not be created");
-        return NULL;
+        goto fail;
     }
     m->gguf = kaze_gguf_open(&m->meta_arena, path);
     if (m->gguf == NULL) {
-        return NULL;
+        goto fail;
     }
     if (!kaze_gguf_meta_str(m->gguf, "general.architecture", &arch) ||
         strcmp(arch, "llama") != 0) {
         (void)kaze_trap(KAZE_ERR_FORMAT, "Phase 12 inference supports the llama architecture only");
-        return NULL;
+        goto fail;
     }
     m->n_layer = (int32_t)need_i64(m, "llama.block_count");
     m->n_embd = (int32_t)need_i64(m, "llama.embedding_length");
@@ -210,7 +210,7 @@ kaze_llama_t *kaze_llama_open(const char *path)
         m->rope_dims > m->head_dim || (m->rope_dims % 2) != 0 ||
         m->n_head % m->n_head_kv != 0 || !(m->rope_theta > 1.0f) || !(m->eps > 0.0f)) {
         (void)kaze_trap(KAZE_ERR_FORMAT, "inconsistent llama hyperparameters in the GGUF file");
-        return NULL;
+        goto fail;
     }
     m->n_ctx = (size_t)opt_i64(m, "llama.context_length", KAZE_LLAMA_MAX_DEFAULT_CTX);
     if (m->n_ctx > KAZE_LLAMA_MAX_DEFAULT_CTX) {
@@ -238,13 +238,13 @@ kaze_llama_t *kaze_llama_open(const char *path)
     m->v_cache = (float **)kmalloc(&m->meta_arena, (size_t)m->n_layer * sizeof(float *));
     if (m->layers == NULL || m->k_cache == NULL || m->v_cache == NULL) {
         (void)kaze_trap(KAZE_ERR_OOM, "model layer tables did not fit the metadata arena");
-        return NULL;
+        goto fail;
     }
     kv_bytes = (size_t)m->n_layer * 2u * (size_t)m->n_head_kv * m->n_ctx *
                (size_t)m->head_dim * sizeof(float);
     if (!kaze_arena_init_heap(&m->kv_arena, kv_bytes)) {
         (void)kaze_trap(KAZE_ERR_OOM, "KV cache arena could not be created");
-        return NULL;
+        goto fail;
     }
     for (i = 0; i < m->n_layer; i++) {
         char name[128];
@@ -280,7 +280,7 @@ kaze_llama_t *kaze_llama_open(const char *path)
         if (l->attn_norm == NULL || l->ffn_norm == NULL || l->wq == NULL ||
             l->wk == NULL || l->wv == NULL || l->wo == NULL || l->w_gate == NULL ||
             l->w_up == NULL || l->w_down == NULL) {
-            return NULL;
+            goto fail;
         }
         m->k_cache[i] = (float *)kmalloc(&m->kv_arena,
                                          (size_t)m->n_head_kv * m->n_ctx *
@@ -290,7 +290,7 @@ kaze_llama_t *kaze_llama_open(const char *path)
                                          (size_t)m->head_dim * sizeof(float));
         if (m->k_cache[i] == NULL || m->v_cache[i] == NULL) {
             (void)kaze_trap(KAZE_ERR_OOM, "KV cache did not fit its arena");
-            return NULL;
+            goto fail;
         }
         memset(m->k_cache[i], 0,
                (size_t)m->n_head_kv * m->n_ctx * (size_t)m->head_dim * sizeof(float));
@@ -307,6 +307,12 @@ kaze_llama_t *kaze_llama_open(const char *path)
         }
     }
     return m;
+
+fail:
+    /* Every failure after the handle exists funnels here: the arenas, the GGUF
+     * mapping and the handle itself are released together. */
+    kaze_llama_close(m);
+    return NULL;
 }
 
 void kaze_llama_close(kaze_llama_t *model)

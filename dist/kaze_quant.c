@@ -222,25 +222,32 @@ static void q4_k_row(const uint8_t *block, float *out)
     float d, dmin;
     const uint8_t *scales = block + 4;
     const uint8_t *qs = block + 16;
-    int j;
+    int j, is = 0;
 
     memcpy(&dh, block, sizeof dh);
     memcpy(&dmh, block + 2, sizeof dmh);
     d = kaze_f16_to_f32(dh);
     dmin = kaze_f16_to_f32(dmh);
-    for (j = 0; j < 8; j++) {
+    /* 32 bytes of qs carry 64 values: the low nibbles are one scale group,
+     * the high nibbles the next. Four 32-byte groups cover the block. */
+    for (j = 0; j < 4; j++) {
         uint8_t sc, m;
-        float dl, ml;
+        float d1, m1, d2, m2;
         int l;
-        q4_k_scale_min(j, scales, &sc, &m);
-        dl = d * (float)sc;
-        ml = dmin * (float)m;
+        q4_k_scale_min(is + 0, scales, &sc, &m);
+        d1 = d * (float)sc;
+        m1 = dmin * (float)m;
+        q4_k_scale_min(is + 1, scales, &sc, &m);
+        d2 = d * (float)sc;
+        m2 = dmin * (float)m;
         for (l = 0; l < 32; l++) {
-            uint8_t qv = (l < 16) ? (uint8_t)(qs[l] & 0xFu)
-                                  : (uint8_t)(qs[l - 16] >> 4);
-            out[j * 32 + l] = dl * (float)qv - ml;
+            out[j * 64 + l] = d1 * (float)(qs[l] & 0xFu) - m1;
+        }
+        for (l = 0; l < 32; l++) {
+            out[j * 64 + 32 + l] = d2 * (float)(qs[l] >> 4) - m2;
         }
         qs += 32;
+        is += 2;
     }
 }
 
@@ -250,28 +257,42 @@ static float q4_k_dot(const uint8_t *block, const float *x)
     float d, dmin;
     const uint8_t *scales = block + 4;
     const uint8_t *qs = block + 16;
-    float acc = 0.0f;
-    int j;
+    /* Dequantized value: dl*q - ml. The dot product is therefore
+     * dl*sum(q*x) - ml*sum(x) over each scale group. */
+    double acc = 0.0;
+    int j, is = 0;
 
     memcpy(&dh, block, sizeof dh);
     memcpy(&dmh, block + 2, sizeof dmh);
     d = kaze_f16_to_f32(dh);
     dmin = kaze_f16_to_f32(dmh);
-    for (j = 0; j < 8; j++) {
+    for (j = 0; j < 4; j++) {
         uint8_t sc, m;
-        float dl, ml, sub = 0.0f;
+        float d1, m1, d2, m2;
+        double s0 = 0.0, x0 = 0.0, s1 = 0.0, x1 = 0.0;
         int l;
-        q4_k_scale_min(j, scales, &sc, &m);
-        dl = d * (float)sc;
-        ml = dmin * (float)m;
+        q4_k_scale_min(is + 0, scales, &sc, &m);
+        d1 = d * (float)sc;
+        m1 = dmin * (float)m;
+        q4_k_scale_min(is + 1, scales, &sc, &m);
+        d2 = d * (float)sc;
+        m2 = dmin * (float)m;
         for (l = 0; l < 32; l++) {
-            uint8_t qv = (l < 16) ? (uint8_t)(qs[l] & 0xFu)
-                                  : (uint8_t)(qs[l - 16] >> 4);
-            sub += (float)qv * x[j * 32 + l];
+            double xv = (double)x[j * 64 + l];
+            s0 += (double)(qs[l] & 0xFu) * xv;
+            x0 += xv;
         }
-        acc += (dl - ml) * sub;
+        for (l = 0; l < 32; l++) {
+            double xv = (double)x[j * 64 + 32 + l];
+            s1 += (double)(qs[l] >> 4) * xv;
+            x1 += xv;
+        }
+        acc += (double)d1 * s0 - (double)m1 * x0;
+        acc += (double)d2 * s1 - (double)m2 * x1;
+        qs += 32;
+        is += 2;
     }
-    return acc;
+    return (float)acc;
 }
 
 /* ------------------------------------------------------------------------- */

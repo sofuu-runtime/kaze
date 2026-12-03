@@ -720,26 +720,29 @@ static void *gemm_worker(void *arg)
     return NULL;
 }
 
-static void gemm_f32_impl(const float *a, const float *b,
-                          float *c, int64_t m, int64_t n, int64_t k)
+/* 1 when the product is complete, 0 when a worker could not be joined (the
+ * trap is recorded and the caller must not present c as a finished product). */
+static int gemm_f32_impl(const float *a, const float *b,
+                         float *c, int64_t m, int64_t n, int64_t k)
 {
     int num_cores;
     int64_t tiles;
     int64_t tiles_per_thread;
     pthread_t tids[8];
+    int started[8];
     gemm_thread_slice_t slices[8];
     int t;
 
     /* For small matrices (under 64 rows or under 64k flops), sequential is faster than thread spawn */
     if (m < 64 || (m * n * k) < 65536) {
         gemm_f32_tile_range(a, b, c, 0, m, n, k);
-        return;
+        return 1;
     }
 
     num_cores = (int)sysconf(_SC_NPROCESSORS_ONLN);
     if (num_cores <= 1) {
         gemm_f32_tile_range(a, b, c, 0, m, n, k);
-        return;
+        return 1;
     }
     if (num_cores > 8) {
         num_cores = 8;
@@ -750,7 +753,7 @@ static void gemm_f32_impl(const float *a, const float *b,
     }
     if (num_cores <= 1) {
         gemm_f32_tile_range(a, b, c, 0, m, n, k);
-        return;
+        return 1;
     }
 
     tiles_per_thread = (tiles + num_cores - 1) / num_cores;
@@ -766,11 +769,22 @@ static void gemm_f32_impl(const float *a, const float *b,
         slices[t].i_end = i1;
         slices[t].n = n;
         slices[t].k = k;
-        pthread_create(&tids[t], NULL, gemm_worker, &slices[t]);
+        started[t] = 0;
+        if (pthread_create(&tids[t], NULL, gemm_worker, &slices[t]) == 0) {
+            started[t] = 1;
+        } else {
+            /* A thread that could not start is not a failed product: run its
+             * slice here, so the caller still gets a complete c. */
+            gemm_worker(&slices[t]);
+        }
     }
     for (t = 0; t < num_cores; t++) {
-        pthread_join(tids[t], NULL);
+        if (started[t] && pthread_join(tids[t], NULL) != 0) {
+            (void)kaze_trap(KAZE_ERR_THREAD, "parallel gemm could not join a worker; the product is incomplete");
+            return 0;
+        }
     }
+    return 1;
 }
 
 void kaze_gemm_f32(const float *a, const float *b,
@@ -780,7 +794,7 @@ void kaze_gemm_f32(const float *a, const float *b,
         (void)kaze_trap(KAZE_ERR_BADARG, "gemm with a null buffer or a negative extent");
         return;
     }
-    gemm_f32_impl(a, b, c, m, n, k);
+    (void)gemm_f32_impl(a, b, c, m, n, k);
 }
 
 bool kaze_tensor_has_neon(void)
@@ -822,8 +836,10 @@ kaze_tensor_t *kaze_tensor_matmul(kaze_arena_t *arena, const kaze_tensor_t *a,
         if (out == NULL) {
             return NULL;
         }
-        gemm_f32_impl((const float *)x->data, (const float *)y->data,
-                      (float *)out->data, m, n, k);
+        if (!gemm_f32_impl((const float *)x->data, (const float *)y->data,
+                           (float *)out->data, m, n, k)) {
+            return NULL;
+        }
         return out;
     }
     if (x->rank == 3 && (y->rank == 2 || y->rank == 3)) {
@@ -853,8 +869,10 @@ kaze_tensor_t *kaze_tensor_matmul(kaze_arena_t *arena, const kaze_tensor_t *a,
             for (bi = 0; bi < batch; bi++) {
                 const float *bp = (const float *)y->data +
                     (ybatch == 1 ? 0 : bi) * k * n;
-                gemm_f32_impl((const float *)x->data + bi * m * k, bp,
-                              (float *)out->data + bi * m * n, m, n, k);
+                if (!gemm_f32_impl((const float *)x->data + bi * m * k, bp,
+                                   (float *)out->data + bi * m * n, m, n, k)) {
+                    return NULL;
+                }
             }
         }
         return out;

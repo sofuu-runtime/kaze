@@ -122,6 +122,8 @@ const char *kaze_code_name(kaze_code_t code)
         return "E_KAZE_IO";
     case KAZE_ERR_FORMAT:
         return "E_KAZE_FORMAT";
+    case KAZE_ERR_THREAD:
+        return "E_KAZE_THREAD";
     default:
         return "E_KAZE_BADCODE";
     }
@@ -313,9 +315,12 @@ static void *kaze_arena_grow(kaze_arena_t *arena, size_t size)
     size_t limit = kaze_arena_max_bytes();
 
     if (limit != 0u && kaze_arena_live_bytes(arena) + target > limit) {
+        /* Mark the run failed and report the cap once: kmalloc must not follow
+         * this with a second, less specific OOM trap. */
+        arena->failed = true;
         (void)kaze_trap(KAZE_ERR_OOM,
                         "the arena reached KAZE_ARENA_MAX_BYTES; raise the cap or reduce the working set");
-        exit(70);
+        return NULL;
     }
 
     kaze_arena_block_t *block = kaze_arena_block_new(target);
@@ -432,10 +437,15 @@ void *kmalloc(kaze_arena_t *arena, size_t size)
      * block (old blocks stay live); caller-owned storage has nowhere to grow
      * and reports E_KAZE_OOM like it always did. */
 #ifndef KAZE_NO_HEAP
-    if (arena->owned && kaze_arena_grow(arena, size) != NULL) {
-        arena->offset = size; /* a new block's data is already 8-byte aligned */
-        arena->cur->used = size;
-        return arena->base;
+    if (arena->owned) {
+        if (kaze_arena_grow(arena, size) != NULL) {
+            arena->offset = size; /* a new block's data is already 8-byte aligned */
+            arena->cur->used = size;
+            return arena->base;
+        }
+        if (arena->failed) {
+            return NULL; /* the cap path already reported the specific reason */
+        }
     }
 #endif
     return kaze_arena_oom(arena, size);

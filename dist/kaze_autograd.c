@@ -134,6 +134,9 @@ void kaze_tape_reset(kaze_tape_t *tape)
     tape->nodes = (kaze_tape_node_t *)kmalloc(tape->owns,
                                               tape->cap * sizeof(kaze_tape_node_t));
     if (tape->nodes == NULL) {
+        /* The pointer and the capacity die together: a NULL table with cap 128
+         * would let the next push write through it. */
+        tape->cap = 0;
         (void)kaze_trap(KAZE_ERR_OOM, "tape reset did not fit its arena");
     }
 }
@@ -143,7 +146,7 @@ static kaze_tape_node_t *tape_push(kaze_tape_t *tape, kaze_tape_op_t op)
     kaze_tape_node_t *n;
 
     if (tape->count == tape->cap) {
-        size_t next_cap = tape->cap * 2;
+        size_t next_cap = tape->cap == 0 ? 8 : tape->cap * 2;
         kaze_tape_node_t *next = (kaze_tape_node_t *)kmalloc(
             tape->arena, next_cap * sizeof(kaze_tape_node_t));
         if (next == NULL) {
