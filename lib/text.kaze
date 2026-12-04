@@ -153,13 +153,22 @@ action text_replace(t, from, to) -> text:
     return out
 
 # Drop leading and trailing spaces and tabs.
+# ASCII whitespace, which is what HTTP field values and the JSON surface use:
+# space, tab, carriage return and line feed. The CR/LF cases are the ones the
+# private http_trim used to have and this one did not.
+action text_is_space(ch: text) -> bool:
+    # Compare byte codes: the lexer only spells \n and \t in a literal, so a
+    # "\r" spelling would be the letter r here.
+    let b = code(ch)
+    return ((b == 32) or (b == 9) or (b == 13) or (b == 10))
+
 action text_trim(t) -> text:
     let n = len(t)
     let start = 0
-    while (start < n) and ((((t)[start] otherwise " ") == " ") or (((t)[start] otherwise " ") == "\t")) bounded 1000000:
+    while (start < n) and (text_is_space(((t)[start] otherwise " ")) == true) bounded 1000000:
         start += 1
     let stop = n
-    while (stop > start) and ((((t)[(stop - 1)] otherwise " ") == " ") or (((t)[(stop - 1)] otherwise " ") == "\t")) bounded 1000000:
+    while (stop > start) and (text_is_space(((t)[(stop - 1)] otherwise " ")) == true) bounded 1000000:
         stop -= 1
     return text_slice(t, start, (stop - start))
 

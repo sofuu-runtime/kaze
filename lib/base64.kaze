@@ -36,8 +36,10 @@
 # Every routine is total: a decoder reports failure in its result record instead
 # of indexing out of bounds, and every loop declares its ceiling. The encode loop
 # takes three input bytes per iteration (about three megabytes per call) and the
-# decode passes take at most one million encoded bytes per call; past those a run
-# stops with E_KAZE_LOOP_BOUND instead of looping forever.
+# decode passes take at most one million encoded bytes per call. Past those the
+# routine returns nil when its loop ceiling is reached: in a hosted program that
+# is an E_KAZE_LOOP_BOUND exit, and an embedded caller gets nil back and must
+# check the result before using it. Neither path produces a truncated answer.
 
 # ok is false on malformed input; bytes is the decoded byte list; err is one of
 # E_BASE64_LENGTH, E_BASE64_PADDING or E_BASE64_CHARACTER; at is the byte offset

@@ -428,6 +428,18 @@ action rx_class_atom(p: text, i: num) -> RxAtom:
             return RxAtom(ok: true, node: [[9, 9]], pos: (i + 2), error: "", at: 0)
         if e == "r":
             return RxAtom(ok: true, node: [[13, 13]], pos: (i + 2), error: "", at: 0)
+        if e == "x":
+            let h1 = rx_hex_digit(rx_char(p, (i + 2)))
+            let h2 = rx_hex_digit(rx_char(p, (i + 3)))
+            if (h1 >= 0) and (h2 >= 0):
+                let byte_val = ((h1 * 16) + h2)
+                return RxAtom(ok: true, node: [[byte_val, byte_val]], pos: (i + 4), error: "", at: 0)
+            return RxAtom(ok: false, node: [], pos: i, error: "invalid \\xHH escape sequence in a character class", at: i)
+        if e == "u":
+            # A class matches one byte. A multi-byte codepoint would need an
+            # alternation, which a range list cannot express, so say so instead
+            # of matching the letter u.
+            return RxAtom(ok: false, node: [], pos: i, error: "\\u escapes are not supported inside a character class; use \\xHH", at: i)
         let b = rx_code(p, (i + 1))
         return RxAtom(ok: true, node: [[b, b]], pos: (i + 2), error: "", at: 0)
     let b = rx_code(p, i)
@@ -652,13 +664,15 @@ action regex_full_match(pattern: text, text: text) -> RegexResult:
     return regex_full_match_limited(rx_parse(pattern), text, regex_max_steps())
 
 # Search for the leftmost match, longest at that start position.
-action regex_search_limited(re: Regex, text: text, limit: num) -> RegexResult:
+action regex_search_from(re: Regex, text: text, from: num, limit: num) -> RegexResult:
     if not (re).ok:
         return RegexResult(ok: false, matched: false, start: 0, end: 0, steps: 0, error: (re).error, source: text, groups: [])
     if len(text) > regex_max_text():
         return RegexResult(ok: false, matched: false, start: 0, end: 0, steps: 0, error: ("E_REGEX_TEXT_TOO_LARGE: text exceeds " + ("" + regex_max_text()) + " bytes"), source: text, groups: [])
     let n = len(text)
-    let at = 0
+    let at = from
+    if at < 0:
+        at = 0
     let total = 0
     while at <= n bounded 1048576:
         let init_st = [at, rx_init_groups((re).num_groups)]
@@ -674,6 +688,12 @@ action regex_search_limited(re: Regex, text: text, limit: num) -> RegexResult:
             return RegexResult(ok: true, matched: true, start: at, end: end, steps: total, error: "", source: text, groups: grps)
         at += 1
     return RegexResult(ok: true, matched: false, start: 0, end: 0, steps: total, error: "", source: text, groups: [])
+
+# Search the whole text from an offset. The callers below used to slice the
+# remaining text on every match, which copied O(n) bytes per match; the search
+# already walks positions, so it can start at one.
+action regex_search_limited(re: Regex, text: text, limit: num) -> RegexResult:
+    return regex_search_from(re, text, 0, limit)
 
 action regex_search(pattern: text, text: text) -> RegexResult:
     return regex_search_limited(rx_parse(pattern), text, regex_max_steps())
@@ -745,14 +765,14 @@ action regex_replace_limited(re: Regex, text: text, replacement: text, limit: nu
     let n = len(text)
     let total = 0
     while at <= n bounded 1048576:
-        let rest = rx_slice_from(text, at)
-        let r = regex_search_limited(re, rest, (limit - total))
+        let r = regex_search_from(re, text, at, (limit - total))
         if (not (r).ok) or (not (r).matched):
-            out += rest
+            out += rx_slice_range(text, at, n)
             return out
         total += (r).steps
-        let start = (at + (r).start)
-        let end = (at + (r).end)
+        # Spans are absolute now, because the search saw the whole text.
+        let start = (r).start
+        let end = (r).end
         out += rx_slice_range(text, at, start)
         out += rx_expand_replacement(replacement, r)
         if end > at:
@@ -773,13 +793,12 @@ action regex_find_all_limited(re: Regex, text: text, limit: num) -> list:
     let n = len(text)
     let total = 0
     while at <= n bounded 1048576:
-        let rest = rx_slice_from(text, at)
-        let r = regex_search_limited(re, rest, (limit - total))
+        let r = regex_search_from(re, text, at, (limit - total))
         if (not (r).ok) or (not (r).matched):
             return out
         total += (r).steps
-        let start = (at + (r).start)
-        let end = (at + (r).end)
+        let start = (r).start
+        let end = (r).end
         out += [[start, end]]
         if end > at:
             at = end

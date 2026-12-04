@@ -101,6 +101,10 @@ action main() -> num:
     let tag = read_tag([18, 2, 9], 0)
     failures = check("read_tag splits a tag back into number and wire type", (((tag).id == 2) and ((tag).wire == 2) and ((tag).next == 1)), failures)
     failures = check("field 16 needs a two-byte tag", (same_numbers(varint_encode(field_key(16, 0)), [128, 1]) == 1), failures)
+    let unsupported = [Field(id: 9, wire: 5, varint: 7, blob: [])]
+    failures = check("an unsupported wire type is dropped, not half-encoded", (len(write_tags(unsupported)) == 0), failures)
+    let mixed = [field_varint(1, 5), Field(id: 9, wire: 5, varint: 7, blob: []), field_varint(2, 6)]
+    failures = check("a dropped field does not disturb its neighbours", (same_numbers(write_tags(mixed), [8, 5, 16, 6]) == 1), failures)
     # ---- a whole message ---------------------------------------------------------
     let message = [field_varint(1, 150), field_bytes(2, [104, 105]), field_varint(3, 0)]
     let encoded = write_tags(message)

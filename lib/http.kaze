@@ -1,3 +1,4 @@
+use "./text.kaze"
 # lib/http.kaze -- an authorized HTTP/HTTPS client over the host backend.
 #
 # Kaze has no socket primitive, so the transport is the host's documented
@@ -63,7 +64,7 @@ action http_header(r: HttpResponse, name: text) -> text:
             let key = http_lower(http_slice(line, 0, colon))
             if key == want:
                 let value = http_slice(line, (colon + 1), len(line))
-                return http_trim(value)
+                return text_trim(value)
     return ""
 
 action http_has_header(r: HttpResponse, name: text) -> bool:
@@ -84,7 +85,7 @@ action http_header_map(r: HttpResponse) -> list:
         let colon = http_find_char(line, ":")
         if colon >= 0:
             let key = http_lower(http_slice(line, 0, colon))
-            let value = http_trim(http_slice(line, (colon + 1), len(line)))
+            let value = text_trim(http_slice(line, (colon + 1), len(line)))
             out += [[key, value]]
     return out
 
@@ -113,27 +114,6 @@ action http_slice(t: text, from: num, to: num) -> text:
         out += ((t)[i] otherwise "")
         i += 1
     return out
-
-action http_trim(t: text) -> text:
-    let start = 0
-    let stop = len(t)
-    let scanning = 1
-    while (start < stop) and (scanning == 1) bounded 1048576:
-        let c = ((t)[start] otherwise " ")
-        let b = code(c)
-        if (b == 32) or (b == 9) or (b == 13) or (b == 10):
-            start += 1
-        else:
-            scanning = 0
-    scanning = 1
-    while (stop > start) and (scanning == 1) bounded 1048576:
-        let c = ((t)[(stop - 1)] otherwise " ")
-        let b = code(c)
-        if (b == 32) or (b == 9) or (b == 13) or (b == 10):
-            stop -= 1
-        else:
-            scanning = 0
-    return http_slice(t, start, stop)
 
 action http_lower(t: text) -> text:
     let out = ""

@@ -117,12 +117,16 @@ action zigzag_decode(n) -> num:
 action write_tags(fields) -> list:
     let out = []
     for f in fields:
-        out += varint_encode(field_key((f).id, (f).wire))
-        if (f).wire == 0:
-            out += varint_encode((f).varint)
-        elif (f).wire == 2:
-            out += varint_encode(len((f).blob))
-            out += (f).blob
+        # Write the key and the payload together or not at all. The old code
+        # wrote the key first and then fell through for wire 1/3/4/5, leaving a
+        # tag whose payload was missing; read_tags then invented one.
+        if ((f).wire == 0) or ((f).wire == 2):
+            out += varint_encode(field_key((f).id, (f).wire))
+            if (f).wire == 0:
+                out += varint_encode((f).varint)
+            else:
+                out += varint_encode(len((f).blob))
+                out += (f).blob
     return out
 
 # Decode a message back to a list of Field records. The walk is bounded by the buffer:

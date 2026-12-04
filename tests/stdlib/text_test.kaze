@@ -112,6 +112,7 @@ action main() -> num:
     failures = check("replace with nothing deletes", (text_replace("a-b-c", "-", "") == "abc"), failures)
     failures = check("replace with an empty needle is identity", (text_replace("a-b-c", "", "+") == "a-b-c"), failures)
     failures = check("trim strips spaces and tabs", ((text_trim(("  " + "\t" + "ab  " + "\t" + " ")) == "ab") and (text_trim("   ") == "")), failures)
+    failures = check("trim strips carriage returns and newlines", ((text_trim((character(13) + character(10) + "ab" + character(13) + character(10))) == "ab") and (text_trim((character(13) + character(10))) == "")), failures)
     # ---- formatting -----------------------------------------------------
     failures = check("format fills in order", (text_format("{} + {} = {}", [2, 3, 5]) == "2 + 3 = 5"), failures)
     failures = check("format renders text and numbers alike", (text_format("[{}][{}]", ["alt", 120]) == "[alt][120]"), failures)

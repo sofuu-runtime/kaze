@@ -67,6 +67,9 @@ action main() -> num:
     failures = expect_full("\\s+", (" " + character(9)), true, failures, "\\s shorthand")
     failures = expect_full("\\D+", "abc", true, failures, "\\D shorthand")
     failures = expect_full("[\\d]+", "42", true, failures, "a shorthand inside a class")
+    failures = expect_full("[\\x41]+", "AAA", true, failures, "a hex escape inside a class names one byte")
+    failures = expect_full("[\\x41]+", "xxx", false, failures, "a hex escape inside a class is not the letter x")
+    failures = expect_invalid("[\\u0041]", failures, "a \\u escape inside a class is refused, not read as u")
     failures = expect_full("a\\tb", ("a" + character(9) + "b"), true, failures, "an escaped tab")
     failures = expect_full("a\\nb", ("a" + character(10) + "b"), true, failures, "an escaped newline")
     failures = expect_full("]", "]", true, failures, "a closing bracket outside a class is a literal")
@@ -116,6 +119,17 @@ action main() -> num:
     failures = check("replace with no match returns the input", (regex_replace("[0-9]+", "abc", "#") == "abc"), failures)
     failures = check("replace terminates on empty matches", (regex_replace("a*", "bbb", "-") == "-b-b-b-"), failures)
     failures = check("replace can delete", (regex_replace("\\s+", " a b ", "") == "ab"), failures)
+    # 20,000 matches. The old implementation copied the whole remaining text for
+    # every one of them; the search now starts at the current offset.
+    let wide = ""
+    let wk = 0
+    while wk < 20000 bounded 100000:
+        wide += "ab"
+        wk += 1
+    let wide_rep = regex_replace("a", wide, "c")
+    failures = check("replace survives 20,000 matches", ((len(wide_rep) == 40000) and text_starts_with(wide_rep, "cb")), failures)
+    let wide_hits = regex_find_all("a", wide)
+    failures = check("find_all survives 20,000 matches", (len(wide_hits) == 20000), failures)
     # ---- documented refusals --------------------------------------------
     failures = expect_invalid("(", failures, "an unclosed group")
     failures = expect_invalid("[abc", failures, "an unclosed class")
