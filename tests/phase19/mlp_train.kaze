@@ -1,5 +1,5 @@
-use "std/nn.kaze"
-use "std/optim.kaze"
+use "../../lib/nn.kaze"
+use "../../lib/optim.kaze"
 needs log
 # Plan 19 gate 19.2 fixture: y = 2x + 1 through the tape, printed for the
 # PyTorch differential harness.

@@ -1,6 +1,6 @@
-use "std/vector.kaze"
-use "std/matrix.kaze"
-use "std/embeddings.kaze"
+use "./vector.kaze"
+use "./matrix.kaze"
+use "./embeddings.kaze"
 record StandardScaler:
     means: list
     stds: list

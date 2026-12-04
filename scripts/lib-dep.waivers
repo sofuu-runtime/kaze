@@ -1,0 +1,11 @@
+# lib-dep.waivers -- lib modules that nothing in this tree imports.
+#
+# Format: <lib/name.kaze> <YYYY-MM-DD> <reason>
+#
+# A module named here is a public entry point with no suite yet. Wave 3 adds a
+# suite for every pure module; the hardware modules keep a dated waiver until
+# their board-simulator stage lands. An entry is removed when its suite imports
+# the module.
+lib/guardrail.kaze 2026-12-04 user-facing policy filter; its suite lands with the pure-module coverage batch
+lib/safety.kaze 2026-12-04 user-facing safety hooks; its suite lands with the pure-module coverage batch
+lib/survey.kaze 2026-12-04 user-facing survey entry point; its suite lands with the pure-module coverage batch

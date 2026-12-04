@@ -1,6 +1,6 @@
-use "std/data.kaze"
-use "std/nn.kaze"
-use "std/optim.kaze"
+use "../../lib/data.kaze"
+use "../../lib/nn.kaze"
+use "../../lib/optim.kaze"
 needs log, memory
 # Plan 19: a real CSV file streamed in batches, trained by a pure Kaze loop,
 # then checkpointed as SafeTensors. y = 2*x1 - x2 + 1.

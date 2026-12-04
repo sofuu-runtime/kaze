@@ -1,6 +1,6 @@
-use "std/lora.kaze"
-use "std/nn.kaze"
-use "std/optim.kaze"
+use "../../lib/lora.kaze"
+use "../../lib/nn.kaze"
+use "../../lib/optim.kaze"
 needs log, memory
 # Zero-copy LoRA: Wq stays a quantized mmap view; the F32 copy is loaded only to
 # provide a ground-truth target and a forward-parity reference.

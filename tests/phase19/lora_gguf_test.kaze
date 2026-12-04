@@ -1,6 +1,6 @@
-use "std/lora.kaze"
-use "std/nn.kaze"
-use "std/optim.kaze"
+use "../../lib/lora.kaze"
+use "../../lib/nn.kaze"
+use "../../lib/optim.kaze"
 needs log, memory
 # LoRA on a real quantized GGUF weight: blk.0.ffn_down.weight [960, 2560] is
 # dequantized to F32, frozen, and the adapters learn a rank-2 residual.

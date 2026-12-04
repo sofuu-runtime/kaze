@@ -1,5 +1,5 @@
-use "std/nn.kaze"
-use "std/optim.kaze"
+use "../../lib/nn.kaze"
+use "../../lib/optim.kaze"
 needs log, memory
 # Plan 19 gate 19.3c: a CNN trained end to end in pure .kaze.
 # conv2d -> batch_norm -> maxpool2d -> linear -> cross-entropy, all taped.

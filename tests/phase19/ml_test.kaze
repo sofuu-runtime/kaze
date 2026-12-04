@@ -1,4 +1,4 @@
-use "std/ml.kaze"
+use "../../lib/ml.kaze"
 # tests/phase19/ml_test.kaze -- self-checking suite for lib/ml.kaze.
 #
 # Fixed datasets are built in code and every expectation is a closed-form number:

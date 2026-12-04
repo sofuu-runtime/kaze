@@ -1,6 +1,6 @@
-use "std/lora.kaze"
-use "std/nn.kaze"
-use "std/optim.kaze"
+use "../../lib/lora.kaze"
+use "../../lib/nn.kaze"
+use "../../lib/optim.kaze"
 needs log
 # Frozen base W (random), adapters must learn a correction.
 action main() -> num:

@@ -50,6 +50,7 @@ run 'runtime substrate' bash scripts/runtime-substrate-check.sh
 run 'runtime safety' bash scripts/rt-check.sh
 run 'worker arenas' bash scripts/worker-arena-check.sh
 run 'multi-file modules (phase 13)' bash scripts/module-gates.sh
+run 'library import graph' python3 scripts/lib-dep-gate.py
 run 'embed path door' bash scripts/embed-path-check.sh
 run 'test driver' bash scripts/test-driver-check.sh
 run 'verdict parity' bash scripts/golden-check.sh

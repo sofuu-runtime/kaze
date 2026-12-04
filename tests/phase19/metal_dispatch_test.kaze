@@ -1,5 +1,5 @@
-use "std/nn.kaze"
-use "std/optim.kaze"
+use "../../lib/nn.kaze"
+use "../../lib/optim.kaze"
 needs log
 # Plan 19 gate 19.7b: the same pure-.kaze training loop the CPU runs, so the
 # gate can execute this binary twice -- once with KAZE_GPU=1 and once without --

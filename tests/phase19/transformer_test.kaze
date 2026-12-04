@@ -1,6 +1,6 @@
-use "std/data.kaze"
-use "std/nn.kaze"
-use "std/optim.kaze"
+use "../../lib/data.kaze"
+use "../../lib/nn.kaze"
+use "../../lib/optim.kaze"
 needs log, memory
 # Plan 19 gate 19.3d: a token-shard "transformer-lite" trained in pure .kaze:
 # embedding -> linear -> batched cross-entropy on [B*S] positions.

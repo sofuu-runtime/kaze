@@ -7,7 +7,7 @@
 # [B, S] token windows straight from JSONL: no Kaze string list is built and no
 # corpus is held in memory. Prints the shape of every batch and the first ids of
 # the first batch so a mismatch against the tokenizer harness is visible.
-use "std/data.kaze"
+use "../../lib/data.kaze"
 needs log, memory
 action main() -> num:
     let vocab = cli_text("vocab", "")
