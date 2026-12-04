@@ -23,7 +23,7 @@ scale, and a UTC reading inside a generous window around time.time().
 
 Exit status is nonzero on any disagreement, on a harness that fails to build or
 run, and on a missing summary line.  The last line is
-"diff time: <N> cases, 0 mismatches".
+"diff time: <N> cases in <B> batches, 0 mismatches".
 """
 import calendar
 import datetime
@@ -98,7 +98,7 @@ def harness(cases):
         "    return 0",
         "",
         "action show_duration(start, end) -> num:",
-        '    log.info("M " + time_duration_ms(start, end))',
+        '    log.info("M " + time_duration(start, end))',
         "    return 0",
         "",
         "action show_pads(n) -> num:",
@@ -117,7 +117,7 @@ def harness(cases):
         "    let mono_end = time_monotonic_now()",
         "    let utc_end = time_utc_now()",
         '    log.info("K " + mono_start + " " + utc_start + " " + mono_end + " " + utc_end'
-        ' + " " + time_duration_ms(mono_start, mono_end))',
+        ' + " " + time_duration(mono_start, mono_end))',
         "    return 0",
     ]
     return "\n".join(lines) + "\n"
@@ -144,57 +144,77 @@ def clock_verdict(line, before, after):
     ]
 
 
+# The checker's per-routine environment grows quadratically, so a generated
+# harness with all 16,953 calls in one routine exhausts any arena. Batches keep
+# each program small; the compiler gets a fixed 64 MiB arena, below the Plan 20
+# ceiling, and the same cases are still all compared.
+CASE_BATCH = 1000
+COMPILER_ARENA = str(64 * 1024 * 1024)
+
+
 def build_and_run(cases, workdir):
+    compiler_env = dict(os.environ, KAZE_ARENA_BYTES=COMPILER_ARENA)
+    results = []
+    clocks = []
     src = os.path.join(workdir, "harness.kaze")
-    with open(src, "w", encoding="utf-8") as fh:
-        fh.write(harness(cases))
-
-    check = subprocess.run([KAZE, "check", src], capture_output=True, text=True)
-    if "E_KAZE" in check.stdout + check.stderr:
-        print("diff time: the harness does not check\n" + check.stdout + check.stderr, file=sys.stderr)
-        return None
-
     cpath = os.path.join(workdir, "harness.c")
-    with open(cpath, "w", encoding="utf-8") as fh:
-        emit = subprocess.run([KAZE, "emit-c", src], stdout=fh, stderr=subprocess.PIPE, text=True)
-    if emit.returncode != 0:
-        print("diff time: emit-c failed\n" + emit.stderr[-2000:], file=sys.stderr)
-        return None
-
-    asan = os.environ.get("KAZE_ASAN") == "1"
     exe = os.path.join(workdir, "harness")
-    cmd = [CC, "-std=c99", "-O2", "-w", "-I", DIST]
-    if asan:
-        cmd += ["-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
-    cmd += [cpath, os.path.join(DIST, "kaze_rt.c"), "-lm", "-o", exe]
-    cc = subprocess.run(cmd, capture_output=True, text=True)
-    if cc.returncode != 0:
-        print("diff time: the native build failed\n" + cc.stderr[-3000:], file=sys.stderr)
-        return None
+    for start in range(0, len(cases), CASE_BATCH):
+        batch = cases[start:start + CASE_BATCH]
+        with open(src, "w", encoding="utf-8") as fh:
+            fh.write(harness(batch))
 
-    env = dict(os.environ)
-    if asan:
-        env["ASAN_OPTIONS"] = "detect_leaks=0" if sys.platform == "darwin" else "detect_leaks=1"
-    before = time.time()
-    run = subprocess.run([exe], capture_output=True, text=True, env=env)
-    after = time.time()
-    # A sanitizer report is a failure even when the process still exits zero:
-    # UBSan without -fno-sanitize-recover prints and carries on.
-    if asan:
-        reported = [marker for marker in SANITIZER_MARKERS if marker in run.stderr]
-        if reported:
-            print("diff time: the sanitizer reported %s\n%s" % (", ".join(reported), run.stderr[-3000:]),
+        check = subprocess.run([KAZE, "check", src], capture_output=True, text=True, env=compiler_env)
+        if "E_KAZE" in check.stdout + check.stderr:
+            print("diff time: the harness does not check\n" + check.stdout + check.stderr, file=sys.stderr)
+            return None
+
+        with open(cpath, "w", encoding="utf-8") as fh:
+            emit = subprocess.run([KAZE, "emit-c", src], stdout=fh, stderr=subprocess.PIPE,
+                                  text=True, env=compiler_env)
+        if emit.returncode != 0:
+            print("diff time: emit-c failed\n" + emit.stderr[-2000:], file=sys.stderr)
+            return None
+
+        asan = os.environ.get("KAZE_ASAN") == "1"
+        cmd = [CC, "-std=c99", "-O2", "-w", "-I", DIST]
+        if asan:
+            cmd += ["-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+        cmd += [cpath, os.path.join(DIST, "kaze_rt.c"), "-lm", "-o", exe]
+        cc = subprocess.run(cmd, capture_output=True, text=True)
+        if cc.returncode != 0:
+            print("diff time: the native build failed\n" + cc.stderr[-3000:], file=sys.stderr)
+            return None
+
+        env = dict(os.environ)
+        if asan:
+            env["ASAN_OPTIONS"] = "detect_leaks=0" if sys.platform == "darwin" else "detect_leaks=1"
+        before = time.time()
+        run = subprocess.run([exe], capture_output=True, text=True, env=env)
+        after = time.time()
+        # A sanitizer report is a failure even when the process still exits zero:
+        # UBSan without -fno-sanitize-recover prints and carries on.
+        if asan:
+            reported = [marker for marker in SANITIZER_MARKERS if marker in run.stderr]
+            if reported:
+                print("diff time: the sanitizer reported %s\n%s" % (", ".join(reported), run.stderr[-3000:]),
+                      file=sys.stderr)
+                return None
+        if run.returncode != 0:
+            print("diff time: the harness exited %d\n%s\n%s" % (run.returncode, run.stdout[-3000:], run.stderr[-3000:]),
                   file=sys.stderr)
             return None
-    if run.returncode != 0:
-        print("diff time: the harness exited %d\n%s\n%s" % (run.returncode, run.stdout[-3000:], run.stderr[-3000:]),
-              file=sys.stderr)
-        return None
-    results = []
-    for line in run.stdout.splitlines():
-        if line.startswith("[info] "):
-            results.append(line[len("[info] "):])
-    return results, before, after
+        got = []
+        for line in run.stdout.splitlines():
+            if line.startswith("[info] "):
+                got.append(line[len("[info] "):])
+        if len(got) != len(batch) + 1:
+            print("diff time: batch expected %d results, got %d" % (len(batch) + 1, len(got)),
+                  file=sys.stderr)
+            return None
+        results.extend(got[:-1])
+        clocks.append((got[-1], before, after))
+    return results, clocks
 
 
 def main():
@@ -280,14 +300,16 @@ def main():
         built = build_and_run(cases, workdir)
     if built is None:
         return 2
-    results, before, after = built
-    if len(results) != len(cases) + 1:
-        print("diff time: expected %d results, got %d" % (len(cases) + 1, len(results)), file=sys.stderr)
+    results, clocks = built
+    if len(results) != len(cases):
+        print("diff time: expected %d results, got %d" % (len(cases), len(results)), file=sys.stderr)
         return 2
 
-    clock = clock_verdict(results[-1], before, after)
+    clock = []
+    for line, before, after in clocks:
+        clock.extend(clock_verdict(line, before, after))
     mismatches = 0
-    for i, (line, exp) in enumerate(zip(results[:-1], expected)):
+    for i, (line, exp) in enumerate(zip(results, expected)):
         kind, want = exp
         if kind in ("iso", "civil"):
             tag = "I" if kind == "iso" else "C"
@@ -317,7 +339,8 @@ def main():
             print("FAIL clock: %s" % label)
 
     print()
-    print("diff time: %d cases, %d mismatches" % (len(cases) + len(clock), mismatches))
+    print("diff time: %d cases in %d batches, %d mismatches" %
+          (len(cases), len(clocks), mismatches))
     return 1 if mismatches else 0
 
 

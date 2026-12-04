@@ -68,7 +68,7 @@ the harness under the sanitizers.
 | `lib/base64.kaze` | `base64_encode/decode`, URL-safe alphabet, strict padding contract | CPython `base64`, 1,225 cases |
 | `lib/hex.kaze` | `hex_encode/decode`, byte/hex both ways | CPython `binascii`, 764 cases |
 | `lib/url.kaze` | RFC 3986 parsing into `UrlParts`, percent encode/decode, query building | CPython `urllib.parse`, 898 cases |
-| `lib/time.kaze` | monotonic and UTC clock, `time_duration`, ISO 8601 formatting | CPython `datetime`/`date`, 16,959 cases |
+| `lib/time.kaze` | monotonic and UTC clock, `time_duration`, ISO 8601 formatting | CPython `datetime`/`date`, 16,953 cases in 17 batches |
 | `lib/spatial.kaze` | `Vec3`, `Quat`, `Euler`, `Transform3D`, quaternion SLERP, 6-DoF rotation | NumPy, 100 cases |
 | `lib/matrix.kaze` | LU determinant, Gauss-Jordan inverse with partial pivoting and a singular guard | NumPy `linalg`, 120 cases |
 | `lib/dsp.kaze` | 1-D Kalman, multi-state filter, IIR low-pass | NumPy, 102 cases |
