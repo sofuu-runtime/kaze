@@ -1,14 +1,11 @@
 #!/usr/bin/env bash
-# error-codes-check.sh -- the compiler's E_ codes must be in the catalogue
+# error-codes-check.sh -- every compiler E_ code must be in the catalogue
 # (A-5).
 #
-# The catalogue generator lives beside the JS/Rust drivers, in the repository
-# root; --check fails when a code in kaze/compiler/*.kaze is missing from
-# docs/ERROR_CODES.md and src/error_codes.json. The gate never regenerates in
-# place: a stale catalogue is a failure, not a silent rewrite.
+# The generator is part of this repository and reads compiler/*.kaze, so the
+# gate has no dependency on a file outside the tree. --check never rewrites:
+# a stale catalogue is a failure, not a silent regeneration.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-GEN="$ROOT/../scripts/gen-error-codes.py"
-[ -f "$GEN" ] || { echo "error-codes-check: no generator at $GEN" >&2; exit 2; }
-python3 "$GEN" --check
+python3 "$ROOT/scripts/gen-error-codes.py" --check
