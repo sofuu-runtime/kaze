@@ -1,0 +1,3 @@
+# tests/coverage/survey.kaze -- the survey entry point needs drone grants at
+# run time; the check-level probe pins that its eight-waypoint body still checks.
+use "./../../lib/survey.kaze"

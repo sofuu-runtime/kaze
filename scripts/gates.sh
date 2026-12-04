@@ -51,6 +51,8 @@ run 'runtime safety' bash scripts/rt-check.sh
 run 'worker arenas' bash scripts/worker-arena-check.sh
 run 'multi-file modules (phase 13)' bash scripts/module-gates.sh
 run 'library import graph' python3 scripts/lib-dep-gate.py
+run 'library coverage' python3 scripts/lib-coverage.py
+run 'guardrail verdicts' bash scripts/guardrail-check.sh
 run 'embed path door' bash scripts/embed-path-check.sh
 run 'test driver' bash scripts/test-driver-check.sh
 run 'verdict parity' bash scripts/golden-check.sh

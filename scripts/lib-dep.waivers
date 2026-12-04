@@ -6,6 +6,8 @@
 # suite for every pure module; the hardware modules keep a dated waiver until
 # their board-simulator stage lands. An entry is removed when its suite imports
 # the module.
-lib/guardrail.kaze 2026-12-04 user-facing policy filter; its suite lands with the pure-module coverage batch
-lib/safety.kaze 2026-12-04 user-facing safety hooks; its suite lands with the pure-module coverage batch
-lib/survey.kaze 2026-12-04 user-facing survey entry point; its suite lands with the pure-module coverage batch
+#
+# 2026-12-04: the three pure entry points (guardrail, safety, survey) now have
+# check-level probes under tests/coverage/, so the list is empty. lib-coverage.py
+# is the gate that keeps every module mapped to a test.
+

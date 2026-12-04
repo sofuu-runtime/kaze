@@ -1,0 +1,5 @@
+# tests/coverage/guardrail.kaze -- the filter entry point must at least resolve
+# and check. Its verdict is a host capability, so tests/coverage cannot run it
+# without a policy backend; scripts/guardrail-check.sh pins the source invariant
+# that makes every reject path return instead of falling through to allow.
+use "./../../lib/guardrail.kaze"

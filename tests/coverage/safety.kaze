@@ -1,0 +1,3 @@
+# tests/coverage/safety.kaze -- the safety hooks need a drone declaration and a
+# supervisor, so this probe compiles the hooks and their capability contract.
+use "./../../lib/safety.kaze"
