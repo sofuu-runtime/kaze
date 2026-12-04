@@ -137,8 +137,7 @@ action read_tags(bytes) -> list:
     let out = []
     let at = 0
     let n = len(bytes)
-    let guard = 0
-    while (at < n) and (guard < 100000) bounded 200000:
+    while at < n bounded 200000:
         let key = varint_decode(bytes, at)
         let id = ((key).value >> 3)
         let wire = ((key).value & 7)
@@ -162,7 +161,6 @@ action read_tags(bytes) -> list:
             at += take
         else:
             at = n
-        guard += 1
     return out
 
 # The tag at position at, for a caller walking bytes by hand rather than using

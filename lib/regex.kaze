@@ -17,6 +17,15 @@
 # Byte oriented: the runtime's text is bytes with a length, `code(c)` returns a
 # byte and `character(n)` builds one back. UTF-8 is matched byte by byte with
 # support for Unicode escapes (\uHHHH, \u{...}) and code-point boundary checking.
+#
+# Search cost: regex_search tries every start offset from 0 to len(text), and
+# each attempt re-runs the matcher from a single seed state. A failed search is
+# therefore O(n * m) in the text length n and the pattern work m, not linear;
+# the step budget still bounds it, but a caller searching a large text with a
+# pattern that fails early should prefer an anchored pattern or its own prefix
+# filter. Seeding all start states into one pass would remove the factor n; it
+# is not done here because the matcher returns one longest match from one seed,
+# and the group spans would have to report which seed won.
 
 record Regex:
     ok: bool
@@ -691,7 +700,8 @@ action regex_search_from(re: Regex, text: text, from: num, limit: num) -> RegexR
 
 # Search the whole text from an offset. The callers below used to slice the
 # remaining text on every match, which copied O(n) bytes per match; the search
-# already walks positions, so it can start at one.
+# already walks positions, so it can start at one. Each offset is a fresh
+# attempt; see the header's note on the resulting O(n * m) worst case.
 action regex_search_limited(re: Regex, text: text, limit: num) -> RegexResult:
     return regex_search_from(re, text, 0, limit)
 

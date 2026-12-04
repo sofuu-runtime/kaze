@@ -77,14 +77,20 @@ action mavlink2_crc_extra(msgid) -> num:
 
 # Assemble a MAVLink 2.0 frame. The payload is a byte list of at most 255 entries and
 # the message id has to fit in 24 bits; anything else returns an empty list, because a
-# truncated or wrapped frame would be worse than no frame. seq, sysid and compid are
-# masked to a byte, so a caller counting past 255 does not corrupt the header.
-action mavlink2_frame(msgid, payload, seq, sysid, compid, crc_extra) -> list:
+# truncated or wrapped frame would be worse than no frame. The CRC_EXTRA byte comes from
+# mavlink2_crc_extra(msgid), never from the caller, so this function cannot build a frame
+# the parser in this file would reject. An unknown id has no extra byte and is refused.
+# seq, sysid and compid are masked to a byte, so a caller counting past 255 does not
+# corrupt the header.
+action mavlink2_frame(msgid, payload, seq, sysid, compid) -> list:
     let out = []
     let n = len(payload)
     if n > 255:
         return out
     if (msgid < 0) or (msgid > 16777215):
+        return out
+    let crc_extra = mavlink2_crc_extra(msgid)
+    if crc_extra < 0:
         return out
     # Offsets 1..9: everything the CRC covers before the payload starts.
     let body = [n, 0, 0, (seq & 255), (sysid & 255), (compid & 255), (msgid & 255), ((msgid >> 8) & 255), ((msgid >> 16) & 255)]

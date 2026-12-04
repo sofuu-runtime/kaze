@@ -13,8 +13,9 @@ action time_monotonic_now() -> num:
 action time_utc_now() -> num:
     return clock_utc_seconds()
 
-# end - start, in the same unit as the inputs (milliseconds by convention).
-action time_duration_ms(start, end) -> num:
+# end - start, in the same unit as the inputs: pass nanoseconds from
+# time_monotonic_now(), or seconds from time_utc_now(). No conversion is implied.
+action time_duration(start, end) -> num:
     return (end - start)
 
 # Exact integer division, floored like Hinnant's civil-from-days requires.

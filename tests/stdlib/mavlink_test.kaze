@@ -58,7 +58,7 @@ action lcg_next(state) -> num:
 action main() -> num:
     let failures = 0
     # ---- a frame whose bytes are pinned outside this implementation --------------
-    let frame = mavlink2_frame(30, [1, 2, 3, 4], 7, 1, 200, 39)
+    let frame = mavlink2_frame(30, [1, 2, 3, 4], 7, 1, 200)
     failures = check("the msgid 30 frame is the hand-computed byte string", (same_numbers(frame, [253, 4, 0, 0, 7, 1, 200, 30, 0, 0, 1, 2, 3, 4, 109, 240]) == 1), failures)
     failures = check("the magic is 253 and the length counts only the payload", ((((frame)[0] otherwise 0) == 253) and (((frame)[1] otherwise 0) == 4) and (len(frame) == 16)), failures)
     let parsed = mavlink2_parse(frame)
@@ -69,7 +69,7 @@ action main() -> num:
     let span_crc = crc16_mcrf4xx([4, 0, 0, 7, 1, 200, 30, 0, 0, 1, 2, 3, 4, 39])
     failures = check("the frame CRC is the CRC over the documented span plus the extra byte", ((span_crc == 61549) and (span_crc == (((frame)[14] otherwise 0) + (((frame)[15] otherwise 0) * 256)))), failures)
     # ---- an empty payload --------------------------------------------------------
-    let empty_frame = mavlink2_frame(0, [], 0, 1, 1, 50)
+    let empty_frame = mavlink2_frame(0, [], 0, 1, 1)
     failures = check("the empty HEARTBEAT frame is the hand-computed byte string", (same_numbers(empty_frame, [253, 0, 0, 0, 0, 1, 1, 0, 0, 0, 121, 129]) == 1), failures)
     let empty_parsed = mavlink2_parse(empty_frame)
     failures = check("an empty payload makes a 12-byte frame that parses back", ((len(empty_frame) == 12) and (empty_parsed).ok and (len((empty_parsed).payload) == 0) and ((empty_parsed).msgid == 0)), failures)
@@ -79,13 +79,13 @@ action main() -> num:
     while b < 255 bounded 300:
         big += [((b * 7) & 255)]
         b += 1
-    let big_frame = mavlink2_frame(33, big, 255, 255, 255, 104)
+    let big_frame = mavlink2_frame(33, big, 255, 255, 255)
     let big_parsed = mavlink2_parse(big_frame)
     failures = check("a 255-byte payload round-trips", ((len(big_frame) == 267) and (big_parsed).ok and (same_numbers((big_parsed).payload, big) == 1)), failures)
     failures = check("seq, sysid and compid of 255 survive the round-trip", (((big_parsed).seq == 255) and ((big_parsed).sysid == 255) and ((big_parsed).compid == 255)), failures)
     let too_big = (big + [0])
-    failures = check("a 256-byte payload is refused", (len(mavlink2_frame(33, too_big, 0, 1, 1, 104)) == 0), failures)
-    failures = check("a message id outside 24 bits is refused", (len(mavlink2_frame(16777216, [1], 0, 1, 1, 1)) == 0), failures)
+    failures = check("a 256-byte payload is refused", (len(mavlink2_frame(33, too_big, 0, 1, 1)) == 0), failures)
+    failures = check("a message id outside 24 bits is refused", (len(mavlink2_frame(16777216, [1], 0, 1, 1)) == 0), failures)
     # ---- rejection paths ---------------------------------------------------------
     let damaged = []
     let d = 0
@@ -112,12 +112,24 @@ action main() -> num:
         s += 1
     let shortened_parsed = mavlink2_parse(shortened)
     failures = check("a truncated frame fails as a length error", (((shortened_parsed).ok == false) and (contains((shortened_parsed).error, "length") == 1)), failures)
-    let unknown_frame = mavlink2_frame(999, [1, 2], 0, 1, 1, 7)
-    let unknown_parsed = mavlink2_parse(unknown_frame)
+    let unknown_frame = mavlink2_frame(999, [1, 2], 0, 1, 1)
+    failures = check("an unknown message id is refused at the builder", (len(unknown_frame) == 0), failures)
+    # A well-formed header for an id outside the table still parses as unknown,
+    # so the parser's refusal is pinned independently of the builder.
+    let unknown_wire = [253, 2, 0, 0, 0, 1, 1, 231, 3, 0, 1, 2, 0, 0]
+    let unknown_parsed = mavlink2_parse(unknown_wire)
     failures = check("an unknown message id is refused rather than accepted", (((unknown_parsed).ok == false) and (contains((unknown_parsed).error, "unknown") == 1)), failures)
-    let wrong_extra = mavlink2_frame(30, [1, 2, 3, 4], 7, 1, 200, 40)
-    let wrong_extra_parsed = mavlink2_parse(wrong_extra)
-    failures = check("the wrong CRC_EXTRA byte for a known id fails the CRC", (((wrong_extra_parsed).ok == false) and (contains((wrong_extra_parsed).error, "crc") == 1)), failures)
+    # Flip one CRC byte of a frame the builder accepted; the parser must notice.
+    let corrupt = []
+    let cc = 0
+    for byte in frame:
+        if cc == (len(frame) - 2):
+            corrupt += [((byte + 1) & 255)]
+        else:
+            corrupt += [byte]
+        cc += 1
+    let corrupt_parsed = mavlink2_parse(corrupt)
+    failures = check("a corrupted CRC byte fails the CRC", (((corrupt_parsed).ok == false) and (contains((corrupt_parsed).error, "crc") == 1)), failures)
     let signed_frame = []
     let f2 = 0
     for byte in frame:
@@ -151,8 +163,7 @@ action main() -> num:
         let seq = (seed & 255)
         let sysid = ((seed >> 8) & 255)
         let compid = ((seed >> 16) & 255)
-        let extra = mavlink2_crc_extra(msgid)
-        let built = mavlink2_frame(msgid, payload, seq, sysid, compid, extra)
+        let built = mavlink2_frame(msgid, payload, seq, sysid, compid)
         let back = mavlink2_parse(built)
         if ((back).ok == false) or ((back).msgid != msgid) or ((back).seq != seq) or ((back).sysid != sysid) or ((back).compid != compid):
             round_mismatch += 1

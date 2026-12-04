@@ -1,0 +1,39 @@
+# lib/board_map.kaze -- the virtual board's address map, stated once.
+#
+# Every hardware suite used to carry its own copy of these eight numbers, so a
+# balance change in dist/kaze_board_sim.h meant editing a dozen test files and
+# any copy that was missed failed only at run time. The BSP modules keep their
+# own per-peripheral layouts; this module is only the board-level bases.
+#
+# The values are decimals because the language has no hex literals. They match
+# dist/kaze_board_sim.h:
+#
+#   control block 0xE00F0000   TIM2   0x40000000   SPI1   0x40013000
+#   I2C1          0x40005400   CAN1   0x4000A400   USART1 0x40011000
+#   DMA1          0x40020000   RAM    0x24000000
+#
+# No capability is needed: these are literals, not MMIO.
+
+action sim_ctl() -> num:
+    return 3759079424
+
+action tim2() -> num:
+    return 1073741824
+
+action spi1() -> num:
+    return 1073819648
+
+action i2c1() -> num:
+    return 1073763328
+
+action can1() -> num:
+    return 1073783808
+
+action usart1() -> num:
+    return 1073811456
+
+action dma1() -> num:
+    return 1073872896
+
+action ram_base() -> num:
+    return 603979776

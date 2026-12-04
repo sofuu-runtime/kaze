@@ -79,23 +79,29 @@ action can_reg_rdhr(base) -> num:
     return (base + 444)
 
 # ---- bit fields -------------------------------------------------------
+# Bit numbers, not masks: the field table is stated once and can_bit_mask
+# derives the value a register write needs. A mask literal beside the number
+# is how the two tables drifted apart before.
 action can_bit_rqcp0() -> num:
-    return 1
+    return 0
 
 action can_bit_txok0() -> num:
-    return 2
-
-action can_bit_ide() -> num:
-    return 4
-
-action can_bit_rtr() -> num:
-    return 2
-
-action can_bit_txrq() -> num:
     return 1
 
+action can_bit_ide() -> num:
+    return 2
+
+action can_bit_rtr() -> num:
+    return 1
+
+action can_bit_txrq() -> num:
+    return 0
+
 action can_bit_rfom0() -> num:
-    return 32
+    return 5
+
+action can_bit_mask(n) -> num:
+    return (1 << n)
 
 action can_std_mask() -> num:
     return 2047
@@ -144,8 +150,8 @@ action can_ext(id, data) -> CanFrame:
 # carries the same bit and the decoder ignores it.
 action can_tir_of(frame: CanFrame) -> num:
     if (frame).extended == true:
-        return ((((frame).id >> 18) * 2097152) + ((frame).id % 262144 * 8) + can_bit_ide() + can_bit_txrq())
-    return (((frame).id % 2048 * 2097152) + can_bit_txrq())
+        return ((((frame).id >> 18) * 2097152) + ((frame).id % 262144 * 8) + can_bit_mask(can_bit_ide()) + can_bit_mask(can_bit_txrq()))
+    return (((frame).id % 2048 * 2097152) + can_bit_mask(can_bit_txrq()))
 
 action can_tdtr_of(frame: CanFrame) -> num:
     return ((frame).dlc % 16)
@@ -173,8 +179,8 @@ action can_data_word(data, first) -> num:
 # express "no data, but the DLC is the requested length", so saying so is
 # better than returning a frame whose data list lies about its length.
 action can_decode(tir, tdtr, tdlr, tdhr) -> CanFrame:
-    let ide = can_bit(tir, 2)
-    let rtr = can_bit(tir, 1)
+    let ide = can_bit(tir, can_bit_ide())
+    let rtr = can_bit(tir, can_bit_rtr())
     let dlc_code = (tdtr % 16)
     let dlc = dlc_code
     if dlc > 8:
@@ -231,11 +237,11 @@ action can_transmit(base, frame: CanFrame, spins) -> CanFrame:
     mmio_write32(can_reg_tdlr(base), can_data_word((frame).data, 0))
     mmio_write32(can_reg_tdhr(base), can_data_word((frame).data, 4))
     mmio_fence()
-    mmio_write32(can_reg_tsr(base), can_bit_rqcp0())
+    mmio_write32(can_reg_tsr(base), can_bit_mask(can_bit_rqcp0()))
     mmio_fence()
-    if can_wait_bit(base, 8, 0, spins) == 0:
+    if can_wait_bit(base, 8, can_bit_rqcp0(), spins) == 0:
         return can_failed("mailbox 0 did not complete within the bounded wait")
-    if can_bit(mmio_read32(can_reg_tsr(base)), 1) != 1:
+    if can_bit(mmio_read32(can_reg_tsr(base)), can_bit_txok0()) != 1:
         return can_failed("mailbox 0 completed with TXOK0 clear")
     return frame
 
@@ -244,7 +250,7 @@ action can_available(base) -> num:
     return (mmio_read32(can_reg_rf0r(base)) % 4)
 
 action can_release(base) -> num:
-    mmio_write32(can_reg_rf0r(base), can_bit_rfom0())
+    mmio_write32(can_reg_rf0r(base), can_bit_mask(can_bit_rfom0()))
     mmio_fence()
     return 0
 

@@ -90,15 +90,6 @@ action dma_cr_teie() -> num:
 action dma_cr_dir() -> num:
     return 16
 
-action dma_cr_circ() -> num:
-    return 256
-
-action dma_cr_pinc() -> num:
-    return 512
-
-action dma_cr_minc() -> num:
-    return 1024
-
 action dma_cr_size_8() -> num:
     return 0
 

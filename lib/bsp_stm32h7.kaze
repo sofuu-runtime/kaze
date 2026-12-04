@@ -1139,8 +1139,8 @@ action bsp_stm32h7_init() -> Stm32h7Init:
     let uart_brr = mmio_read32((uart + stm32h7_usart_brr()))
     let uart_cr1 = mmio_read32((uart + stm32h7_usart_cr1()))
     # 8. DMA1 stream 0 moves a three-byte greeting from the RAM window to the
-    # USART1 data register. EN|DIR(memory->peripheral)|MINC: the peripheral
-    # address does not advance, the memory pointer does.
+    # USART1 data register. EN|DIR(memory->peripheral): the peripheral address
+    # is fixed; the model advances the memory pointer without programming MINC.
     let dma = (board).base_dma
     let ram = stm32h7_ram()
     mmio_write8(ram, 83)
