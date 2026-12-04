@@ -682,10 +682,10 @@ action ir_lower_div(e: AstNode, g: IRGen, items, fallback) -> list:
     let name = "div_f64"
     if (e).name == "%":
         name = "mod_f64"
-    if (literal_ok == 1) or (fallback == ""):
-        # The C99 scalar path uses IEEE division directly when it has no
-        # `otherwise` value: divide(1, 0) prints inf there, and remainder 0
-        # prints NaN. The checker reports the missing fallback separately.
+    if literal_ok == 1:
+        # A proven non-zero literal needs no branch. A dynamic divisor with no
+        # fallback reaches the trap below: the earlier `or (fallback == "")`
+        # returned a bare division here and made the E_KAZE_DIV0 trap dead code.
         let r = ir_temp(g4)
         let g5 = ((r)[0] otherwise g4)
         let dst = ((r)[1] otherwise "")
@@ -765,9 +765,26 @@ action ir_lower_log(e: AstNode, g: IRGen, items) -> list:
     return [ir_fail(g1, ("E_KAZE_BACKEND_UNSUPPORTED: line " + ir_num_text((e).line) + ": log of a non-scalar value")), "", ""]
 
 action ir_math_name(name: text) -> num:
+    # Keep this in step with the C99 emitter's math table. floor/ceil/round were
+    # implemented there but missing here, which is the `floor` half of the known
+    # monolith failure.
     if (name == "sqrt") or (name == "sin") or (name == "cos") or (name == "tan") or (name == "atan2"):
         return 1
+    if (name == "floor") or (name == "ceil") or (name == "round"):
+        return 1
+    if (name == "abs") or (name == "min") or (name == "max"):
+        return 1
     return 0
+
+# Kaze's names are not all C's: abs/min/max lower to the f-prefixed libm calls.
+action ir_math_c_name(name: text) -> text:
+    if name == "abs":
+        return "fabs"
+    if name == "min":
+        return "fmin"
+    if name == "max":
+        return "fmax"
+    return name
 
 action ir_is_type_name(name: text) -> num:
     if len(name) == 0:
@@ -1138,7 +1155,7 @@ action ir_lower_call(e: AstNode, g: IRGen, items, want) -> list:
         let r2 = ir_temp(g1)
         let g2 = ((r2)[0] otherwise g1)
         let dst = ((r2)[1] otherwise "")
-        return [ir_emit(g2, ("rt:" + name), dst, "", "f64", ir_join_args(args)), dst, "f64"]
+        return [ir_emit(g2, ("rt:" + ir_math_c_name(name)), dst, "", "f64", ir_join_args(args)), dst, "f64"]
     let sig = ir_sig_find((g1).sigs, name)
     if len(sig) == 0:
         return [ir_fail(g1, ("E_KAZE_BACKEND_UNSUPPORTED: line " + ir_num_text((e).line) + ": call to '" + name + "' has no scalar implementation")), "", ""]
@@ -1644,7 +1661,17 @@ action ir_lower_stmt(s: AstNode, g: IRGen, items) -> list:
         let g12 = ir_emit(g11, "label", "", body_l, "", "")
         let bound = child_at(s, 2)
         let g13 = g12
-        if ((bound).val_str != "") and ((bound).val_str != "?"):
+        let bound_ok = 1
+        if ((bound).val_str == "") or ((bound).val_str == "?"):
+            bound_ok = 0
+        elif ir_is_digits((bound).val_str) == 0:
+            bound_ok = 0
+        if bound_ok == 0:
+            # A non-literal ceiling used to skip the trap silently and leave an
+            # unguarded loop. Refuse the lowering; the checker has already said
+            # E_KAZE_LOOP_UNBOUNDED, and this keeps emit-ir-c honest too.
+            g13 = ir_fail(g12, ("E_KAZE_LOOP_UNBOUNDED: line " + ir_num_text((s).line) + ": a bounded loop needs a whole-number literal ceiling"))
+        if bound_ok == 1:
             let ar = ir_temp(g13)
             let g14 = ((ar)[0] otherwise g13)
             let count = ((ar)[1] otherwise "")
@@ -1894,7 +1921,7 @@ action ir_render_phase(prog: AstNode) -> text:
                     # written as one: the list of names then grows in place instead
                     # of being copied once per routine.
                     let si = 0
-                    while si < len(seen) bounded 1000000:
+                    while si < len(seen) bounded 1000000000:
                         if ((seen)[si] otherwise "") == nm:
                             head += ("error: E_KAZE_IR_INVALID: duplicate routine '" + nm + "'\n")
                         si += 1
@@ -2133,7 +2160,9 @@ action ir_c_stmt(ins: IRInstr) -> text:
         if ty == "void":
             return ("    " + name + "(" + ir_c_call_args((ins).c) + ");\n")
         return ir_c_decl((ins).dst, ty, (name + "(" + ir_c_call_args((ins).c) + ")"))
-    return ("    /* IR: unhandled op " + op + " */\n")
+    # Refuse at C-compile time as well as at the command's exit status: this
+    # reference emitter does not implement the list/record/value op set.
+    return ("    #error \"E_KAZE_IR_UNHANDLED: " + op + "\"\n")
 
 action ir_prefix(s: text, p: text) -> num:
     if len(s) < len(p):
@@ -2260,6 +2289,26 @@ action ir_c_prelude() -> text:
     out += "    fprintf(stderr, \"%s\\n\", buf);\n"
     out += "}\n\n"
     return out
+
+action ir_text_has(s: text, needle: text) -> num:
+    let n = len(s)
+    let m = len(needle)
+    if m == 0:
+        return 1
+    let i = 0
+    while (i + m) <= n bounded 10000000000:
+        let hit = 1
+        let j = 0
+        while j < m bounded 1000:
+            if ((s)[(i + j)] otherwise character(1)) != ((needle)[j] otherwise character(2)):
+                hit = 0
+                j = m
+            else:
+                j += 1
+        if hit == 1:
+            return 1
+        i += 1
+    return 0
 
 action ir_emit_c(prog: IRProgram) -> text:
     let out = ir_c_prelude()

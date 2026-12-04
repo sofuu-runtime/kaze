@@ -38,7 +38,7 @@ action qbe_zero(t: text) -> text:
 action qbe_sanitize(n: text) -> text:
     let out = ""
     let i = 0
-    while i < len(n) bounded 1000000:
+    while i < len(n) bounded 1000000000:
         let ch = ((n)[i] otherwise "")
         if ((ch >= "a") and (ch <= "z")) or ((ch >= "A") and (ch <= "Z")) or ((ch >= "0") and (ch <= "9")) or (ch == "_"):
             out += ch
@@ -60,7 +60,7 @@ action qbe_short(out: text, original: text) -> text:
 action qbe_hash31(s: text, seed: num) -> num:
     let h = seed
     let i = 0
-    while i < len(s) bounded 1000000:
+    while i < len(s) bounded 1000000000:
         let ch = ((s)[i] otherwise "")
         h = (((h * 131) + code(ch)) & 2147483647)
         i += 1
@@ -90,7 +90,7 @@ action qbe_fn(name: text) -> text:
 action qbe_escape(s: text) -> text:
     let out = ""
     let i = 0
-    while i < len(s) bounded 1000000:
+    while i < len(s) bounded 1000000000:
         let ch = ((s)[i] otherwise "")
         if ch == "\"":
             out += "\\\""
@@ -173,7 +173,7 @@ action qbe_split_args(s: text) -> list:
     let out = []
     let cur = ""
     let i = 0
-    while i < len(s) bounded 1000000:
+    while i < len(s) bounded 1000000000:
         let c = ((s)[i] otherwise "")
         if c == " ":
             if cur != "":
@@ -189,7 +189,7 @@ action qbe_split_args(s: text) -> list:
 action qbe_arg_ty(part: text) -> text:
     let i = 0
     let n = len(part)
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         if ((part)[i] otherwise "") == ":":
             return qbe_ty(qbe_slice(part, 0, i))
         i += 1
@@ -198,7 +198,7 @@ action qbe_arg_ty(part: text) -> text:
 action qbe_arg_val(part: text) -> text:
     let i = 0
     let n = len(part)
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         if ((part)[i] otherwise "") == ":":
             return qbe_slice(part, (i + 1), n)
         i += 1
@@ -207,7 +207,7 @@ action qbe_arg_val(part: text) -> text:
 action qbe_slice(s: text, from, to) -> text:
     let out = ""
     let i = from
-    while i < to bounded 1000000:
+    while i < to bounded 1000000000:
         out += ((s)[i] otherwise "")
         i += 1
     return out
@@ -226,7 +226,9 @@ action qbe_slot_type(slots, name: text) -> text:
     for s in slots:
         if ((s)[0] otherwise "") == name:
             return ((s)[1] otherwise "f64")
-    return "f64"
+    # "" is the unknown sentinel. Defaulting to f64 typed an undeclared slot
+    # silently and let a store become a comment.
+    return ""
 
 action qbe_slots_with_params(f: IRFunc) -> list:
     let slots = []
@@ -241,35 +243,6 @@ action qbe_slots_with_params(f: IRFunc) -> list:
         if found == 0:
             slots += [[name, ((s)[1] otherwise "f64")]]
     return slots
-
-action qbe_op_ty(op: text) -> text:
-    if (op == "add_f64") or (op == "sub_f64") or (op == "mul_f64") or (op == "div_f64") or (op == "mod_f64"):
-        return "f64"
-    if (op == "add_i64") or (op == "sub_i64") or (op == "band_i64") or (op == "bor_i64") or (op == "bxor_i64") or (op == "shl_i64") or (op == "shr_i64"):
-        return "i64"
-    if (op == "cmp_eq_f64") or (op == "cmp_ne_f64") or (op == "cmp_lt_f64") or (op == "cmp_le_f64") or (op == "cmp_gt_f64") or (op == "cmp_ge_f64") or (op == "cmp_ge_i64"):
-        return "bool"
-    if (op == "and_bool") or (op == "or_bool") or (op == "not_bool"):
-        return "bool"
-    if (op == "i64_to_f64") or (op == "bool_to_f64"):
-        return "f64"
-    if (op == "f64_to_i64") or (op == "bool_to_i64"):
-        return "i64"
-    if (op == "f64_to_bool") or (op == "i64_to_bool"):
-        return "bool"
-    if (op == "val_from_f64") or (op == "val_from_bool") or (op == "val_from_str") or (op == "list_new") or (op == "val_add") or (op == "val_add_own") or (op == "val_index") or (op == "val_index_fb") or (op == "val_field") or (op == "iter_at"):
-        return "val"
-    if (op == "val_to_f64") or (op == "val_len") or (op == "len_str"):
-        return "f64"
-    if op == "record_new":
-        return "val"
-    if (op == "val_to_bool") or (op == "val_eq") or (op == "val_ne") or (op == "val_lt") or (op == "val_le") or (op == "val_gt") or (op == "val_ge"):
-        return "bool"
-    if op == "val_to_str":
-        return "str"
-    if op == "iter_len":
-        return "i64"
-    return ""
 
 action qbe_stmt(ins: IRInstr, slots, msgs, strs, uid, fret) -> text:
     let op = (ins).op
@@ -302,11 +275,13 @@ action qbe_stmt(ins: IRInstr, slots, msgs, strs, uid, fret) -> text:
         return ("    call $kaze_native_alert_val(l " + a + ")\n")
     if op == "load":
         let ty = qbe_slot_type(slots, a)
+        if qbe_ty(ty) == "":
+            return ("E_KAZE_QBE_UNKNOWN_SLOT: load from undeclared slot '" + a + "'\n")
         return ("    " + d + " =" + qbe_ty(ty) + " load" + qbe_ty(ty) + " " + qbe_slot(a) + "\n")
     if op == "store":
         let ty = qbe_slot_type(slots, a)
         if qbe_ty(ty) == "":
-            return "    # QBE: unit store\n"
+            return ("E_KAZE_QBE_UNKNOWN_SLOT: store to undeclared slot '" + a + "'\n")
         return ("    store" + qbe_ty(ty) + " " + b + ", " + qbe_slot(a) + "\n")
     if op == "copy":
         return ("    " + d + " =" + qbe_ty(b) + " copy " + a + "\n")
@@ -627,7 +602,6 @@ action emit_qbe_phase(prog: AstNode) -> text:
     # the expensive tables are never built for an error path -- which is the path
     # this command is on today.
     let errs = ""
-    let seen = []
     for item in items:
         if (item).kind == "ACTION":
             let skip = 0
@@ -642,16 +616,16 @@ action emit_qbe_phase(prog: AstNode) -> text:
                 scratch_end()
                 for e in ((r)[1] otherwise []):
                     errs += (e + "\n")
+                # Duplicate actions are refused by the checker now. The slot
+                # table is still validated here: qbe_slot_type returns "" for a
+                # name the lowering never declared, and the back end must not
+                # guess a type or drop the instruction.
                 for f in ((r)[0] otherwise []):
-                    let nm = (qbe_func_name(f) + "")
-                    # An index read cannot keep the buffer, so the duplicate scan
-                    # is written as one and the list grows in place.
-                    let si = 0
-                    while si < len(seen) bounded 1000000:
-                        if ((seen)[si] otherwise "") == nm:
-                            errs += ("E_KAZE_IR_INVALID: duplicate routine '" + nm + "'\n")
-                        si += 1
-                    seen += [nm]
+                    let sl = qbe_slots_with_params(f)
+                    for ins in (f).body:
+                        if ((ins).op == "load") or ((ins).op == "store"):
+                            if qbe_slot_type(sl, (ins).a) == "":
+                                errs += ("E_KAZE_QBE_UNKNOWN_SLOT: " + (ins).op + " on undeclared slot '" + (ins).a + "'\n")
     if len(errs) > 0:
         return errs
     # Pass two: the data tables every function refers to, in first-appearance

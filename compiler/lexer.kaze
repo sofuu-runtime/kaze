@@ -46,7 +46,9 @@ action tokenize(src):
     let col = 1
     let bracket_depth = 0
     let indent_stack = [0]
-    while i < len bounded 1000000:
+    # The ceiling is fuel, not a source limit: a 1 MB source needs more than a
+    # million token steps on its own, and the old bound aborted the compiler.
+    while i < len bounded 100000000000:
         let c = ((src)[i] otherwise " ")
         # 1. Skip spaces and tabs
         if (c == " ") or (c == "\t"):
@@ -55,7 +57,7 @@ action tokenize(src):
         # 2. Comments
 
         elif c == "#":
-            while (i < len) and (((src)[i] otherwise " ") != "\n") bounded 1000000:
+            while (i < len) and (((src)[i] otherwise " ") != "\n") bounded 1000000000:
                 i += 1
         # The newline itself will be processed next
 
@@ -68,7 +70,7 @@ action tokenize(src):
             col = 1
             # Count leading spaces on the next line
             let spaces = 0
-            while (i < len) and (((src)[i] otherwise "x") == " ") bounded 1000000:
+            while (i < len) and (((src)[i] otherwise "x") == " ") bounded 1000000000:
                 spaces += 1
                 i += 1
                 col += 1
@@ -104,7 +106,7 @@ action tokenize(src):
             col += 1
             let text = ""
             let escaped = 0
-            while (i < len) and (((src)[i] otherwise "\"") != "\"") bounded 1000000:
+            while (i < len) and (((src)[i] otherwise "\"") != "\"") bounded 1000000000:
                 if (src)[i] == "\\":
                     # The first escape turns the literal into text that has to be
                     # built; everything before it is still a window.
@@ -146,7 +148,7 @@ action tokenize(src):
             let start = i
             let dots = 0
             let bad = 0
-            while (i < len) and ((is_digit(((src)[i] otherwise "x")) == 1) or (((src)[i] otherwise "x") == ".")) bounded 1000000:
+            while (i < len) and ((is_digit(((src)[i] otherwise "x")) == 1) or (((src)[i] otherwise "x") == ".")) bounded 1000000000:
                 if ((src)[i] otherwise "x") == ".":
                     if dots == 1:
                         # A second decimal point is malformed. Keep scanning so
@@ -164,7 +166,7 @@ action tokenize(src):
                 # spelling. A fraction keeps its leading zero (0.5, not .5).
                 let z = 0
                 if dots == 0:
-                    while ((z + 1) < len(text)) and (((text)[z] otherwise "x") == "0") bounded 1000000:
+                    while ((z + 1) < len(text)) and (((text)[z] otherwise "x") == "0") bounded 1000000000:
                         z += 1
                 if z > 0:
                     token_push_text(meta, lens, strs, "NUM", slice(text, z, len(text)), line, start)
@@ -174,7 +176,7 @@ action tokenize(src):
 
         elif is_alpha(c) == 1:
             let start = i
-            while (i < len) and (is_alphanumeric(((src)[i] otherwise "x")) == 1) bounded 1000000:
+            while (i < len) and (is_alphanumeric(((src)[i] otherwise "x")) == 1) bounded 1000000000:
                 i += 1
                 col += 1
             token_push(meta, lens, "IDENT", slice(src, start, i), line, start)

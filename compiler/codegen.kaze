@@ -138,6 +138,7 @@ action get_c_runtime_header():
     h += "    if (p == NULL) {\n"
     h += "        kaze_trap(KAZE_ERR_OOM, \"the arena is full; raise KAZE_ARENA_BYTES\");\n"
     h += "        KZ_EXIT(70);\n"
+    h += "        return NULL;\n"
     h += "    }\n"
     h += "    uintptr_t u = (uintptr_t)p;\n"
     h += "    if (kz_alloc_home == &kz_arena) {\n"
@@ -1010,6 +1011,22 @@ action get_c_runtime_header():
     h += "    if (y == 0.0) { kaze_trap(KAZE_ERR_DIV0, \"remainder by zero\"); KZ_EXIT(70); }\n"
     h += "    return kz_num(fmod(x, y));\n"
     h += "}\n"
+    h += "/* Eager forms for an unstable divisor: each argument is evaluated once. */\n"
+    h += "KZ_MAYBE_UNUSED static inline double kz_sfb_div(double a, double b, double fb) { return b != 0.0 ? a / b : fb; }\n"
+    h += "KZ_MAYBE_UNUSED static inline double kz_sfb_mod(double a, double b, double fb) { return b != 0.0 ? fmod(a, b) : fb; }\n"
+    # The scalar path must trap exactly where kz_div/kz_mod do; unboxing is an
+    # optimisation, not a change of numeric semantics. Native and IR already
+    # route through the checked runtime, so a bare C division made the same
+    # program print inf through emit-c and exit 70 through emit-qbe.
+    h += "KZ_MAYBE_UNUSED static inline double kz_sdiv(double a, double b) {\n"
+    h += "    kaze_float_t out = 0.0;\n"
+    h += "    if (!kaze_float_div_checked((kaze_float_t)a, (kaze_float_t)b, &out)) { kaze_trap(KAZE_ERR_DIV0, \"division by zero\"); KZ_EXIT(70); }\n"
+    h += "    return (double)out;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static inline double kz_smod(double a, double b) {\n"
+    h += "    if (b == 0.0) { kaze_trap(KAZE_ERR_DIV0, \"remainder by zero\"); KZ_EXIT(70); }\n"
+    h += "    return fmod(a, b);\n"
+    h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_not(KzValue a) { return kz_bool(!kz_is_truthy(a)); }\n\n"
     h += "/* Order two strings by their windows, not by whatever follows them. */\n"
     h += "KZ_MAYBE_UNUSED static inline int kz_str_cmp(const char* a, size_t la, const char* b, size_t lb) {\n"
@@ -1070,6 +1087,7 @@ action get_c_runtime_header():
     h += "       else would make a guard clause fall through instead of refusing. */\n"
     h += "    kaze_trap(KAZE_ERR_TYPE, \"length of does not apply to this value\");\n"
     h += "    KZ_EXIT(70);\n"
+    h += "    return kz_nil();\n"
     h += "}\n\n"
     h += "/* Indexing a string yields one character, and the lexers, parsers and scanners\n"
     h += "   of every program ask for one per byte. Allocating a header and a two-byte\n"
@@ -1194,6 +1212,7 @@ action get_c_runtime_header():
     h += "    if (v.kind == KZ_VAL_NIL) {\n"
     h += "        fprintf(stderr, \"E_KAZE_PARAM: parameter '%s' of '%s' is declared as %s and has no value; provide --arg %s=<value>, the environment variable AGENT_%s, or \\\"%s\\\" in the config file\\n\", name, routine, ty, name, name, name);\n"
     h += "        KZ_EXIT(2);\n"
+    h += "        return kz_nil();\n"
     h += "    }\n"
     h += "    if (wants_text) return (v.kind == KZ_VAL_STR) ? v : kz_str(kz_to_string(v));\n"
     h += "    if (wants_bool) {\n"
@@ -1212,6 +1231,7 @@ action get_c_runtime_header():
     h += "    }\n"
     h += "    fprintf(stderr, \"E_KAZE_PARAM: parameter '%s' of '%s' is declared as %s but the value given is not one\\n\", name, routine, ty);\n"
     h += "    KZ_EXIT(2);\n"
+    h += "    return kz_nil();\n"
     h += "}\n\n"
     h += "/* CLI text resolution and the argv table it reads. Both the tensor/model\n"
     h += " * builtins and cli_text use it, so it lives in the base runtime header. */\n"
@@ -1513,12 +1533,14 @@ action get_c_runtime_header():
     h += "    if (kz_sitl_enabled() == 1) return kz_sitl_field(family, field);\n"
     h += "    fprintf(stderr, \"E_CAP_MISSING: the native emitter has no host for %s.%s\\n\", family, field);\n"
     h += "    KZ_EXIT(70);\n"
+    h += "    return kz_nil();\n"
     h += "}\n\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_cap_call(const char* recv, const char* op, int n, KzValue* args) {\n"
     h += "    if (kz_sitl_enabled() == 1) return kz_sitl_call(recv, op, n, args);\n"
     h += "    (void)n; (void)args;\n"
     h += "    fprintf(stderr, \"E_CAP_MISSING: the native emitter has no host for %s.%s\\n\", recv, op);\n"
     h += "    KZ_EXIT(70);\n"
+    h += "    return kz_nil();\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline void kz_builtin_alert(KzValue msg) { fprintf(stderr, \"[alert] %s\\n\", kz_to_string(msg)); }\n"
     return h
@@ -1532,7 +1554,7 @@ action escape_c_str(s):
     let res = "\""
     let len = len(s)
     let i = 0
-    while i < len bounded 1000000:
+    while i < len bounded 1000000000:
         let c = ((s)[i] otherwise "x")
         if c == "\\":
             res += "\\\\"
@@ -2259,6 +2281,12 @@ action collect_guards(n: AstNode, out, depth) -> list:
     if depth < 60:
         if (n).kind == "WHILE":
             acc += [("_kz_loop_l" + (n).line)]
+        if (n).kind == "REPEAT":
+            # The repeat counter and its end are entry-initialised locals. A
+            # resume jumps past that initialiser, so both are frame state just
+            # like a while guard.
+            acc += [("_kz_rep" + (n).line)]
+            acc += [("_kz_rep" + (n).line + "_end")]
         for c in (n).children:
             acc = collect_guards(c, acc, (depth + 1))
     return acc
@@ -2378,7 +2406,14 @@ action emit_c_stmt_inner(stmt: AstNode, ind, fx: EmitFx):
         return (ind + "continue;\n")
     if k == "REPEAT":
         let loop_id = ("_kz_rep" + (stmt).line)
-        let out = (ind + "for (long long " + loop_id + " = 0, " + loop_id + "_end = (long long)kz_to_num(" + emit_c_expr(child_at(stmt, 0)) + "); " + loop_id + " < " + loop_id + "_end; " + loop_id + "++) {\n")
+        let out = ""
+        if (fx).fiber == 1:
+            # Do not redeclare the counter: fx_restore already declared it and
+            # filled it from the frame. Only entering at the loop head resets it.
+            out = (ind + loop_id + "_end = (long long)kz_to_num(" + emit_c_expr(child_at(stmt, 0)) + ");\n")
+            out += (ind + "for (" + loop_id + " = 0; " + loop_id + " < " + loop_id + "_end; " + loop_id + "++) {\n")
+        else:
+            out = (ind + "for (long long " + loop_id + " = 0, " + loop_id + "_end = (long long)kz_to_num(" + emit_c_expr(child_at(stmt, 0)) + "); " + loop_id + " < " + loop_id + "_end; " + loop_id + "++) {\n")
         for s in (child_at(stmt, 1)).children:
             out += emit_c_stmt(s, (ind + "    "), fx)
         out = (out + ind + "}\n")
@@ -2533,7 +2568,7 @@ action find_named(items, name):
     let i = 0
     let len = len(items)
     let found = none_node()
-    while i < len bounded 1000000:
+    while i < len bounded 1000000000:
         let it = node_at(items, i)
         if (it).name == name:
             found = it
@@ -3200,7 +3235,10 @@ action elidable_names(items: list) -> list:
             for c in (ctr).children:
                 if ((c).kind == "CONTRACT") and ((c).name == "requires"):
                     clauses += [c]
-            if len(clauses) > 0:
+            if (len(clauses) > 0) and (item_is_pub(it) == 0):
+                # A public routine is a unit boundary: the host, not this
+                # program, supplies its arguments, so in-program call sites
+                # cannot prove its preconditions away.
                 if all_calls_proved((it).name, items, params, clauses) == 1:
                     out += [(it).name]
     return out
@@ -4341,12 +4379,21 @@ action scalar_c_expr(e: AstNode, env: list) -> text:
     if k == "FALLBACK":
         let inner = child_at(e, 0)
         if ((inner).kind == "BIN") and (((inner).name == "/") or ((inner).name == "%")):
-            let a = scalar_c_expr(child_at(inner, 0), env)
-            let b = scalar_c_expr(child_at(inner, 1), env)
+            let a_node = child_at(inner, 0)
+            let b_node = child_at(inner, 1)
+            let a = scalar_c_expr(a_node, env)
+            let b = scalar_c_expr(b_node, env)
             let fb = scalar_c_expr(child_at(e, 1), env)
+            if (c_expr_stable(a_node) == 1) and (c_expr_stable(b_node) == 1):
+                if (inner).name == "%":
+                    return ("(((" + b + ") != 0.0) ? fmod((" + a + "), (" + b + ")) : (" + fb + "))")
+                return ("(((" + b + ") != 0.0) ? ((" + a + ") / (" + b + ")) : (" + fb + "))")
+            # An unstable operand would be evaluated twice by the conditional
+            # (once in the test, once in the arm). The eager helper evaluates
+            # each argument exactly once, as the boxed kz_fb_div path does.
             if (inner).name == "%":
-                return ("(((" + b + ") != 0.0) ? fmod((" + a + "), (" + b + ")) : (" + fb + "))")
-            return ("(((" + b + ") != 0.0) ? ((" + a + ") / (" + b + ")) : (" + fb + "))")
+                return ("kz_sfb_mod(" + a + ", " + b + ", " + fb + ")")
+            return ("kz_sfb_div(" + a + ", " + b + ", " + fb + ")")
         return scalar_c_expr(inner, env)
     if k == "BIN":
         let op = (e).name
@@ -4373,9 +4420,10 @@ action scalar_c_expr(e: AstNode, env: list) -> text:
         if op == "*":
             return ("((" + l2 + ") * (" + r2 + "))")
         if op == "/":
-            return ("(((double)(" + l + ")) / ((double)(" + r + ")))")
+            # kz_sdiv evaluates each operand once and traps like kz_div.
+            return ("kz_sdiv((double)(" + l + "), (double)(" + r + "))")
         if op == "%":
-            return ("fmod((double)(" + l + "), (double)(" + r + "))")
+            return ("kz_smod((double)(" + l + "), (double)(" + r + "))")
         if (op == "&") or (op == "|") or (op == "^") or (op == "<<") or (op == ">>"):
             let ib = (scalar_expr_type(e, env, []) == "int")
             let body = ""

@@ -745,7 +745,9 @@ action tokenize(src):
     let col = 1
     let bracket_depth = 0
     let indent_stack = [0]
-    while i < len bounded 1000000:
+    # The ceiling is fuel, not a source limit: a 1 MB source needs more than a
+    # million token steps on its own, and the old bound aborted the compiler.
+    while i < len bounded 100000000000:
         let c = ((src)[i] otherwise " ")
         # 1. Skip spaces and tabs
         if (c == " ") or (c == "\t"):
@@ -754,7 +756,7 @@ action tokenize(src):
         # 2. Comments
 
         elif c == "#":
-            while (i < len) and (((src)[i] otherwise " ") != "\n") bounded 1000000:
+            while (i < len) and (((src)[i] otherwise " ") != "\n") bounded 1000000000:
                 i += 1
         # The newline itself will be processed next
 
@@ -767,7 +769,7 @@ action tokenize(src):
             col = 1
             # Count leading spaces on the next line
             let spaces = 0
-            while (i < len) and (((src)[i] otherwise "x") == " ") bounded 1000000:
+            while (i < len) and (((src)[i] otherwise "x") == " ") bounded 1000000000:
                 spaces += 1
                 i += 1
                 col += 1
@@ -803,7 +805,7 @@ action tokenize(src):
             col += 1
             let text = ""
             let escaped = 0
-            while (i < len) and (((src)[i] otherwise "\"") != "\"") bounded 1000000:
+            while (i < len) and (((src)[i] otherwise "\"") != "\"") bounded 1000000000:
                 if (src)[i] == "\\":
                     # The first escape turns the literal into text that has to be
                     # built; everything before it is still a window.
@@ -845,7 +847,7 @@ action tokenize(src):
             let start = i
             let dots = 0
             let bad = 0
-            while (i < len) and ((is_digit(((src)[i] otherwise "x")) == 1) or (((src)[i] otherwise "x") == ".")) bounded 1000000:
+            while (i < len) and ((is_digit(((src)[i] otherwise "x")) == 1) or (((src)[i] otherwise "x") == ".")) bounded 1000000000:
                 if ((src)[i] otherwise "x") == ".":
                     if dots == 1:
                         # A second decimal point is malformed. Keep scanning so
@@ -863,7 +865,7 @@ action tokenize(src):
                 # spelling. A fraction keeps its leading zero (0.5, not .5).
                 let z = 0
                 if dots == 0:
-                    while ((z + 1) < len(text)) and (((text)[z] otherwise "x") == "0") bounded 1000000:
+                    while ((z + 1) < len(text)) and (((text)[z] otherwise "x") == "0") bounded 1000000000:
                         z += 1
                 if z > 0:
                     token_push_text(meta, lens, strs, "NUM", slice(text, z, len(text)), line, start)
@@ -873,7 +875,7 @@ action tokenize(src):
 
         elif is_alpha(c) == 1:
             let start = i
-            while (i < len) and (is_alphanumeric(((src)[i] otherwise "x")) == 1) bounded 1000000:
+            while (i < len) and (is_alphanumeric(((src)[i] otherwise "x")) == 1) bounded 1000000000:
                 i += 1
                 col += 1
             token_push(meta, lens, "IDENT", slice(src, start, i), line, start)
@@ -960,7 +962,7 @@ action at_end(tokens: TokenStream, pos):
 action skip_nl(tokens: TokenStream, pos):
     let p = pos
     let len = tok_count(tokens)
-    while (p < len) and (tok_kind(tokens, p) == "NEWLINE") bounded 1000000:
+    while (p < len) and (tok_kind(tokens, p) == "NEWLINE") bounded 100000000000:
         p += 1
     return p
 
@@ -970,7 +972,7 @@ action skip_noise(tokens: TokenStream, pos):
     let p = pos
     let len = tok_count(tokens)
     let moving = 1
-    while (moving == 1) and (p < len) bounded 1000000:
+    while (moving == 1) and (p < len) bounded 100000000000:
         let k = tok_kind(tokens, p)
         if (k == "NEWLINE") or (k == "INDENT") or (k == "DEDENT"):
             p += 1
@@ -1054,7 +1056,7 @@ action parse_binary(tokens: TokenStream, pos, minp) -> list:
     let node = r
     let p = rp
     let done = 0
-    while done == 0 bounded 1000000:
+    while done == 0 bounded 100000000000:
         let prec = bin_prec(tokens, p)
         if prec < minp:
             # x between low and high is a single comparison node, so the formatter
@@ -1182,7 +1184,7 @@ action parse_postfix(tokens: TokenStream, pos):
     let node = r
     let p = rp
     let done = 0
-    while done == 0 bounded 1000000:
+    while done == 0 bounded 100000000000:
         if is_sym(tokens, p, "."):
             node = make_field(node, tok_text(tokens, (p + 1)), tok_line(tokens, (p + 1)))
             p += 2
@@ -1458,7 +1460,7 @@ action parse_list_literal(tokens: TokenStream, pos):
     let items = []
     let p = (pos + 1)
     let done = 0
-    while done == 0 bounded 1000000:
+    while done == 0 bounded 100000000000:
         p = skip_noise(tokens, p)
         if is_sym(tokens, p, "]"):
             p += 1
@@ -1481,7 +1483,7 @@ action parse_call_args(tokens: TokenStream, pos):
     let args = []
     let p = pos
     let done = 0
-    while done == 0 bounded 1000000:
+    while done == 0 bounded 100000000000:
         p = skip_noise(tokens, p)
         if is_sym(tokens, p, ")"):
             p += 1
@@ -1518,7 +1520,7 @@ action parse_block(tokens: TokenStream, pos):
     if is_kind(tokens, p, "INDENT"):
         p += 1
         let done = 0
-        while done == 0 bounded 1000000:
+        while done == 0 bounded 100000000000:
             p = skip_nl(tokens, p)
             let k = tok_kind(tokens, p)
             if k == "DEDENT":
@@ -1613,9 +1615,11 @@ action parse_guard_exit(tokens: TokenStream, pos):
         vbuf_clear((tokens).work)
         vbuf_add((tokens).work, (pos + 1))
         return make_continue(tok_line(tokens, pos))
+    # Anything else is not a legal guard exit. Defaulting to break made a block
+    # run unconditionally; keep the node but say it is unreadable.
     vbuf_clear((tokens).work)
     vbuf_add((tokens).work, (pos + 1))
-    return make_break(tok_line(tokens, pos))
+    return make_node("UNKNOWN_STMT", "", "the guard exit must be a return, break or continue", 0, [], tok_line(tokens, pos))
 
 action parse_stmt(tokens: TokenStream, pos):
     recursion bounded 200
@@ -2050,7 +2054,7 @@ action parse_routine_body(tokens: TokenStream, pos):
         p += 1
         let seen = 0
         let done = 0
-        while done == 0 bounded 1000000:
+        while done == 0 bounded 100000000000:
             p = skip_nl(tokens, p)
             let k = tok_kind(tokens, p)
             let w = tok_text(tokens, p)
@@ -2242,6 +2246,10 @@ action parse_params(tokens: TokenStream, pos):
                 out += [make_param(nm, ty, defaults, tok_line(tokens, p))]
                 p = q
             else:
+                # Skipping the token made the declared arity disagree with the
+                # source without a word. Record a sentinel so parse_routine can
+                # refuse the declaration instead of silently dropping a name.
+                out += [make_node("UNKNOWN_PARAM", "", "the parameter list holds a token that is not a name", 0, [], tok_line(tokens, p))]
                 p += 1
             if is_sym(tokens, p, ","):
                 p += 1
@@ -2262,6 +2270,9 @@ action parse_routine(tokens: TokenStream, pos):
         let prp = vbuf_at((tokens).work, 0)
         params = pr
         p = prp
+        for pp in pr:
+            if (pp).kind == "UNKNOWN_PARAM":
+                bad_params = 1
         if (tok_text(tokens, (p - 1)) != ")"):
             bad_params = 1
     let result = ""
@@ -2274,7 +2285,15 @@ action parse_routine(tokens: TokenStream, pos):
         p += 1
     let br = parse_routine_body(tokens, p)
     if bad_params == 1:
-        return [make_node("UNKNOWN_ITEM", name, "unclosed '(' in parameter list", 0, [none_node(), none_node(), make_node("BLOCK", "", "", 0, [], l)], l), (br)[2]]
+        # The success path writes the work position before returning; this path
+        # used to leave the position parse_params left behind, so parse_program
+        # resumed inside the broken parameter list.
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, (br)[2])
+        # Return the item itself, not [item, position]: every caller appends the
+        # return value to `items`, and a two-element list there had no `.name`,
+        # so the checker trapped on it instead of reporting this diagnostic.
+        return make_node("UNKNOWN_ITEM", name, "the parameter list is malformed", 0, [none_node(), none_node(), make_node("BLOCK", "", "", 0, [], l)], l)
     let params_node = make_node("PARAMS", "", "", 0, params, l)
     let contracts_node = make_node("CONTRACTS", "", "", 0, (br)[0], l)
     vbuf_clear((tokens).work)
@@ -2452,7 +2471,7 @@ action parse_program(tokens: TokenStream):
     let len = tok_count(tokens)
     let pdepth = 0
     let di = 0
-    while di < len bounded 1000000:
+    while di < len bounded 100000000000:
         if ((tok_kind(tokens, di) == "SYM") and ((tok_text(tokens, di) == "(") or (tok_text(tokens, di) == "["))):
             pdepth += 1
             if pdepth > 256:
@@ -2461,7 +2480,7 @@ action parse_program(tokens: TokenStream):
             pdepth -= 1
         di += 1
     let done = 0
-    while (done == 0) and (p < len) bounded 1000000:
+    while (done == 0) and (p < len) bounded 100000000000:
         p = skip_noise(tokens, p)
         if p >= len:
             done = 1
@@ -2609,7 +2628,7 @@ action list_has(items, want):
     let i = 0
     let len = len(items)
     let found = 0
-    while (i < len) and (found == 0) bounded 1000000:
+    while (i < len) and (found == 0) bounded 1000000000:
         let cur = ((items)[i] otherwise "")
         if cur == want:
             found = 1
@@ -2751,7 +2770,10 @@ action pure_builtin(name):
         return 1
     if (name == "abs") or (name == "min") or (name == "max") or (name == "floor") or (name == "ceil") or (name == "round"):
         return 1
-    if (name == "vector") or (name == "link_lost") or (name == "length"):
+    # `length` is not a call: `length of xs` parses to a LEN node. Listing it
+    # here let `length(xs)` pass the checker and emit kaze_fn_length, which no
+    # translation unit defines.
+    if (name == "vector") or (name == "link_lost"):
         return 1
     if name == "channel":
         return 1
@@ -2932,6 +2954,19 @@ action constant_value(e: AstNode):
 
 # A non-zero literal divisor is provably safe: 4, 4.0, but not 0.
 action nonzero_literal(e: AstNode):
+    recursion bounded 64
+    # A unary minus parses as 0 - x, so -4 is a BIN, not a NUM. Looking through
+    # it is what lets `10 / -4` prove its divisor instead of being refused.
+    if (e).kind == "BIN":
+        if (e).name != "-":
+            return 0
+        let l = child_at(e, 0)
+        let r = child_at(e, 1)
+        if ((l).kind != "NUM") or ((r).kind != "NUM"):
+            return 0
+        if text_to_num((l).val_str) != 0:
+            return 0
+        return nonzero_literal(r)
     if (e).kind != "NUM":
         return 0
     let v = text_to_num((e).val_str)
@@ -2976,7 +3011,7 @@ action routine_named(items, name):
     let i = 0
     let len = len(items)
     let found = none_node()
-    while i < len bounded 1000000:
+    while i < len bounded 1000000000:
         let it = node_at(items, i)
         if (it).name == name:
             found = it
@@ -2987,7 +3022,7 @@ action record_named(items, name):
     let i = 0
     let len = len(items)
     let found = 0
-    while i < len bounded 1000000:
+    while i < len bounded 1000000000:
         let it = node_at(items, i)
         if ((it).name == name) and ((it).kind == "RECORD"):
             found = 1
@@ -3385,6 +3420,8 @@ action check_stmt(s: AstNode, names, facts, items, needs, open, diags):
             let exit_stmt = child_at(s, 1)
             if ((exit_stmt).kind == "RETURN") and (len((exit_stmt).children) > 0):
                 out = check_expr(child_at(exit_stmt, 0), names, facts, items, needs, open, out)
+            if ((exit_stmt).kind != "RETURN") and ((exit_stmt).kind != "BREAK") and ((exit_stmt).kind != "CONTINUE"):
+                out += [diag("E_KAZE_PARSE", (s).line, "the guard exit must be a return, break or continue")]
         return out
     if (k == "BREAK") or (k == "CONTINUE"):
         return diags
@@ -3440,6 +3477,27 @@ action check_stmt(s: AstNode, names, facts, items, needs, open, diags):
         return out
     return diags
 
+# A fact is "kind:key:value" with one or two keys. The name being assigned is
+# compared against both keys, because `lt:i:xs` mentions the index and the
+# collection and assigning either one invalidates it.
+action fact_part(f: text, want) -> text:
+    let part = 0
+    let cur = ""
+    let i = 0
+    while i <= len(f) bounded 10000:
+        let c = ""
+        if i < len(f):
+            c = ts_char(f, i)
+        if (i == len(f)) or (c == ":"):
+            if part == want:
+                return cur
+            part += 1
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    return ""
+
 action check_stmts(stmts, names, facts, items, needs, open, diags):
     recursion bounded 200
     let i = 0
@@ -3447,7 +3505,7 @@ action check_stmts(stmts, names, facts, items, needs, open, diags):
     let cur_names = names
     let cur_facts = facts
     let out = diags
-    while i < len bounded 1000000:
+    while i < len bounded 1000000000:
         let s = node_at(stmts, i)
         out = check_stmt(s, cur_names, cur_facts, items, needs, open, out)
         if (s).kind == "LET":
@@ -3466,6 +3524,15 @@ action check_stmts(stmts, names, facts, items, needs, open, diags):
                 let ck2 = key_of(child_at(v2, 0))
                 if ck2 != "":
                     cur_facts += [("alias:" + (s).name + ":" + ck2)]
+        if (s).kind == "SET":
+            # A rebinding invalidates every length and alias fact that names the
+            # assigned variable, or in the collection position. Keeping them
+            # let the bounds proof outlive the value it described.
+            let kept = []
+            for f in cur_facts:
+                if (fact_part(f, 1) != (s).name) and (fact_part(f, 2) != (s).name):
+                    kept += [f]
+            cur_facts = kept
         if (s).kind == "GUARD":
             cur_facts += facts_from_cond(child_at(s, 0), cur_facts)
         i += 1
@@ -3488,7 +3555,7 @@ action calls_in_expr(e: AstNode, out):
     # were never reached and the walk saw exactly one node.)
     let cursor = 0
     let limit = len(stack)
-    while cursor < limit bounded 10000000:
+    while cursor < limit bounded 10000000000:
         let n = ((stack)[cursor] otherwise none_node())
         cursor += 1
         if (n).kind == "CALL":
@@ -3511,6 +3578,11 @@ action calls_in_stmt_blocks(s: AstNode, out):
         acc = calls_in_stmts(kids_of(child_at(s, 1)), acc)
     if (s).kind == "PARALLEL_FOR":
         acc = calls_in_stmts(kids_of(child_at(s, 1)), acc)
+    if (s).kind == "REPEAT":
+        # A repeat body is a statement block like any other. Scanning every
+        # other block kind but this one made a recursive call behind a repeat
+        # invisible to the recursion rule.
+        acc = calls_in_stmts(kids_of(child_at(s, 1)), acc)
     if (s).kind == "TRY":
         acc = calls_in_stmts(kids_of(child_at(s, 0)), acc)
         acc = calls_in_stmts(kids_of(child_at(s, 1)), acc)
@@ -3521,7 +3593,7 @@ action calls_in_stmts(stmts, out):
     let acc = out
     let i = 0
     let len = len(stmts)
-    while i < len bounded 1000000:
+    while i < len bounded 1000000000:
         let s = node_at(stmts, i)
         acc = calls_in_expr(s, acc)
         acc = calls_in_stmt_blocks(s, acc)
@@ -3542,7 +3614,7 @@ action routine_names(items):
 action index_of(names, name):
     let i = 0
     let len = len(names)
-    while i < len bounded 1000000:
+    while i < len bounded 1000000000:
         if ((names)[i] otherwise "") == name:
             return i
         i += 1
@@ -3565,7 +3637,7 @@ action neighbours(froms, tos, idx):
     let out = []
     let i = 0
     let len = len(froms)
-    while i < len bounded 1000000:
+    while i < len bounded 1000000000:
         if ((froms)[i] otherwise (0 - 1)) == idx:
             out += [((tos)[i] otherwise (0 - 1))]
         i += 1
@@ -3966,22 +4038,19 @@ action is_num_text(s: text) -> num:
 
 action num_text_of(i: num) -> text:
     # Small non-negative integers only (ranks, literal dims, error text). Kaze
-    # numbers are floats, so //-style truncation is done by repeated subtraction.
+    # numbers are floats, so the digit is extracted with floor division rather
+    # than repeated subtraction: the subtraction form needed one iteration per
+    # ten and trapped E_KAZE_LOOP_BOUND at 10000.
     if i <= 0:
         return "0"
     let n = i
     let out = ""
-    let guard = 0
-    while n > 0 bounded 1000:
-        let q = 0
-        let rem = n
-        while rem >= 10 bounded 1000:
-            rem -= 10
-            q += 1
+    while n > 0 bounded 400:
+        let q = floor((n / 10))
+        let rem = (n - (q * 10))
         let ch = ts_char("0123456789", rem)
         out = (ch + out)
         n = q
-        guard += 1
     return out
 
 # Parses "tensor<f32,[2,3]>" / "tensor<f16,[B,D]>" into ["tensor","2","3"].
@@ -4656,7 +4725,7 @@ action collect_call_names(items: list) -> list:
         stack += [item]
     let cursor = 0
     let limit = len(stack)
-    while cursor < limit bounded 10000000:
+    while cursor < limit bounded 10000000000:
         let n = ((stack)[cursor] otherwise none_node())
         cursor += 1
         if (n).kind == "CALL":
@@ -4731,12 +4800,20 @@ action check_program(prog: AstNode):
     # per routine made the recursion check quadratic in the module.
     let declared = declared_families(need_list)
     let names_all = routine_names(items)
+    let seen_actions = []
     let graph = call_edges(items, names_all)
     let froms = ((graph)[0] otherwise [])
     let tos = ((graph)[1] otherwise [])
     i = 0
-    while i < len(items) bounded 1000000:
+    while i < len(items) bounded 1000000000:
         let item = node_at(items, i)
+        if (item).kind == "ACTION":
+            # The QBE back end used to be the only place that refused two
+            # actions with one name, so `check` and `emit-c` accepted a file
+            # `emit-qbe` rejected. The rule belongs here, once.
+            if list_has(seen_actions, (item).name) == 1:
+                out += [diag("E_KAZE_DUPLICATE_ROUTINE", (item).line, ("routine '" + (item).name + "' is declared more than once"))]
+            seen_actions += [(item).name]
         if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER") or ((item).kind == "TEST"):
             out += check_item(item, declared, items, names_all, froms, tos, open)
         if (item).kind == "RECORD":
@@ -4853,7 +4930,7 @@ action mz_slice(s: text, start: num, stop: num) -> text:
     if i < 0:
         i = 0
     let n = len(s)
-    while (i < stop) and (i < n) bounded 1000000:
+    while (i < stop) and (i < n) bounded 1000000000:
         out += mz_char(s, i)
         i += 1
     return out
@@ -4862,7 +4939,7 @@ action mz_index(s: text, ch: text, from: num) -> num:
     let i = from
     let n = len(s)
     let found = (0 - 1)
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         if mz_char(s, i) == ch:
             found = i
             i = n
@@ -4874,7 +4951,7 @@ action mz_index(s: text, ch: text, from: num) -> num:
 action mz_dirname(path: text) -> text:
     let i = (len(path) - 1)
     let found = (0 - 1)
-    while i >= 0 bounded 1000000:
+    while i >= 0 bounded 1000000000:
         if mz_char(path, i) == "/":
             found = i
             i = (0 - 1)
@@ -4889,7 +4966,7 @@ action mz_dirname(path: text) -> text:
 action mz_basename(path: text) -> text:
     let i = (len(path) - 1)
     let found = (0 - 1)
-    while i >= 0 bounded 1000000:
+    while i >= 0 bounded 1000000000:
         if mz_char(path, i) == "/":
             found = i
             i = (0 - 1)
@@ -4917,7 +4994,7 @@ action mz_normalize(path: text) -> text:
     let cur = ""
     let i = 0
     let n = len(path)
-    while i <= n bounded 1000000:
+    while i <= n bounded 1000000000:
         let c = ""
         if i < n:
             c = mz_char(path, i)
@@ -4952,7 +5029,7 @@ action mz_normalize(path: text) -> text:
 action mz_drop_last(items):
     let out = []
     let i = 0
-    while i < (len(items) - 1) bounded 1000000:
+    while i < (len(items) - 1) bounded 1000000000:
         out += [((items)[i] otherwise "")]
         i += 1
     return out
@@ -4966,7 +5043,7 @@ action mz_hash(s: text) -> num:
     let h = 5381
     let i = 0
     let n = len(s)
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         h = (((h * 33) + code(mz_char(s, i))) & 2147483647)
         i += 1
     return h
@@ -5917,7 +5994,7 @@ action mz_comment_safe(s: text) -> text:
     let out = ""
     let i = 0
     let n = len(s)
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         let c = mz_char(s, i)
         let nxt = mz_char(s, (i + 1))
         if (c == "\n") or (c == character(13)):
@@ -5959,11 +6036,12 @@ action mz_unit_program(module: KzModule, mods: list) -> AstNode:
         config = mz_config_with_entry(program_config((module).prog), mz_root_entry(module))
     return make_program([], mz_need_nodes((module).needs), (module).rewritten, config)
 
-# The bytecode opcode set, transcribed from the frozen ISA (product:
-# crates/sofuu-core/src/domains/kaze/isa.rs, enum Op). This is the contract the
-# bytecode writer obeys: bc_emit and bc_wide refuse a number that is not listed,
-# and `kaze surface` prints the table so scripts/kaze-drift-check.sh can compare
-# the standalone compiler with the embedded product engine.
+# The bytecode opcode set, transcribed from the frozen ISA. Plan 14 moved the
+# Rust engine to crates/sofuu-core/src/domains/kaze_engine/ (the enum Op lives
+# with that facade); scripts/kaze-drift-check.sh compares this table name by
+# name and number by number against the product surface when one is checked out.
+# This is the contract the writer obeys: bc_emit and bc_wide refuse a number
+# that is not listed, and `kaze surface` prints the table for the drift gate.
 action bc_opcodes() -> list:
     return ["Const@0", "LoadLocal@1", "StoreLocal@2", "NewArr@3", "GetIndex@4", "Len@5", "Pop@6", "Add@7", "Sub@8", "Mul@9", "Div@10", "Mod@11", "Neg@12", "CmpLt@13", "CmpLe@14", "CmpGt@15", "CmpGe@16", "CmpEq@17", "CmpNe@18", "Not@19", "Jmp@20", "JmpIfFalse@21", "CallCap@22", "PolicyStop@23", "Ret@24", "RetUnit@25", "FuelTick@26", "Trap@27", "Halt@28", "JmpIfTrue@29", "GetField@30", "Jeq@31", "Jne@32", "VecNew@33", "VecDist@34", "VecBearing@35", "VecBearingBetween@36", "Sin@37", "Cos@38", "Atan2@39", "Sqrt@40", "DegToRad@41", "RadToDeg@42", "VecSlantDist@43", "TryBegin@44", "TryEnd@45", "LinkLost@46", "CallRoutine@47", "NewMap@48"]
 
@@ -6047,7 +6125,7 @@ action quoted(s):
     let out = "\""
     let len = len(s)
     let i = 0
-    while i < len bounded 1000000:
+    while i < len bounded 1000000000:
         let c = ((s)[i] otherwise "x")
         if c == "\\":
             out += "\\\\"
@@ -6067,7 +6145,7 @@ action drop_first(items):
     let out = []
     let len = len(items)
     let i = 1
-    while i < len bounded 1000000:
+    while i < len bounded 1000000000:
         out += [node_at(items, i)]
         i += 1
     return out
@@ -6218,17 +6296,18 @@ action emit_contracts_machine(item: AstNode):
             parts = (parts + " (" + (c).name + " " + emit_expr_machine(child_at(c, 0)) + ")")
         elif (c).kind == "RECURSION_BOUND":
             parts = (parts + " (recursion " + (c).val_str + ")")
+        elif (c).kind == "ROUTINE_NEED":
+            parts = (parts + " (needs " + quoted((c).name) + ")")
+        elif (c).kind == "FUEL":
+            parts = (parts + " (fuel " + (c).val_str + ")")
         else:
-            if (c).kind == "ROUTINE_NEED":
-                parts = (parts + " (needs " + quoted((c).name) + ")")
-            if (c).kind == "FUEL":
-                parts = (parts + " (fuel " + (c).val_str + ")")
-            else:
-                parts += " (unknown_contract)"
+            parts += " (unknown_contract)"
     let _kzret5 = ("(contracts" + parts + ")")
     return _kzret5
 
 action item_keyword(item: AstNode):
+    if (item).kind == "TEST":
+        return "test"
     if (item).kind == "CHECK":
         return "check"
     if (item).kind == "FILTER":
@@ -6249,9 +6328,16 @@ action emit_item_machine(item: AstNode, depth):
         if item_is_pub(item) == 1:
             return (ind + "(pub " + rec + ")\n")
         return (ind + rec + "\n")
-    if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER"):
+    if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER") or ((item).kind == "TEST"):
         let body = child_at(item, 2)
-        out = (ind + "(" + item_keyword(item) + " " + quoted((item).name) + "\n")
+        let head = item_keyword(item)
+        let name = (item).name
+        if (item).kind == "TEST":
+            # A test's name is synthetic and its description is val_str. Without
+            # this case the item fell through to unknown_item and its body was
+            # destroyed on the next read.
+            name = (item).val_str
+        out = (ind + "(" + head + " " + quoted(name) + "\n")
         out = (out + ind + "  " + emit_params_machine(item) + "\n")
         out = (out + ind + "  " + emit_contracts_machine(item) + "\n")
         out = (out + ind + "  (body" + emit_stmts_machine((body).children) + "))\n")
@@ -6306,7 +6392,7 @@ action m_sexpr(tokens, pos):
         let kids = []
         let q = (p + 1)
         let done = 0
-        while done == 0 bounded 1000000:
+        while done == 0 bounded 1000000000:
             q = skip_nl(tokens, q)
             if is_sym(tokens, q, ")"):
                 q += 1
@@ -6486,7 +6572,7 @@ action lower_item(form: AstNode):
                 else:
                     fields += [make_field_def(m_text(f), "any", (f).line)]
         return make_record_item(m_text(m_arg(form, 0)), fields, (form).line)
-    if (h == "action") or (h == "check") or (h == "filter") or (h == "fiber"):
+    if (h == "action") or (h == "check") or (h == "filter") or (h == "fiber") or (h == "test"):
         let params_form = none_node()
         let contracts_form = none_node()
         let body_form = none_node()
@@ -6510,6 +6596,8 @@ action lower_item(form: AstNode):
             body = make_block("body", lower_block(body_form), line)
         let params_node = make_node("PARAMS", "", "", 0, params, line)
         let contracts_node = make_node("CONTRACTS", "", "", 0, contracts, line)
+        if h == "test":
+            return make_test(m_text(m_arg(form, 0)), contracts, body, line)
         return make_item(h, m_text(m_arg(form, 0)), params_node, contracts_node, "", body, line)
     if h == "when":
         return make_when(lower_expr(m_arg(form, 0)), make_block("body", lower_block(m_arg(form, 1)), (form).line), (form).line)
@@ -6584,7 +6672,7 @@ action m2_lex(src):
     let i = 0
     let n = len(src)
     let line = 1
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         let c = ((src)[i] otherwise " ")
         if (c == " ") or (c == "\t") or (c == character(13)):
             i += 1
@@ -6592,7 +6680,7 @@ action m2_lex(src):
             line += 1
             i += 1
         elif (c == "#") or (c == ";"):
-            while (i < n) and (((src)[i] otherwise " ") != "\n") bounded 1000000:
+            while (i < n) and (((src)[i] otherwise " ") != "\n") bounded 1000000000:
                 i += 1
         elif (c == "("):
             let acc_lp = m2_lex_push(toks, block, make_node("LP", "", "", 0, [], line))
@@ -6609,7 +6697,7 @@ action m2_lex(src):
             i += 1
             let text = ""
             let closed = 0
-            while (i < n) and (closed == 0) bounded 1000000:
+            while (i < n) and (closed == 0) bounded 1000000000:
                 let d = ((src)[i] otherwise "x")
                 if d == "\\":
                     i += 1
@@ -6641,7 +6729,7 @@ action m2_lex(src):
         else:
             let start = i
             let text = ""
-            while (i < n) and (m2_is_space(((src)[i] otherwise " ")) == 0) and (((src)[i] otherwise "x") != "(") and (((src)[i] otherwise "x") != ")") and (((src)[i] otherwise "x") != "\"") and (((src)[i] otherwise "x") != "#") bounded 1000000:
+            while (i < n) and (m2_is_space(((src)[i] otherwise " ")) == 0) and (((src)[i] otherwise "x") != "(") and (((src)[i] otherwise "x") != ")") and (((src)[i] otherwise "x") != "\"") and (((src)[i] otherwise "x") != "#") bounded 1000000000:
                 text += ((src)[i] otherwise "")
                 i += 1
             if len(text) == 0:
@@ -6660,7 +6748,7 @@ action m2_read(toks, pos):
         let kids = []
         let q = (pos + 1)
         let done = 0
-        while done == 0 bounded 1000000:
+        while done == 0 bounded 1000000000:
             let cur = node_at(toks, q)
             if (cur).kind == "RP":
                 q += 1
@@ -6687,10 +6775,10 @@ action m2_find_text(s: text, needle: text) -> num:
     if m > n:
         return (0 - 1)
     let i = 0
-    while i <= (n - m) bounded 1000000:
+    while i <= (n - m) bounded 1000000000:
         let j = 0
         let same = 1
-        while (j < m) and (same == 1) bounded 1000000:
+        while (j < m) and (same == 1) bounded 1000000000:
             if ((s)[(i + j)] otherwise "") != ((needle)[j] otherwise ""):
                 same = 0
             j += 1
@@ -6710,7 +6798,7 @@ action m2_validate(toks) -> text:
         return "the machine source must start with '('"
     let depth = 0
     let i = 0
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         let k = (node_at(toks, i)).kind
         if k == "ERR":
             return (node_at(toks, i)).val_str
@@ -6738,11 +6826,11 @@ action m2_marker_line(s: text) -> text:
     if at < 0:
         return "E_KAZE_MACHINE_UNSUPPORTED"
     let start = at
-    while (start > 0) and (((s)[(start - 1)] otherwise "") != "\n") bounded 1000000:
+    while (start > 0) and (((s)[(start - 1)] otherwise "") != "\n") bounded 1000000000:
         start -= 1
     let stop = at
     let n = len(s)
-    while (stop < n) and (((s)[stop] otherwise "") != "\n") bounded 1000000:
+    while (stop < n) and (((s)[stop] otherwise "") != "\n") bounded 1000000000:
         stop += 1
     return m2_slice(s, start, stop)
 
@@ -6775,7 +6863,7 @@ action m2_slice(s, start, stop):
         hi = n
     let out = ""
     let i = lo
-    while i < hi bounded 1000000:
+    while i < hi bounded 1000000000:
         out += ((s)[i] otherwise "")
         i += 1
     return out
@@ -7288,9 +7376,12 @@ action m2_holes_item(item: AstNode, caps, acc):
             if ((c).kind == "CONTRACT") and ((c).name == "requires"):
                 facts += [emit_expr_human(child_at(c, 0))]
         let name = (item).name
+        let result_ty = (item).val_str
         if (item).kind == "TEST":
-            name = (item).val_str
-        return m2_holes_block(child_at(item, 2), name, (item).val_str, caps, locals, facts, acc)
+            # A test body is a bool contract: its val_str is the description,
+            # not a result type, and its name is the synthetic __kz_test_<line>.
+            result_ty = "bool"
+        return m2_holes_block(child_at(item, 2), name, result_ty, caps, locals, facts, acc)
     if ((item).kind == "WHEN") or ((item).kind == "EVERY"):
         let name = "when"
         if (item).kind == "EVERY":
@@ -7889,7 +7980,7 @@ action list_set_at(xs, idx, v):
     let out = []
     let n = len(xs)
     let i = 0
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         if i == idx:
             out += [v]
         else:
@@ -7901,7 +7992,7 @@ action list_set_last(xs, v):
     let out = []
     let n = len(xs)
     let i = 0
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         if i == (n - 1):
             out += [v]
         else:
@@ -7918,7 +8009,7 @@ action scan_comments(src):
     let has_code = 0
     let line_had_any = 0
     let last_blank = 0
-    while i < n bounded 8000000:
+    while i < n bounded 100000000:
         let c = ((src)[i] otherwise " ")
         if c == "\n":
             if line_had_any == 0:
@@ -7942,7 +8033,7 @@ action scan_comments(src):
             i += 1
         elif c == "#":
             let start = i
-            while (i < n) and (((src)[i] otherwise "\n") != "\n") bounded 1000000:
+            while (i < n) and (((src)[i] otherwise "\n") != "\n") bounded 1000000000:
                 i += 1
             let bb = 0
             if (line > 1) and (last_blank == (line - 1)):
@@ -7950,7 +8041,7 @@ action scan_comments(src):
             out += [[line, has_code, m2_slice(src, start, i), bb, 0]]
             line_had_any = 1
             has_code = 1
-        elif (c == " ") or (c == "\t") or (c == "r"):
+        elif (c == " ") or (c == "\t") or (c == character(13)):
             i += 1
         else:
             has_code = 1
@@ -8032,7 +8123,7 @@ action build_fmt_ctx(src, prog):
         let cl = cm_line(c)
         if cm_inline(c) == 1:
             let k = j
-            while (k < n) and (((spots)[k] otherwise 0) <= cl) bounded 1000000:
+            while (k < n) and (((spots)[k] otherwise 0) <= cl) bounded 1000000000:
                 k += 1
             let a = 0
             if k > 0:
@@ -8046,7 +8137,7 @@ action build_fmt_ctx(src, prog):
             else:
                 tail += [c]
         else:
-            while (j < n) and (((spots)[j] otherwise 0) <= cl) bounded 1000000:
+            while (j < n) and (((spots)[j] otherwise 0) <= cl) bounded 1000000000:
                 j += 1
             if j < n:
                 let a = ((spots)[j] otherwise 0)
@@ -8059,7 +8150,7 @@ action build_fmt_ctx(src, prog):
                 tail += [c]
     let i = 0
     let lk = len(lead_keys)
-    while i < lk bounded 1000000:
+    while i < lk bounded 1000000000:
         let block = ((lead_vals)[i] otherwise [])
         let bl = len(block)
         if bl > 0:
@@ -8074,7 +8165,7 @@ action list_insert_at(xs, idx, v):
     let out = []
     let n = len(xs)
     let i = 0
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         if i == idx:
             out += [v]
         out += [((xs)[i] otherwise v)]
@@ -8087,11 +8178,11 @@ action sort_small(xs):
     let out = []
     let n = len(xs)
     let i = 0
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         let v = ((xs)[i] otherwise 0)
         let at = 0
         let j = 0
-        while j < len(out) bounded 1000000:
+        while j < len(out) bounded 1000000000:
             if ((out)[j] otherwise 0) <= v:
                 at += 1
             j += 1
@@ -8162,7 +8253,7 @@ action collapse_blanks(text):
     let n = len(text)
     let i = 0
     let run = 0
-    while i < n bounded 8000000:
+    while i < n bounded 100000000:
         let c = ((text)[i] otherwise "")
         if c == "\n":
             run += 1
@@ -8221,7 +8312,7 @@ action mig_operand_end(s, k):
             let depth = 0
             let m = j
             let done = 0
-            while (m < n) and (done == 0) bounded 1000000:
+            while (m < n) and (done == 0) bounded 1000000000:
                 let ch = ((s)[m] otherwise "x")
                 if ch == c:
                     depth += 1
@@ -8287,7 +8378,7 @@ action migrate_source(src):
     let out = ""
     let i = 0
     let line_start = 1
-    while i < n bounded 8000000:
+    while i < n bounded 100000000:
         let c = ((src)[i] otherwise " ")
         if c == "\n":
             out += c
@@ -8298,14 +8389,14 @@ action migrate_source(src):
             i += 1
         elif c == "#":
             let start = i
-            while (i < n) and (((src)[i] otherwise "\n") != "\n") bounded 1000000:
+            while (i < n) and (((src)[i] otherwise "\n") != "\n") bounded 1000000000:
                 i += 1
             out += m2_slice(src, start, i)
             line_start = 0
         elif c == "\"":
             let start = i
             i += 1
-            while (i < n) and (((src)[i] otherwise "\"") != "\"") bounded 1000000:
+            while (i < n) and (((src)[i] otherwise "\"") != "\"") bounded 1000000000:
                 if ((src)[i] otherwise "x") == "\\":
                     i += 1
                 i += 1
@@ -8818,12 +8909,12 @@ action is_machine_source(src):
     let i = 0
     let looking = 1
     let found = 0
-    while (i < len) and (looking == 1) bounded 1000000:
+    while (i < len) and (looking == 1) bounded 1000000000:
         let c = ((src)[i] otherwise "x")
         if (c == " ") or (c == "\n") or (c == "\t") or (c == character(13)):
             i += 1
         elif (c == "#") or (c == ";"):
-            while (i < len) and (((src)[i] otherwise "x") != "\n") bounded 1000000:
+            while (i < len) and (((src)[i] otherwise "x") != "\n") bounded 1000000000:
                 i += 1
         else:
             looking = 0
@@ -9514,10 +9605,10 @@ action ir_lower_div(e: AstNode, g: IRGen, items, fallback) -> list:
     let name = "div_f64"
     if (e).name == "%":
         name = "mod_f64"
-    if (literal_ok == 1) or (fallback == ""):
-        # The C99 scalar path uses IEEE division directly when it has no
-        # `otherwise` value: divide(1, 0) prints inf there, and remainder 0
-        # prints NaN. The checker reports the missing fallback separately.
+    if literal_ok == 1:
+        # A proven non-zero literal needs no branch. A dynamic divisor with no
+        # fallback reaches the trap below: the earlier `or (fallback == "")`
+        # returned a bare division here and made the E_KAZE_DIV0 trap dead code.
         let r = ir_temp(g4)
         let g5 = ((r)[0] otherwise g4)
         let dst = ((r)[1] otherwise "")
@@ -9597,9 +9688,26 @@ action ir_lower_log(e: AstNode, g: IRGen, items) -> list:
     return [ir_fail(g1, ("E_KAZE_BACKEND_UNSUPPORTED: line " + ir_num_text((e).line) + ": log of a non-scalar value")), "", ""]
 
 action ir_math_name(name: text) -> num:
+    # Keep this in step with the C99 emitter's math table. floor/ceil/round were
+    # implemented there but missing here, which is the `floor` half of the known
+    # monolith failure.
     if (name == "sqrt") or (name == "sin") or (name == "cos") or (name == "tan") or (name == "atan2"):
         return 1
+    if (name == "floor") or (name == "ceil") or (name == "round"):
+        return 1
+    if (name == "abs") or (name == "min") or (name == "max"):
+        return 1
     return 0
+
+# Kaze's names are not all C's: abs/min/max lower to the f-prefixed libm calls.
+action ir_math_c_name(name: text) -> text:
+    if name == "abs":
+        return "fabs"
+    if name == "min":
+        return "fmin"
+    if name == "max":
+        return "fmax"
+    return name
 
 action ir_is_type_name(name: text) -> num:
     if len(name) == 0:
@@ -9970,7 +10078,7 @@ action ir_lower_call(e: AstNode, g: IRGen, items, want) -> list:
         let r2 = ir_temp(g1)
         let g2 = ((r2)[0] otherwise g1)
         let dst = ((r2)[1] otherwise "")
-        return [ir_emit(g2, ("rt:" + name), dst, "", "f64", ir_join_args(args)), dst, "f64"]
+        return [ir_emit(g2, ("rt:" + ir_math_c_name(name)), dst, "", "f64", ir_join_args(args)), dst, "f64"]
     let sig = ir_sig_find((g1).sigs, name)
     if len(sig) == 0:
         return [ir_fail(g1, ("E_KAZE_BACKEND_UNSUPPORTED: line " + ir_num_text((e).line) + ": call to '" + name + "' has no scalar implementation")), "", ""]
@@ -10476,7 +10584,17 @@ action ir_lower_stmt(s: AstNode, g: IRGen, items) -> list:
         let g12 = ir_emit(g11, "label", "", body_l, "", "")
         let bound = child_at(s, 2)
         let g13 = g12
-        if ((bound).val_str != "") and ((bound).val_str != "?"):
+        let bound_ok = 1
+        if ((bound).val_str == "") or ((bound).val_str == "?"):
+            bound_ok = 0
+        elif ir_is_digits((bound).val_str) == 0:
+            bound_ok = 0
+        if bound_ok == 0:
+            # A non-literal ceiling used to skip the trap silently and leave an
+            # unguarded loop. Refuse the lowering; the checker has already said
+            # E_KAZE_LOOP_UNBOUNDED, and this keeps emit-ir-c honest too.
+            g13 = ir_fail(g12, ("E_KAZE_LOOP_UNBOUNDED: line " + ir_num_text((s).line) + ": a bounded loop needs a whole-number literal ceiling"))
+        if bound_ok == 1:
             let ar = ir_temp(g13)
             let g14 = ((ar)[0] otherwise g13)
             let count = ((ar)[1] otherwise "")
@@ -10726,7 +10844,7 @@ action ir_render_phase(prog: AstNode) -> text:
                     # written as one: the list of names then grows in place instead
                     # of being copied once per routine.
                     let si = 0
-                    while si < len(seen) bounded 1000000:
+                    while si < len(seen) bounded 1000000000:
                         if ((seen)[si] otherwise "") == nm:
                             head += ("error: E_KAZE_IR_INVALID: duplicate routine '" + nm + "'\n")
                         si += 1
@@ -10965,7 +11083,9 @@ action ir_c_stmt(ins: IRInstr) -> text:
         if ty == "void":
             return ("    " + name + "(" + ir_c_call_args((ins).c) + ");\n")
         return ir_c_decl((ins).dst, ty, (name + "(" + ir_c_call_args((ins).c) + ")"))
-    return ("    /* IR: unhandled op " + op + " */\n")
+    # Refuse at C-compile time as well as at the command's exit status: this
+    # reference emitter does not implement the list/record/value op set.
+    return ("    #error \"E_KAZE_IR_UNHANDLED: " + op + "\"\n")
 
 action ir_prefix(s: text, p: text) -> num:
     if len(s) < len(p):
@@ -11093,6 +11213,26 @@ action ir_c_prelude() -> text:
     out += "}\n\n"
     return out
 
+action ir_text_has(s: text, needle: text) -> num:
+    let n = len(s)
+    let m = len(needle)
+    if m == 0:
+        return 1
+    let i = 0
+    while (i + m) <= n bounded 10000000000:
+        let hit = 1
+        let j = 0
+        while j < m bounded 1000:
+            if ((s)[(i + j)] otherwise character(1)) != ((needle)[j] otherwise character(2)):
+                hit = 0
+                j = m
+            else:
+                j += 1
+        if hit == 1:
+            return 1
+        i += 1
+    return 0
+
 action ir_emit_c(prog: IRProgram) -> text:
     let out = ir_c_prelude()
     for e in (prog).errors:
@@ -11162,7 +11302,7 @@ action qbe_zero(t: text) -> text:
 action qbe_sanitize(n: text) -> text:
     let out = ""
     let i = 0
-    while i < len(n) bounded 1000000:
+    while i < len(n) bounded 1000000000:
         let ch = ((n)[i] otherwise "")
         if ((ch >= "a") and (ch <= "z")) or ((ch >= "A") and (ch <= "Z")) or ((ch >= "0") and (ch <= "9")) or (ch == "_"):
             out += ch
@@ -11184,7 +11324,7 @@ action qbe_short(out: text, original: text) -> text:
 action qbe_hash31(s: text, seed: num) -> num:
     let h = seed
     let i = 0
-    while i < len(s) bounded 1000000:
+    while i < len(s) bounded 1000000000:
         let ch = ((s)[i] otherwise "")
         h = (((h * 131) + code(ch)) & 2147483647)
         i += 1
@@ -11214,7 +11354,7 @@ action qbe_fn(name: text) -> text:
 action qbe_escape(s: text) -> text:
     let out = ""
     let i = 0
-    while i < len(s) bounded 1000000:
+    while i < len(s) bounded 1000000000:
         let ch = ((s)[i] otherwise "")
         if ch == "\"":
             out += "\\\""
@@ -11297,7 +11437,7 @@ action qbe_split_args(s: text) -> list:
     let out = []
     let cur = ""
     let i = 0
-    while i < len(s) bounded 1000000:
+    while i < len(s) bounded 1000000000:
         let c = ((s)[i] otherwise "")
         if c == " ":
             if cur != "":
@@ -11313,7 +11453,7 @@ action qbe_split_args(s: text) -> list:
 action qbe_arg_ty(part: text) -> text:
     let i = 0
     let n = len(part)
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         if ((part)[i] otherwise "") == ":":
             return qbe_ty(qbe_slice(part, 0, i))
         i += 1
@@ -11322,7 +11462,7 @@ action qbe_arg_ty(part: text) -> text:
 action qbe_arg_val(part: text) -> text:
     let i = 0
     let n = len(part)
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         if ((part)[i] otherwise "") == ":":
             return qbe_slice(part, (i + 1), n)
         i += 1
@@ -11331,7 +11471,7 @@ action qbe_arg_val(part: text) -> text:
 action qbe_slice(s: text, from, to) -> text:
     let out = ""
     let i = from
-    while i < to bounded 1000000:
+    while i < to bounded 1000000000:
         out += ((s)[i] otherwise "")
         i += 1
     return out
@@ -11350,7 +11490,9 @@ action qbe_slot_type(slots, name: text) -> text:
     for s in slots:
         if ((s)[0] otherwise "") == name:
             return ((s)[1] otherwise "f64")
-    return "f64"
+    # "" is the unknown sentinel. Defaulting to f64 typed an undeclared slot
+    # silently and let a store become a comment.
+    return ""
 
 action qbe_slots_with_params(f: IRFunc) -> list:
     let slots = []
@@ -11365,35 +11507,6 @@ action qbe_slots_with_params(f: IRFunc) -> list:
         if found == 0:
             slots += [[name, ((s)[1] otherwise "f64")]]
     return slots
-
-action qbe_op_ty(op: text) -> text:
-    if (op == "add_f64") or (op == "sub_f64") or (op == "mul_f64") or (op == "div_f64") or (op == "mod_f64"):
-        return "f64"
-    if (op == "add_i64") or (op == "sub_i64") or (op == "band_i64") or (op == "bor_i64") or (op == "bxor_i64") or (op == "shl_i64") or (op == "shr_i64"):
-        return "i64"
-    if (op == "cmp_eq_f64") or (op == "cmp_ne_f64") or (op == "cmp_lt_f64") or (op == "cmp_le_f64") or (op == "cmp_gt_f64") or (op == "cmp_ge_f64") or (op == "cmp_ge_i64"):
-        return "bool"
-    if (op == "and_bool") or (op == "or_bool") or (op == "not_bool"):
-        return "bool"
-    if (op == "i64_to_f64") or (op == "bool_to_f64"):
-        return "f64"
-    if (op == "f64_to_i64") or (op == "bool_to_i64"):
-        return "i64"
-    if (op == "f64_to_bool") or (op == "i64_to_bool"):
-        return "bool"
-    if (op == "val_from_f64") or (op == "val_from_bool") or (op == "val_from_str") or (op == "list_new") or (op == "val_add") or (op == "val_add_own") or (op == "val_index") or (op == "val_index_fb") or (op == "val_field") or (op == "iter_at"):
-        return "val"
-    if (op == "val_to_f64") or (op == "val_len") or (op == "len_str"):
-        return "f64"
-    if op == "record_new":
-        return "val"
-    if (op == "val_to_bool") or (op == "val_eq") or (op == "val_ne") or (op == "val_lt") or (op == "val_le") or (op == "val_gt") or (op == "val_ge"):
-        return "bool"
-    if op == "val_to_str":
-        return "str"
-    if op == "iter_len":
-        return "i64"
-    return ""
 
 action qbe_stmt(ins: IRInstr, slots, msgs, strs, uid, fret) -> text:
     let op = (ins).op
@@ -11426,11 +11539,13 @@ action qbe_stmt(ins: IRInstr, slots, msgs, strs, uid, fret) -> text:
         return ("    call $kaze_native_alert_val(l " + a + ")\n")
     if op == "load":
         let ty = qbe_slot_type(slots, a)
+        if qbe_ty(ty) == "":
+            return ("E_KAZE_QBE_UNKNOWN_SLOT: load from undeclared slot '" + a + "'\n")
         return ("    " + d + " =" + qbe_ty(ty) + " load" + qbe_ty(ty) + " " + qbe_slot(a) + "\n")
     if op == "store":
         let ty = qbe_slot_type(slots, a)
         if qbe_ty(ty) == "":
-            return "    # QBE: unit store\n"
+            return ("E_KAZE_QBE_UNKNOWN_SLOT: store to undeclared slot '" + a + "'\n")
         return ("    store" + qbe_ty(ty) + " " + b + ", " + qbe_slot(a) + "\n")
     if op == "copy":
         return ("    " + d + " =" + qbe_ty(b) + " copy " + a + "\n")
@@ -11751,7 +11866,6 @@ action emit_qbe_phase(prog: AstNode) -> text:
     # the expensive tables are never built for an error path -- which is the path
     # this command is on today.
     let errs = ""
-    let seen = []
     for item in items:
         if (item).kind == "ACTION":
             let skip = 0
@@ -11766,16 +11880,16 @@ action emit_qbe_phase(prog: AstNode) -> text:
                 scratch_end()
                 for e in ((r)[1] otherwise []):
                     errs += (e + "\n")
+                # Duplicate actions are refused by the checker now. The slot
+                # table is still validated here: qbe_slot_type returns "" for a
+                # name the lowering never declared, and the back end must not
+                # guess a type or drop the instruction.
                 for f in ((r)[0] otherwise []):
-                    let nm = (qbe_func_name(f) + "")
-                    # An index read cannot keep the buffer, so the duplicate scan
-                    # is written as one and the list grows in place.
-                    let si = 0
-                    while si < len(seen) bounded 1000000:
-                        if ((seen)[si] otherwise "") == nm:
-                            errs += ("E_KAZE_IR_INVALID: duplicate routine '" + nm + "'\n")
-                        si += 1
-                    seen += [nm]
+                    let sl = qbe_slots_with_params(f)
+                    for ins in (f).body:
+                        if ((ins).op == "load") or ((ins).op == "store"):
+                            if qbe_slot_type(sl, (ins).a) == "":
+                                errs += ("E_KAZE_QBE_UNKNOWN_SLOT: " + (ins).op + " on undeclared slot '" + (ins).a + "'\n")
     if len(errs) > 0:
         return errs
     # Pass two: the data tables every function refers to, in first-appearance
@@ -12010,6 +12124,7 @@ action get_c_runtime_header():
     h += "    if (p == NULL) {\n"
     h += "        kaze_trap(KAZE_ERR_OOM, \"the arena is full; raise KAZE_ARENA_BYTES\");\n"
     h += "        KZ_EXIT(70);\n"
+    h += "        return NULL;\n"
     h += "    }\n"
     h += "    uintptr_t u = (uintptr_t)p;\n"
     h += "    if (kz_alloc_home == &kz_arena) {\n"
@@ -12882,6 +12997,22 @@ action get_c_runtime_header():
     h += "    if (y == 0.0) { kaze_trap(KAZE_ERR_DIV0, \"remainder by zero\"); KZ_EXIT(70); }\n"
     h += "    return kz_num(fmod(x, y));\n"
     h += "}\n"
+    h += "/* Eager forms for an unstable divisor: each argument is evaluated once. */\n"
+    h += "KZ_MAYBE_UNUSED static inline double kz_sfb_div(double a, double b, double fb) { return b != 0.0 ? a / b : fb; }\n"
+    h += "KZ_MAYBE_UNUSED static inline double kz_sfb_mod(double a, double b, double fb) { return b != 0.0 ? fmod(a, b) : fb; }\n"
+    # The scalar path must trap exactly where kz_div/kz_mod do; unboxing is an
+    # optimisation, not a change of numeric semantics. Native and IR already
+    # route through the checked runtime, so a bare C division made the same
+    # program print inf through emit-c and exit 70 through emit-qbe.
+    h += "KZ_MAYBE_UNUSED static inline double kz_sdiv(double a, double b) {\n"
+    h += "    kaze_float_t out = 0.0;\n"
+    h += "    if (!kaze_float_div_checked((kaze_float_t)a, (kaze_float_t)b, &out)) { kaze_trap(KAZE_ERR_DIV0, \"division by zero\"); KZ_EXIT(70); }\n"
+    h += "    return (double)out;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static inline double kz_smod(double a, double b) {\n"
+    h += "    if (b == 0.0) { kaze_trap(KAZE_ERR_DIV0, \"remainder by zero\"); KZ_EXIT(70); }\n"
+    h += "    return fmod(a, b);\n"
+    h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_not(KzValue a) { return kz_bool(!kz_is_truthy(a)); }\n\n"
     h += "/* Order two strings by their windows, not by whatever follows them. */\n"
     h += "KZ_MAYBE_UNUSED static inline int kz_str_cmp(const char* a, size_t la, const char* b, size_t lb) {\n"
@@ -12942,6 +13073,7 @@ action get_c_runtime_header():
     h += "       else would make a guard clause fall through instead of refusing. */\n"
     h += "    kaze_trap(KAZE_ERR_TYPE, \"length of does not apply to this value\");\n"
     h += "    KZ_EXIT(70);\n"
+    h += "    return kz_nil();\n"
     h += "}\n\n"
     h += "/* Indexing a string yields one character, and the lexers, parsers and scanners\n"
     h += "   of every program ask for one per byte. Allocating a header and a two-byte\n"
@@ -13066,6 +13198,7 @@ action get_c_runtime_header():
     h += "    if (v.kind == KZ_VAL_NIL) {\n"
     h += "        fprintf(stderr, \"E_KAZE_PARAM: parameter '%s' of '%s' is declared as %s and has no value; provide --arg %s=<value>, the environment variable AGENT_%s, or \\\"%s\\\" in the config file\\n\", name, routine, ty, name, name, name);\n"
     h += "        KZ_EXIT(2);\n"
+    h += "        return kz_nil();\n"
     h += "    }\n"
     h += "    if (wants_text) return (v.kind == KZ_VAL_STR) ? v : kz_str(kz_to_string(v));\n"
     h += "    if (wants_bool) {\n"
@@ -13084,6 +13217,7 @@ action get_c_runtime_header():
     h += "    }\n"
     h += "    fprintf(stderr, \"E_KAZE_PARAM: parameter '%s' of '%s' is declared as %s but the value given is not one\\n\", name, routine, ty);\n"
     h += "    KZ_EXIT(2);\n"
+    h += "    return kz_nil();\n"
     h += "}\n\n"
     h += "/* CLI text resolution and the argv table it reads. Both the tensor/model\n"
     h += " * builtins and cli_text use it, so it lives in the base runtime header. */\n"
@@ -13385,12 +13519,14 @@ action get_c_runtime_header():
     h += "    if (kz_sitl_enabled() == 1) return kz_sitl_field(family, field);\n"
     h += "    fprintf(stderr, \"E_CAP_MISSING: the native emitter has no host for %s.%s\\n\", family, field);\n"
     h += "    KZ_EXIT(70);\n"
+    h += "    return kz_nil();\n"
     h += "}\n\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_cap_call(const char* recv, const char* op, int n, KzValue* args) {\n"
     h += "    if (kz_sitl_enabled() == 1) return kz_sitl_call(recv, op, n, args);\n"
     h += "    (void)n; (void)args;\n"
     h += "    fprintf(stderr, \"E_CAP_MISSING: the native emitter has no host for %s.%s\\n\", recv, op);\n"
     h += "    KZ_EXIT(70);\n"
+    h += "    return kz_nil();\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline void kz_builtin_alert(KzValue msg) { fprintf(stderr, \"[alert] %s\\n\", kz_to_string(msg)); }\n"
     return h
@@ -13404,7 +13540,7 @@ action escape_c_str(s):
     let res = "\""
     let len = len(s)
     let i = 0
-    while i < len bounded 1000000:
+    while i < len bounded 1000000000:
         let c = ((s)[i] otherwise "x")
         if c == "\\":
             res += "\\\\"
@@ -14131,6 +14267,12 @@ action collect_guards(n: AstNode, out, depth) -> list:
     if depth < 60:
         if (n).kind == "WHILE":
             acc += [("_kz_loop_l" + (n).line)]
+        if (n).kind == "REPEAT":
+            # The repeat counter and its end are entry-initialised locals. A
+            # resume jumps past that initialiser, so both are frame state just
+            # like a while guard.
+            acc += [("_kz_rep" + (n).line)]
+            acc += [("_kz_rep" + (n).line + "_end")]
         for c in (n).children:
             acc = collect_guards(c, acc, (depth + 1))
     return acc
@@ -14250,7 +14392,14 @@ action emit_c_stmt_inner(stmt: AstNode, ind, fx: EmitFx):
         return (ind + "continue;\n")
     if k == "REPEAT":
         let loop_id = ("_kz_rep" + (stmt).line)
-        let out = (ind + "for (long long " + loop_id + " = 0, " + loop_id + "_end = (long long)kz_to_num(" + emit_c_expr(child_at(stmt, 0)) + "); " + loop_id + " < " + loop_id + "_end; " + loop_id + "++) {\n")
+        let out = ""
+        if (fx).fiber == 1:
+            # Do not redeclare the counter: fx_restore already declared it and
+            # filled it from the frame. Only entering at the loop head resets it.
+            out = (ind + loop_id + "_end = (long long)kz_to_num(" + emit_c_expr(child_at(stmt, 0)) + ");\n")
+            out += (ind + "for (" + loop_id + " = 0; " + loop_id + " < " + loop_id + "_end; " + loop_id + "++) {\n")
+        else:
+            out = (ind + "for (long long " + loop_id + " = 0, " + loop_id + "_end = (long long)kz_to_num(" + emit_c_expr(child_at(stmt, 0)) + "); " + loop_id + " < " + loop_id + "_end; " + loop_id + "++) {\n")
         for s in (child_at(stmt, 1)).children:
             out += emit_c_stmt(s, (ind + "    "), fx)
         out = (out + ind + "}\n")
@@ -14405,7 +14554,7 @@ action find_named(items, name):
     let i = 0
     let len = len(items)
     let found = none_node()
-    while i < len bounded 1000000:
+    while i < len bounded 1000000000:
         let it = node_at(items, i)
         if (it).name == name:
             found = it
@@ -15072,7 +15221,10 @@ action elidable_names(items: list) -> list:
             for c in (ctr).children:
                 if ((c).kind == "CONTRACT") and ((c).name == "requires"):
                     clauses += [c]
-            if len(clauses) > 0:
+            if (len(clauses) > 0) and (item_is_pub(it) == 0):
+                # A public routine is a unit boundary: the host, not this
+                # program, supplies its arguments, so in-program call sites
+                # cannot prove its preconditions away.
                 if all_calls_proved((it).name, items, params, clauses) == 1:
                     out += [(it).name]
     return out
@@ -16213,12 +16365,21 @@ action scalar_c_expr(e: AstNode, env: list) -> text:
     if k == "FALLBACK":
         let inner = child_at(e, 0)
         if ((inner).kind == "BIN") and (((inner).name == "/") or ((inner).name == "%")):
-            let a = scalar_c_expr(child_at(inner, 0), env)
-            let b = scalar_c_expr(child_at(inner, 1), env)
+            let a_node = child_at(inner, 0)
+            let b_node = child_at(inner, 1)
+            let a = scalar_c_expr(a_node, env)
+            let b = scalar_c_expr(b_node, env)
             let fb = scalar_c_expr(child_at(e, 1), env)
+            if (c_expr_stable(a_node) == 1) and (c_expr_stable(b_node) == 1):
+                if (inner).name == "%":
+                    return ("(((" + b + ") != 0.0) ? fmod((" + a + "), (" + b + ")) : (" + fb + "))")
+                return ("(((" + b + ") != 0.0) ? ((" + a + ") / (" + b + ")) : (" + fb + "))")
+            # An unstable operand would be evaluated twice by the conditional
+            # (once in the test, once in the arm). The eager helper evaluates
+            # each argument exactly once, as the boxed kz_fb_div path does.
             if (inner).name == "%":
-                return ("(((" + b + ") != 0.0) ? fmod((" + a + "), (" + b + ")) : (" + fb + "))")
-            return ("(((" + b + ") != 0.0) ? ((" + a + ") / (" + b + ")) : (" + fb + "))")
+                return ("kz_sfb_mod(" + a + ", " + b + ", " + fb + ")")
+            return ("kz_sfb_div(" + a + ", " + b + ", " + fb + ")")
         return scalar_c_expr(inner, env)
     if k == "BIN":
         let op = (e).name
@@ -16245,9 +16406,10 @@ action scalar_c_expr(e: AstNode, env: list) -> text:
         if op == "*":
             return ("((" + l2 + ") * (" + r2 + "))")
         if op == "/":
-            return ("(((double)(" + l + ")) / ((double)(" + r + ")))")
+            # kz_sdiv evaluates each operand once and traps like kz_div.
+            return ("kz_sdiv((double)(" + l + "), (double)(" + r + "))")
         if op == "%":
-            return ("fmod((double)(" + l + "), (double)(" + r + "))")
+            return ("kz_smod((double)(" + l + "), (double)(" + r + "))")
         if (op == "&") or (op == "|") or (op == "^") or (op == "<<") or (op == ">>"):
             let ib = (scalar_expr_type(e, env, []) == "int")
             let body = ""
@@ -17948,7 +18110,19 @@ action emit_qbe_source(src: text) -> text:
     let diags = ((prepared)[1] otherwise [])
     if len(diags) > 0:
         return backend_diag_text(diags)
-    let out = emit_qbe_phase(((prepared)[0] otherwise parse_source(src)))
+    let prog = ((prepared)[0] otherwise parse_source(src))
+    # The duplicate-routine rule moved into IR lowering, so run it here rather
+    # than keeping a second scan in the QBE back end. This is also what makes
+    # `emit-qbe` refuse every program `check` refuses for that rule.
+    let lowered = ir_lower_program(prog)
+    let lowered_errs = (lowered).errors
+    if len(lowered_errs) > 0:
+        let status = exit_code(1)
+        let bad = ""
+        for e in lowered_errs:
+            bad += (e + "\n")
+        return bad
+    let out = emit_qbe_phase(prog)
     if ir_prefix(out, "E_KAZE_"):
         let status = exit_code(1)
     return out
@@ -17958,7 +18132,13 @@ action emit_ir_c_source(src: text) -> text:
     let diags = ((prepared)[1] otherwise [])
     if len(diags) > 0:
         return backend_diag_text(diags)
-    return ir_emit_c(ir_lower_program(((prepared)[0] otherwise parse_source(src))))
+    let lowered = ir_lower_program(((prepared)[0] otherwise parse_source(src)))
+    let out = ir_emit_c(lowered)
+    # A lowering error or an op this reference emitter cannot render is not a
+    # successful translation unit, even though the text is printable.
+    if (len((lowered).errors) > 0) or (ir_text_has(out, "E_KAZE_IR_UNHANDLED") == 1):
+        let status = exit_code(1)
+    return out
 
 # Emit the compiler as a reentrant library: no main(), no process exit on a
 # trap, and a fixed API appended from compiler/embed_api_c.c. The generated
@@ -18340,10 +18520,14 @@ action bc_fail(st, msg):
     return bc_set_at(st, 5, msg)
 
 action bc_emit(st, op, a):
+    if bc_opcode_known(op) == 0:
+        return bc_fail(st, ("E_KAZE_BAD_OPCODE: " + bc_num_text(op) + " is not in the frozen ISA table"))
     let code = ((st)[2] otherwise [])
     return bc_set_at(st, 2, (code + [(op + (a * 256))]))
 
 action bc_wide(st, op, a, imm):
+    if bc_opcode_known(op) == 0:
+        return [bc_fail(st, ("E_KAZE_BAD_OPCODE: " + bc_num_text(op) + " is not in the frozen ISA table")), 0]
     let code = ((st)[2] otherwise [])
     let at = len(code)
     return [bc_set_at(st, 2, (code + [(op + (a * 256)), bc_u32(imm)])), at]
@@ -18439,7 +18623,7 @@ action bc_push_num(st, val):
     let want = bc_bytes_of_num(val)
     let i = 0
     let found = (0 - 1)
-    while (i < n) and (found < 0) bounded 1000000:
+    while (i < n) and (found < 0) bounded 1000000000:
         let c = ((consts)[i] otherwise BcConst(kind: "", text: "", bits: [], val: 0))
         # The numeric compare is the cheap filter; the cached bits only run for
         # a candidate that is numerically equal, where they distinguish -0.0
@@ -18462,7 +18646,7 @@ action bc_push_text(st, text):
     let n = len(consts)
     let i = 0
     let found = (0 - 1)
-    while (i < n) and (found < 0) bounded 1000000:
+    while (i < n) and (found < 0) bounded 1000000000:
         let c = ((consts)[i] otherwise BcConst(kind: "", text: "", bits: [], val: 0))
         if ((c).kind == "str") and ((c).text == text):
             found = i
@@ -18479,7 +18663,7 @@ action bc_push_bool(st, which):
     let n = len(consts)
     let i = 0
     let found = (0 - 1)
-    while (i < n) and (found < 0) bounded 1000000:
+    while (i < n) and (found < 0) bounded 1000000000:
         let c = ((consts)[i] otherwise BcConst(kind: "", text: "", bits: [], val: 0))
         if ((c).kind == "bool") and ((c).text == spelling):
             found = i
@@ -18493,7 +18677,7 @@ action bc_push_cap(st, family, op, argc):
     let n = len(caps)
     let i = 0
     let found = (0 - 1)
-    while (i < n) and (found < 0) bounded 1000000:
+    while (i < n) and (found < 0) bounded 1000000000:
         let c = ((caps)[i] otherwise BcCap(family: "", op: "", argc: 0))
         if ((c).family == family) and ((c).op == op) and ((c).argc == argc):
             found = i

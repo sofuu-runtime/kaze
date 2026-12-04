@@ -74,7 +74,7 @@ action mz_slice(s: text, start: num, stop: num) -> text:
     if i < 0:
         i = 0
     let n = len(s)
-    while (i < stop) and (i < n) bounded 1000000:
+    while (i < stop) and (i < n) bounded 1000000000:
         out += mz_char(s, i)
         i += 1
     return out
@@ -83,7 +83,7 @@ action mz_index(s: text, ch: text, from: num) -> num:
     let i = from
     let n = len(s)
     let found = (0 - 1)
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         if mz_char(s, i) == ch:
             found = i
             i = n
@@ -95,7 +95,7 @@ action mz_index(s: text, ch: text, from: num) -> num:
 action mz_dirname(path: text) -> text:
     let i = (len(path) - 1)
     let found = (0 - 1)
-    while i >= 0 bounded 1000000:
+    while i >= 0 bounded 1000000000:
         if mz_char(path, i) == "/":
             found = i
             i = (0 - 1)
@@ -110,7 +110,7 @@ action mz_dirname(path: text) -> text:
 action mz_basename(path: text) -> text:
     let i = (len(path) - 1)
     let found = (0 - 1)
-    while i >= 0 bounded 1000000:
+    while i >= 0 bounded 1000000000:
         if mz_char(path, i) == "/":
             found = i
             i = (0 - 1)
@@ -138,7 +138,7 @@ action mz_normalize(path: text) -> text:
     let cur = ""
     let i = 0
     let n = len(path)
-    while i <= n bounded 1000000:
+    while i <= n bounded 1000000000:
         let c = ""
         if i < n:
             c = mz_char(path, i)
@@ -173,7 +173,7 @@ action mz_normalize(path: text) -> text:
 action mz_drop_last(items):
     let out = []
     let i = 0
-    while i < (len(items) - 1) bounded 1000000:
+    while i < (len(items) - 1) bounded 1000000000:
         out += [((items)[i] otherwise "")]
         i += 1
     return out
@@ -187,7 +187,7 @@ action mz_hash(s: text) -> num:
     let h = 5381
     let i = 0
     let n = len(s)
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         h = (((h * 33) + code(mz_char(s, i))) & 2147483647)
         i += 1
     return h
@@ -1138,7 +1138,7 @@ action mz_comment_safe(s: text) -> text:
     let out = ""
     let i = 0
     let n = len(s)
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         let c = mz_char(s, i)
         let nxt = mz_char(s, (i + 1))
         if (c == "\n") or (c == character(13)):

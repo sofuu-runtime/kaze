@@ -51,7 +51,7 @@ action list_has(items, want):
     let i = 0
     let len = len(items)
     let found = 0
-    while (i < len) and (found == 0) bounded 1000000:
+    while (i < len) and (found == 0) bounded 1000000000:
         let cur = ((items)[i] otherwise "")
         if cur == want:
             found = 1
@@ -193,7 +193,10 @@ action pure_builtin(name):
         return 1
     if (name == "abs") or (name == "min") or (name == "max") or (name == "floor") or (name == "ceil") or (name == "round"):
         return 1
-    if (name == "vector") or (name == "link_lost") or (name == "length"):
+    # `length` is not a call: `length of xs` parses to a LEN node. Listing it
+    # here let `length(xs)` pass the checker and emit kaze_fn_length, which no
+    # translation unit defines.
+    if (name == "vector") or (name == "link_lost"):
         return 1
     if name == "channel":
         return 1
@@ -374,6 +377,19 @@ action constant_value(e: AstNode):
 
 # A non-zero literal divisor is provably safe: 4, 4.0, but not 0.
 action nonzero_literal(e: AstNode):
+    recursion bounded 64
+    # A unary minus parses as 0 - x, so -4 is a BIN, not a NUM. Looking through
+    # it is what lets `10 / -4` prove its divisor instead of being refused.
+    if (e).kind == "BIN":
+        if (e).name != "-":
+            return 0
+        let l = child_at(e, 0)
+        let r = child_at(e, 1)
+        if ((l).kind != "NUM") or ((r).kind != "NUM"):
+            return 0
+        if text_to_num((l).val_str) != 0:
+            return 0
+        return nonzero_literal(r)
     if (e).kind != "NUM":
         return 0
     let v = text_to_num((e).val_str)
@@ -418,7 +434,7 @@ action routine_named(items, name):
     let i = 0
     let len = len(items)
     let found = none_node()
-    while i < len bounded 1000000:
+    while i < len bounded 1000000000:
         let it = node_at(items, i)
         if (it).name == name:
             found = it
@@ -429,7 +445,7 @@ action record_named(items, name):
     let i = 0
     let len = len(items)
     let found = 0
-    while i < len bounded 1000000:
+    while i < len bounded 1000000000:
         let it = node_at(items, i)
         if ((it).name == name) and ((it).kind == "RECORD"):
             found = 1
@@ -827,6 +843,8 @@ action check_stmt(s: AstNode, names, facts, items, needs, open, diags):
             let exit_stmt = child_at(s, 1)
             if ((exit_stmt).kind == "RETURN") and (len((exit_stmt).children) > 0):
                 out = check_expr(child_at(exit_stmt, 0), names, facts, items, needs, open, out)
+            if ((exit_stmt).kind != "RETURN") and ((exit_stmt).kind != "BREAK") and ((exit_stmt).kind != "CONTINUE"):
+                out += [diag("E_KAZE_PARSE", (s).line, "the guard exit must be a return, break or continue")]
         return out
     if (k == "BREAK") or (k == "CONTINUE"):
         return diags
@@ -882,6 +900,27 @@ action check_stmt(s: AstNode, names, facts, items, needs, open, diags):
         return out
     return diags
 
+# A fact is "kind:key:value" with one or two keys. The name being assigned is
+# compared against both keys, because `lt:i:xs` mentions the index and the
+# collection and assigning either one invalidates it.
+action fact_part(f: text, want) -> text:
+    let part = 0
+    let cur = ""
+    let i = 0
+    while i <= len(f) bounded 10000:
+        let c = ""
+        if i < len(f):
+            c = ts_char(f, i)
+        if (i == len(f)) or (c == ":"):
+            if part == want:
+                return cur
+            part += 1
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    return ""
+
 action check_stmts(stmts, names, facts, items, needs, open, diags):
     recursion bounded 200
     let i = 0
@@ -889,7 +928,7 @@ action check_stmts(stmts, names, facts, items, needs, open, diags):
     let cur_names = names
     let cur_facts = facts
     let out = diags
-    while i < len bounded 1000000:
+    while i < len bounded 1000000000:
         let s = node_at(stmts, i)
         out = check_stmt(s, cur_names, cur_facts, items, needs, open, out)
         if (s).kind == "LET":
@@ -908,6 +947,15 @@ action check_stmts(stmts, names, facts, items, needs, open, diags):
                 let ck2 = key_of(child_at(v2, 0))
                 if ck2 != "":
                     cur_facts += [("alias:" + (s).name + ":" + ck2)]
+        if (s).kind == "SET":
+            # A rebinding invalidates every length and alias fact that names the
+            # assigned variable, or in the collection position. Keeping them
+            # let the bounds proof outlive the value it described.
+            let kept = []
+            for f in cur_facts:
+                if (fact_part(f, 1) != (s).name) and (fact_part(f, 2) != (s).name):
+                    kept += [f]
+            cur_facts = kept
         if (s).kind == "GUARD":
             cur_facts += facts_from_cond(child_at(s, 0), cur_facts)
         i += 1
@@ -930,7 +978,7 @@ action calls_in_expr(e: AstNode, out):
     # were never reached and the walk saw exactly one node.)
     let cursor = 0
     let limit = len(stack)
-    while cursor < limit bounded 10000000:
+    while cursor < limit bounded 10000000000:
         let n = ((stack)[cursor] otherwise none_node())
         cursor += 1
         if (n).kind == "CALL":
@@ -953,6 +1001,11 @@ action calls_in_stmt_blocks(s: AstNode, out):
         acc = calls_in_stmts(kids_of(child_at(s, 1)), acc)
     if (s).kind == "PARALLEL_FOR":
         acc = calls_in_stmts(kids_of(child_at(s, 1)), acc)
+    if (s).kind == "REPEAT":
+        # A repeat body is a statement block like any other. Scanning every
+        # other block kind but this one made a recursive call behind a repeat
+        # invisible to the recursion rule.
+        acc = calls_in_stmts(kids_of(child_at(s, 1)), acc)
     if (s).kind == "TRY":
         acc = calls_in_stmts(kids_of(child_at(s, 0)), acc)
         acc = calls_in_stmts(kids_of(child_at(s, 1)), acc)
@@ -963,7 +1016,7 @@ action calls_in_stmts(stmts, out):
     let acc = out
     let i = 0
     let len = len(stmts)
-    while i < len bounded 1000000:
+    while i < len bounded 1000000000:
         let s = node_at(stmts, i)
         acc = calls_in_expr(s, acc)
         acc = calls_in_stmt_blocks(s, acc)
@@ -984,7 +1037,7 @@ action routine_names(items):
 action index_of(names, name):
     let i = 0
     let len = len(names)
-    while i < len bounded 1000000:
+    while i < len bounded 1000000000:
         if ((names)[i] otherwise "") == name:
             return i
         i += 1
@@ -1007,7 +1060,7 @@ action neighbours(froms, tos, idx):
     let out = []
     let i = 0
     let len = len(froms)
-    while i < len bounded 1000000:
+    while i < len bounded 1000000000:
         if ((froms)[i] otherwise (0 - 1)) == idx:
             out += [((tos)[i] otherwise (0 - 1))]
         i += 1
@@ -1408,22 +1461,19 @@ action is_num_text(s: text) -> num:
 
 action num_text_of(i: num) -> text:
     # Small non-negative integers only (ranks, literal dims, error text). Kaze
-    # numbers are floats, so //-style truncation is done by repeated subtraction.
+    # numbers are floats, so the digit is extracted with floor division rather
+    # than repeated subtraction: the subtraction form needed one iteration per
+    # ten and trapped E_KAZE_LOOP_BOUND at 10000.
     if i <= 0:
         return "0"
     let n = i
     let out = ""
-    let guard = 0
-    while n > 0 bounded 1000:
-        let q = 0
-        let rem = n
-        while rem >= 10 bounded 1000:
-            rem -= 10
-            q += 1
+    while n > 0 bounded 400:
+        let q = floor((n / 10))
+        let rem = (n - (q * 10))
         let ch = ts_char("0123456789", rem)
         out = (ch + out)
         n = q
-        guard += 1
     return out
 
 # Parses "tensor<f32,[2,3]>" / "tensor<f16,[B,D]>" into ["tensor","2","3"].
@@ -2098,7 +2148,7 @@ action collect_call_names(items: list) -> list:
         stack += [item]
     let cursor = 0
     let limit = len(stack)
-    while cursor < limit bounded 10000000:
+    while cursor < limit bounded 10000000000:
         let n = ((stack)[cursor] otherwise none_node())
         cursor += 1
         if (n).kind == "CALL":
@@ -2173,12 +2223,20 @@ action check_program(prog: AstNode):
     # per routine made the recursion check quadratic in the module.
     let declared = declared_families(need_list)
     let names_all = routine_names(items)
+    let seen_actions = []
     let graph = call_edges(items, names_all)
     let froms = ((graph)[0] otherwise [])
     let tos = ((graph)[1] otherwise [])
     i = 0
-    while i < len(items) bounded 1000000:
+    while i < len(items) bounded 1000000000:
         let item = node_at(items, i)
+        if (item).kind == "ACTION":
+            # The QBE back end used to be the only place that refused two
+            # actions with one name, so `check` and `emit-c` accepted a file
+            # `emit-qbe` rejected. The rule belongs here, once.
+            if list_has(seen_actions, (item).name) == 1:
+                out += [diag("E_KAZE_DUPLICATE_ROUTINE", (item).line, ("routine '" + (item).name + "' is declared more than once"))]
+            seen_actions += [(item).name]
         if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER") or ((item).kind == "TEST"):
             out += check_item(item, declared, items, names_all, froms, tos, open)
         if (item).kind == "RECORD":

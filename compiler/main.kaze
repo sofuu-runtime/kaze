@@ -222,7 +222,19 @@ action emit_qbe_source(src: text) -> text:
     let diags = ((prepared)[1] otherwise [])
     if len(diags) > 0:
         return backend_diag_text(diags)
-    let out = emit_qbe_phase(((prepared)[0] otherwise parse_source(src)))
+    let prog = ((prepared)[0] otherwise parse_source(src))
+    # The duplicate-routine rule moved into IR lowering, so run it here rather
+    # than keeping a second scan in the QBE back end. This is also what makes
+    # `emit-qbe` refuse every program `check` refuses for that rule.
+    let lowered = ir_lower_program(prog)
+    let lowered_errs = (lowered).errors
+    if len(lowered_errs) > 0:
+        let status = exit_code(1)
+        let bad = ""
+        for e in lowered_errs:
+            bad += (e + "\n")
+        return bad
+    let out = emit_qbe_phase(prog)
     if ir_prefix(out, "E_KAZE_"):
         let status = exit_code(1)
     return out
@@ -232,7 +244,13 @@ action emit_ir_c_source(src: text) -> text:
     let diags = ((prepared)[1] otherwise [])
     if len(diags) > 0:
         return backend_diag_text(diags)
-    return ir_emit_c(ir_lower_program(((prepared)[0] otherwise parse_source(src))))
+    let lowered = ir_lower_program(((prepared)[0] otherwise parse_source(src)))
+    let out = ir_emit_c(lowered)
+    # A lowering error or an op this reference emitter cannot render is not a
+    # successful translation unit, even though the text is printable.
+    if (len((lowered).errors) > 0) or (ir_text_has(out, "E_KAZE_IR_UNHANDLED") == 1):
+        let status = exit_code(1)
+    return out
 
 # Emit the compiler as a reentrant library: no main(), no process exit on a
 # trap, and a fixed API appended from compiler/embed_api_c.c. The generated
@@ -614,10 +632,14 @@ action bc_fail(st, msg):
     return bc_set_at(st, 5, msg)
 
 action bc_emit(st, op, a):
+    if bc_opcode_known(op) == 0:
+        return bc_fail(st, ("E_KAZE_BAD_OPCODE: " + bc_num_text(op) + " is not in the frozen ISA table"))
     let code = ((st)[2] otherwise [])
     return bc_set_at(st, 2, (code + [(op + (a * 256))]))
 
 action bc_wide(st, op, a, imm):
+    if bc_opcode_known(op) == 0:
+        return [bc_fail(st, ("E_KAZE_BAD_OPCODE: " + bc_num_text(op) + " is not in the frozen ISA table")), 0]
     let code = ((st)[2] otherwise [])
     let at = len(code)
     return [bc_set_at(st, 2, (code + [(op + (a * 256)), bc_u32(imm)])), at]
@@ -713,7 +735,7 @@ action bc_push_num(st, val):
     let want = bc_bytes_of_num(val)
     let i = 0
     let found = (0 - 1)
-    while (i < n) and (found < 0) bounded 1000000:
+    while (i < n) and (found < 0) bounded 1000000000:
         let c = ((consts)[i] otherwise BcConst(kind: "", text: "", bits: [], val: 0))
         # The numeric compare is the cheap filter; the cached bits only run for
         # a candidate that is numerically equal, where they distinguish -0.0
@@ -736,7 +758,7 @@ action bc_push_text(st, text):
     let n = len(consts)
     let i = 0
     let found = (0 - 1)
-    while (i < n) and (found < 0) bounded 1000000:
+    while (i < n) and (found < 0) bounded 1000000000:
         let c = ((consts)[i] otherwise BcConst(kind: "", text: "", bits: [], val: 0))
         if ((c).kind == "str") and ((c).text == text):
             found = i
@@ -753,7 +775,7 @@ action bc_push_bool(st, which):
     let n = len(consts)
     let i = 0
     let found = (0 - 1)
-    while (i < n) and (found < 0) bounded 1000000:
+    while (i < n) and (found < 0) bounded 1000000000:
         let c = ((consts)[i] otherwise BcConst(kind: "", text: "", bits: [], val: 0))
         if ((c).kind == "bool") and ((c).text == spelling):
             found = i
@@ -767,7 +789,7 @@ action bc_push_cap(st, family, op, argc):
     let n = len(caps)
     let i = 0
     let found = (0 - 1)
-    while (i < n) and (found < 0) bounded 1000000:
+    while (i < n) and (found < 0) bounded 1000000000:
         let c = ((caps)[i] otherwise BcCap(family: "", op: "", argc: 0))
         if ((c).family == family) and ((c).op == op) and ((c).argc == argc):
             found = i

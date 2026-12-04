@@ -49,7 +49,7 @@ action at_end(tokens: TokenStream, pos):
 action skip_nl(tokens: TokenStream, pos):
     let p = pos
     let len = tok_count(tokens)
-    while (p < len) and (tok_kind(tokens, p) == "NEWLINE") bounded 1000000:
+    while (p < len) and (tok_kind(tokens, p) == "NEWLINE") bounded 100000000000:
         p += 1
     return p
 
@@ -59,7 +59,7 @@ action skip_noise(tokens: TokenStream, pos):
     let p = pos
     let len = tok_count(tokens)
     let moving = 1
-    while (moving == 1) and (p < len) bounded 1000000:
+    while (moving == 1) and (p < len) bounded 100000000000:
         let k = tok_kind(tokens, p)
         if (k == "NEWLINE") or (k == "INDENT") or (k == "DEDENT"):
             p += 1
@@ -143,7 +143,7 @@ action parse_binary(tokens: TokenStream, pos, minp) -> list:
     let node = r
     let p = rp
     let done = 0
-    while done == 0 bounded 1000000:
+    while done == 0 bounded 100000000000:
         let prec = bin_prec(tokens, p)
         if prec < minp:
             # x between low and high is a single comparison node, so the formatter
@@ -271,7 +271,7 @@ action parse_postfix(tokens: TokenStream, pos):
     let node = r
     let p = rp
     let done = 0
-    while done == 0 bounded 1000000:
+    while done == 0 bounded 100000000000:
         if is_sym(tokens, p, "."):
             node = make_field(node, tok_text(tokens, (p + 1)), tok_line(tokens, (p + 1)))
             p += 2
@@ -547,7 +547,7 @@ action parse_list_literal(tokens: TokenStream, pos):
     let items = []
     let p = (pos + 1)
     let done = 0
-    while done == 0 bounded 1000000:
+    while done == 0 bounded 100000000000:
         p = skip_noise(tokens, p)
         if is_sym(tokens, p, "]"):
             p += 1
@@ -570,7 +570,7 @@ action parse_call_args(tokens: TokenStream, pos):
     let args = []
     let p = pos
     let done = 0
-    while done == 0 bounded 1000000:
+    while done == 0 bounded 100000000000:
         p = skip_noise(tokens, p)
         if is_sym(tokens, p, ")"):
             p += 1
@@ -607,7 +607,7 @@ action parse_block(tokens: TokenStream, pos):
     if is_kind(tokens, p, "INDENT"):
         p += 1
         let done = 0
-        while done == 0 bounded 1000000:
+        while done == 0 bounded 100000000000:
             p = skip_nl(tokens, p)
             let k = tok_kind(tokens, p)
             if k == "DEDENT":
@@ -702,9 +702,11 @@ action parse_guard_exit(tokens: TokenStream, pos):
         vbuf_clear((tokens).work)
         vbuf_add((tokens).work, (pos + 1))
         return make_continue(tok_line(tokens, pos))
+    # Anything else is not a legal guard exit. Defaulting to break made a block
+    # run unconditionally; keep the node but say it is unreadable.
     vbuf_clear((tokens).work)
     vbuf_add((tokens).work, (pos + 1))
-    return make_break(tok_line(tokens, pos))
+    return make_node("UNKNOWN_STMT", "", "the guard exit must be a return, break or continue", 0, [], tok_line(tokens, pos))
 
 action parse_stmt(tokens: TokenStream, pos):
     recursion bounded 200
@@ -1139,7 +1141,7 @@ action parse_routine_body(tokens: TokenStream, pos):
         p += 1
         let seen = 0
         let done = 0
-        while done == 0 bounded 1000000:
+        while done == 0 bounded 100000000000:
             p = skip_nl(tokens, p)
             let k = tok_kind(tokens, p)
             let w = tok_text(tokens, p)
@@ -1331,6 +1333,10 @@ action parse_params(tokens: TokenStream, pos):
                 out += [make_param(nm, ty, defaults, tok_line(tokens, p))]
                 p = q
             else:
+                # Skipping the token made the declared arity disagree with the
+                # source without a word. Record a sentinel so parse_routine can
+                # refuse the declaration instead of silently dropping a name.
+                out += [make_node("UNKNOWN_PARAM", "", "the parameter list holds a token that is not a name", 0, [], tok_line(tokens, p))]
                 p += 1
             if is_sym(tokens, p, ","):
                 p += 1
@@ -1351,6 +1357,9 @@ action parse_routine(tokens: TokenStream, pos):
         let prp = vbuf_at((tokens).work, 0)
         params = pr
         p = prp
+        for pp in pr:
+            if (pp).kind == "UNKNOWN_PARAM":
+                bad_params = 1
         if (tok_text(tokens, (p - 1)) != ")"):
             bad_params = 1
     let result = ""
@@ -1363,7 +1372,15 @@ action parse_routine(tokens: TokenStream, pos):
         p += 1
     let br = parse_routine_body(tokens, p)
     if bad_params == 1:
-        return [make_node("UNKNOWN_ITEM", name, "unclosed '(' in parameter list", 0, [none_node(), none_node(), make_node("BLOCK", "", "", 0, [], l)], l), (br)[2]]
+        # The success path writes the work position before returning; this path
+        # used to leave the position parse_params left behind, so parse_program
+        # resumed inside the broken parameter list.
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, (br)[2])
+        # Return the item itself, not [item, position]: every caller appends the
+        # return value to `items`, and a two-element list there had no `.name`,
+        # so the checker trapped on it instead of reporting this diagnostic.
+        return make_node("UNKNOWN_ITEM", name, "the parameter list is malformed", 0, [none_node(), none_node(), make_node("BLOCK", "", "", 0, [], l)], l)
     let params_node = make_node("PARAMS", "", "", 0, params, l)
     let contracts_node = make_node("CONTRACTS", "", "", 0, (br)[0], l)
     vbuf_clear((tokens).work)
@@ -1541,7 +1558,7 @@ action parse_program(tokens: TokenStream):
     let len = tok_count(tokens)
     let pdepth = 0
     let di = 0
-    while di < len bounded 1000000:
+    while di < len bounded 100000000000:
         if ((tok_kind(tokens, di) == "SYM") and ((tok_text(tokens, di) == "(") or (tok_text(tokens, di) == "["))):
             pdepth += 1
             if pdepth > 256:
@@ -1550,7 +1567,7 @@ action parse_program(tokens: TokenStream):
             pdepth -= 1
         di += 1
     let done = 0
-    while (done == 0) and (p < len) bounded 1000000:
+    while (done == 0) and (p < len) bounded 100000000000:
         p = skip_noise(tokens, p)
         if p >= len:
             done = 1

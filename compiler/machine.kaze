@@ -70,7 +70,7 @@ action quoted(s):
     let out = "\""
     let len = len(s)
     let i = 0
-    while i < len bounded 1000000:
+    while i < len bounded 1000000000:
         let c = ((s)[i] otherwise "x")
         if c == "\\":
             out += "\\\\"
@@ -90,7 +90,7 @@ action drop_first(items):
     let out = []
     let len = len(items)
     let i = 1
-    while i < len bounded 1000000:
+    while i < len bounded 1000000000:
         out += [node_at(items, i)]
         i += 1
     return out
@@ -241,17 +241,18 @@ action emit_contracts_machine(item: AstNode):
             parts = (parts + " (" + (c).name + " " + emit_expr_machine(child_at(c, 0)) + ")")
         elif (c).kind == "RECURSION_BOUND":
             parts = (parts + " (recursion " + (c).val_str + ")")
+        elif (c).kind == "ROUTINE_NEED":
+            parts = (parts + " (needs " + quoted((c).name) + ")")
+        elif (c).kind == "FUEL":
+            parts = (parts + " (fuel " + (c).val_str + ")")
         else:
-            if (c).kind == "ROUTINE_NEED":
-                parts = (parts + " (needs " + quoted((c).name) + ")")
-            if (c).kind == "FUEL":
-                parts = (parts + " (fuel " + (c).val_str + ")")
-            else:
-                parts += " (unknown_contract)"
+            parts += " (unknown_contract)"
     let _kzret5 = ("(contracts" + parts + ")")
     return _kzret5
 
 action item_keyword(item: AstNode):
+    if (item).kind == "TEST":
+        return "test"
     if (item).kind == "CHECK":
         return "check"
     if (item).kind == "FILTER":
@@ -272,9 +273,16 @@ action emit_item_machine(item: AstNode, depth):
         if item_is_pub(item) == 1:
             return (ind + "(pub " + rec + ")\n")
         return (ind + rec + "\n")
-    if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER"):
+    if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER") or ((item).kind == "TEST"):
         let body = child_at(item, 2)
-        out = (ind + "(" + item_keyword(item) + " " + quoted((item).name) + "\n")
+        let head = item_keyword(item)
+        let name = (item).name
+        if (item).kind == "TEST":
+            # A test's name is synthetic and its description is val_str. Without
+            # this case the item fell through to unknown_item and its body was
+            # destroyed on the next read.
+            name = (item).val_str
+        out = (ind + "(" + head + " " + quoted(name) + "\n")
         out = (out + ind + "  " + emit_params_machine(item) + "\n")
         out = (out + ind + "  " + emit_contracts_machine(item) + "\n")
         out = (out + ind + "  (body" + emit_stmts_machine((body).children) + "))\n")
@@ -329,7 +337,7 @@ action m_sexpr(tokens, pos):
         let kids = []
         let q = (p + 1)
         let done = 0
-        while done == 0 bounded 1000000:
+        while done == 0 bounded 1000000000:
             q = skip_nl(tokens, q)
             if is_sym(tokens, q, ")"):
                 q += 1
@@ -509,7 +517,7 @@ action lower_item(form: AstNode):
                 else:
                     fields += [make_field_def(m_text(f), "any", (f).line)]
         return make_record_item(m_text(m_arg(form, 0)), fields, (form).line)
-    if (h == "action") or (h == "check") or (h == "filter") or (h == "fiber"):
+    if (h == "action") or (h == "check") or (h == "filter") or (h == "fiber") or (h == "test"):
         let params_form = none_node()
         let contracts_form = none_node()
         let body_form = none_node()
@@ -533,6 +541,8 @@ action lower_item(form: AstNode):
             body = make_block("body", lower_block(body_form), line)
         let params_node = make_node("PARAMS", "", "", 0, params, line)
         let contracts_node = make_node("CONTRACTS", "", "", 0, contracts, line)
+        if h == "test":
+            return make_test(m_text(m_arg(form, 0)), contracts, body, line)
         return make_item(h, m_text(m_arg(form, 0)), params_node, contracts_node, "", body, line)
     if h == "when":
         return make_when(lower_expr(m_arg(form, 0)), make_block("body", lower_block(m_arg(form, 1)), (form).line), (form).line)
@@ -607,7 +617,7 @@ action m2_lex(src):
     let i = 0
     let n = len(src)
     let line = 1
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         let c = ((src)[i] otherwise " ")
         if (c == " ") or (c == "\t") or (c == character(13)):
             i += 1
@@ -615,7 +625,7 @@ action m2_lex(src):
             line += 1
             i += 1
         elif (c == "#") or (c == ";"):
-            while (i < n) and (((src)[i] otherwise " ") != "\n") bounded 1000000:
+            while (i < n) and (((src)[i] otherwise " ") != "\n") bounded 1000000000:
                 i += 1
         elif (c == "("):
             let acc_lp = m2_lex_push(toks, block, make_node("LP", "", "", 0, [], line))
@@ -632,7 +642,7 @@ action m2_lex(src):
             i += 1
             let text = ""
             let closed = 0
-            while (i < n) and (closed == 0) bounded 1000000:
+            while (i < n) and (closed == 0) bounded 1000000000:
                 let d = ((src)[i] otherwise "x")
                 if d == "\\":
                     i += 1
@@ -664,7 +674,7 @@ action m2_lex(src):
         else:
             let start = i
             let text = ""
-            while (i < n) and (m2_is_space(((src)[i] otherwise " ")) == 0) and (((src)[i] otherwise "x") != "(") and (((src)[i] otherwise "x") != ")") and (((src)[i] otherwise "x") != "\"") and (((src)[i] otherwise "x") != "#") bounded 1000000:
+            while (i < n) and (m2_is_space(((src)[i] otherwise " ")) == 0) and (((src)[i] otherwise "x") != "(") and (((src)[i] otherwise "x") != ")") and (((src)[i] otherwise "x") != "\"") and (((src)[i] otherwise "x") != "#") bounded 1000000000:
                 text += ((src)[i] otherwise "")
                 i += 1
             if len(text) == 0:
@@ -683,7 +693,7 @@ action m2_read(toks, pos):
         let kids = []
         let q = (pos + 1)
         let done = 0
-        while done == 0 bounded 1000000:
+        while done == 0 bounded 1000000000:
             let cur = node_at(toks, q)
             if (cur).kind == "RP":
                 q += 1
@@ -710,10 +720,10 @@ action m2_find_text(s: text, needle: text) -> num:
     if m > n:
         return (0 - 1)
     let i = 0
-    while i <= (n - m) bounded 1000000:
+    while i <= (n - m) bounded 1000000000:
         let j = 0
         let same = 1
-        while (j < m) and (same == 1) bounded 1000000:
+        while (j < m) and (same == 1) bounded 1000000000:
             if ((s)[(i + j)] otherwise "") != ((needle)[j] otherwise ""):
                 same = 0
             j += 1
@@ -733,7 +743,7 @@ action m2_validate(toks) -> text:
         return "the machine source must start with '('"
     let depth = 0
     let i = 0
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         let k = (node_at(toks, i)).kind
         if k == "ERR":
             return (node_at(toks, i)).val_str
@@ -761,11 +771,11 @@ action m2_marker_line(s: text) -> text:
     if at < 0:
         return "E_KAZE_MACHINE_UNSUPPORTED"
     let start = at
-    while (start > 0) and (((s)[(start - 1)] otherwise "") != "\n") bounded 1000000:
+    while (start > 0) and (((s)[(start - 1)] otherwise "") != "\n") bounded 1000000000:
         start -= 1
     let stop = at
     let n = len(s)
-    while (stop < n) and (((s)[stop] otherwise "") != "\n") bounded 1000000:
+    while (stop < n) and (((s)[stop] otherwise "") != "\n") bounded 1000000000:
         stop += 1
     return m2_slice(s, start, stop)
 
@@ -798,7 +808,7 @@ action m2_slice(s, start, stop):
         hi = n
     let out = ""
     let i = lo
-    while i < hi bounded 1000000:
+    while i < hi bounded 1000000000:
         out += ((s)[i] otherwise "")
         i += 1
     return out
@@ -1311,9 +1321,12 @@ action m2_holes_item(item: AstNode, caps, acc):
             if ((c).kind == "CONTRACT") and ((c).name == "requires"):
                 facts += [emit_expr_human(child_at(c, 0))]
         let name = (item).name
+        let result_ty = (item).val_str
         if (item).kind == "TEST":
-            name = (item).val_str
-        return m2_holes_block(child_at(item, 2), name, (item).val_str, caps, locals, facts, acc)
+            # A test body is a bool contract: its val_str is the description,
+            # not a result type, and its name is the synthetic __kz_test_<line>.
+            result_ty = "bool"
+        return m2_holes_block(child_at(item, 2), name, result_ty, caps, locals, facts, acc)
     if ((item).kind == "WHEN") or ((item).kind == "EVERY"):
         let name = "when"
         if (item).kind == "EVERY":
@@ -1912,7 +1925,7 @@ action list_set_at(xs, idx, v):
     let out = []
     let n = len(xs)
     let i = 0
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         if i == idx:
             out += [v]
         else:
@@ -1924,7 +1937,7 @@ action list_set_last(xs, v):
     let out = []
     let n = len(xs)
     let i = 0
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         if i == (n - 1):
             out += [v]
         else:
@@ -1941,7 +1954,7 @@ action scan_comments(src):
     let has_code = 0
     let line_had_any = 0
     let last_blank = 0
-    while i < n bounded 8000000:
+    while i < n bounded 100000000:
         let c = ((src)[i] otherwise " ")
         if c == "\n":
             if line_had_any == 0:
@@ -1965,7 +1978,7 @@ action scan_comments(src):
             i += 1
         elif c == "#":
             let start = i
-            while (i < n) and (((src)[i] otherwise "\n") != "\n") bounded 1000000:
+            while (i < n) and (((src)[i] otherwise "\n") != "\n") bounded 1000000000:
                 i += 1
             let bb = 0
             if (line > 1) and (last_blank == (line - 1)):
@@ -1973,7 +1986,7 @@ action scan_comments(src):
             out += [[line, has_code, m2_slice(src, start, i), bb, 0]]
             line_had_any = 1
             has_code = 1
-        elif (c == " ") or (c == "\t") or (c == "r"):
+        elif (c == " ") or (c == "\t") or (c == character(13)):
             i += 1
         else:
             has_code = 1
@@ -2055,7 +2068,7 @@ action build_fmt_ctx(src, prog):
         let cl = cm_line(c)
         if cm_inline(c) == 1:
             let k = j
-            while (k < n) and (((spots)[k] otherwise 0) <= cl) bounded 1000000:
+            while (k < n) and (((spots)[k] otherwise 0) <= cl) bounded 1000000000:
                 k += 1
             let a = 0
             if k > 0:
@@ -2069,7 +2082,7 @@ action build_fmt_ctx(src, prog):
             else:
                 tail += [c]
         else:
-            while (j < n) and (((spots)[j] otherwise 0) <= cl) bounded 1000000:
+            while (j < n) and (((spots)[j] otherwise 0) <= cl) bounded 1000000000:
                 j += 1
             if j < n:
                 let a = ((spots)[j] otherwise 0)
@@ -2082,7 +2095,7 @@ action build_fmt_ctx(src, prog):
                 tail += [c]
     let i = 0
     let lk = len(lead_keys)
-    while i < lk bounded 1000000:
+    while i < lk bounded 1000000000:
         let block = ((lead_vals)[i] otherwise [])
         let bl = len(block)
         if bl > 0:
@@ -2097,7 +2110,7 @@ action list_insert_at(xs, idx, v):
     let out = []
     let n = len(xs)
     let i = 0
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         if i == idx:
             out += [v]
         out += [((xs)[i] otherwise v)]
@@ -2110,11 +2123,11 @@ action sort_small(xs):
     let out = []
     let n = len(xs)
     let i = 0
-    while i < n bounded 1000000:
+    while i < n bounded 1000000000:
         let v = ((xs)[i] otherwise 0)
         let at = 0
         let j = 0
-        while j < len(out) bounded 1000000:
+        while j < len(out) bounded 1000000000:
             if ((out)[j] otherwise 0) <= v:
                 at += 1
             j += 1
@@ -2185,7 +2198,7 @@ action collapse_blanks(text):
     let n = len(text)
     let i = 0
     let run = 0
-    while i < n bounded 8000000:
+    while i < n bounded 100000000:
         let c = ((text)[i] otherwise "")
         if c == "\n":
             run += 1
@@ -2244,7 +2257,7 @@ action mig_operand_end(s, k):
             let depth = 0
             let m = j
             let done = 0
-            while (m < n) and (done == 0) bounded 1000000:
+            while (m < n) and (done == 0) bounded 1000000000:
                 let ch = ((s)[m] otherwise "x")
                 if ch == c:
                     depth += 1
@@ -2310,7 +2323,7 @@ action migrate_source(src):
     let out = ""
     let i = 0
     let line_start = 1
-    while i < n bounded 8000000:
+    while i < n bounded 100000000:
         let c = ((src)[i] otherwise " ")
         if c == "\n":
             out += c
@@ -2321,14 +2334,14 @@ action migrate_source(src):
             i += 1
         elif c == "#":
             let start = i
-            while (i < n) and (((src)[i] otherwise "\n") != "\n") bounded 1000000:
+            while (i < n) and (((src)[i] otherwise "\n") != "\n") bounded 1000000000:
                 i += 1
             out += m2_slice(src, start, i)
             line_start = 0
         elif c == "\"":
             let start = i
             i += 1
-            while (i < n) and (((src)[i] otherwise "\"") != "\"") bounded 1000000:
+            while (i < n) and (((src)[i] otherwise "\"") != "\"") bounded 1000000000:
                 if ((src)[i] otherwise "x") == "\\":
                     i += 1
                 i += 1
@@ -2841,12 +2854,12 @@ action is_machine_source(src):
     let i = 0
     let looking = 1
     let found = 0
-    while (i < len) and (looking == 1) bounded 1000000:
+    while (i < len) and (looking == 1) bounded 1000000000:
         let c = ((src)[i] otherwise "x")
         if (c == " ") or (c == "\n") or (c == "\t") or (c == character(13)):
             i += 1
         elif (c == "#") or (c == ";"):
-            while (i < len) and (((src)[i] otherwise "x") != "\n") bounded 1000000:
+            while (i < len) and (((src)[i] otherwise "x") != "\n") bounded 1000000000:
                 i += 1
         else:
             looking = 0
