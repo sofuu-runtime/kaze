@@ -1898,6 +1898,140 @@ action emit_c_call(node: AstNode):
         return ("kz_num(kaze_tensor_get(" + tensor_unwrap(child_at(node, 0)) + ", kz_i64(" + nth_arg(args, 1) + ")))")
     if name == "tensor_shape":
         return ("kz_tensor_shape_value(" + tensor_unwrap(child_at(node, 0)) + ")")
+    # 4b. Plan 19 training surface. Every handle is a KzValue number, like a
+    #     tensor; the tape and dataset unwrap helpers live in the preamble.
+    if name == "tape_new":
+        return "kz_tape_wrap(kaze_tape_new_owned())"
+    if name == "tape_clear":
+        return ("kz_tape_clear_value(" + nth_arg(args, 0) + ")")
+    if name == "tape_reset":
+        return ("kz_tape_reset_value(" + nth_arg(args, 0) + ")")
+    if name == "tape_backward":
+        return ("kz_tape_backward_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "tape_grad":
+        return ("kz_tape_grad_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "tape_watch":
+        return ("kz_tensor_wrap(kaze_tape_watch(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_unwrap(" + nth_arg(args, 1) + ")))")
+    if name == "tape_add":
+        return ("kz_tensor_wrap(kaze_tape_add(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + "))")
+    if name == "tape_sub":
+        return ("kz_tensor_wrap(kaze_tape_sub(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + "))")
+    if name == "tape_mul":
+        return ("kz_tensor_wrap(kaze_tape_mul(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + "))")
+    if name == "tape_matmul":
+        return ("kz_tensor_wrap(kaze_tape_matmul(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + "))")
+    if name == "tape_matmul_frozen":
+        return ("kz_tensor_wrap(kaze_tape_matmul_frozen(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + "))")
+    if name == "tape_add_bias":
+        return ("kz_tensor_wrap(kaze_tape_add_bias(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + "))")
+    if name == "tape_relu":
+        return ("kz_tensor_wrap(kaze_tape_relu(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + "))")
+    if name == "tape_silu":
+        return ("kz_tensor_wrap(kaze_tape_silu(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + "))")
+    if name == "tape_gelu":
+        return ("kz_tensor_wrap(kaze_tape_gelu(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + "))")
+    if name == "tape_softmax":
+        return ("kz_tensor_wrap(kaze_tape_softmax(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + "))")
+    if name == "tape_rms_norm":
+        return ("kz_tensor_wrap(kaze_tape_rms_norm(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + ", (float)kz_f32(" + nth_arg(args, 3) + ")))")
+    if name == "tape_layer_norm":
+        return ("kz_tensor_wrap(kaze_tape_layer_norm(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + ", " + tensor_unwrap(child_at(node, 3)) + ", (float)kz_f32(" + nth_arg(args, 4) + ")))")
+    if name == "tape_batch_norm":
+        return ("kz_tensor_wrap(kaze_tape_batch_norm(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + ", " + tensor_unwrap(child_at(node, 3)) + ", NULL, NULL, (int32_t)kz_f32(" + nth_arg(args, 4) + "), 0.1f, (float)kz_f32(" + nth_arg(args, 5) + ")))")
+    if name == "tape_mse":
+        return ("kz_tensor_wrap(kaze_tape_mse(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + "))")
+    if name == "tape_cross_entropy":
+        return ("kz_tensor_wrap(kaze_tape_cross_entropy(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", (int32_t)kz_f32(" + nth_arg(args, 2) + ")))")
+    if name == "tape_cross_entropy_batch":
+        return ("kz_tensor_wrap(kaze_tape_cross_entropy_batch(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + ", (int32_t)kz_f32(" + nth_arg(args, 3) + ")))")
+    if name == "tape_transpose":
+        return ("kz_tensor_wrap(kaze_tape_transpose(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", (int32_t)kz_f32(" + nth_arg(args, 2) + "), (int32_t)kz_f32(" + nth_arg(args, 3) + ")))")
+    if name == "tape_reshape":
+        return ("kz_tensor_wrap(kz_tape_reshape_of(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + "))")
+    if name == "tape_slice":
+        return ("kz_tensor_wrap(kaze_tape_slice(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", (int64_t)kz_f32(" + nth_arg(args, 2) + "), (int64_t)kz_f32(" + nth_arg(args, 3) + ")))")
+    if name == "tape_concat":
+        return ("kz_tensor_wrap(kaze_tape_concat(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + "))")
+    if name == "tape_sum":
+        return ("kz_tensor_wrap(kaze_tape_sum(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + "))")
+    if name == "tape_mean":
+        return ("kz_tensor_wrap(kaze_tape_mean(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + "))")
+    if name == "tape_scale":
+        return ("kz_tensor_wrap(kaze_tape_scale(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", (float)kz_f32(" + nth_arg(args, 2) + ")))")
+    if name == "tape_embedding":
+        return ("kz_tensor_wrap(kaze_tape_embedding(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + "))")
+    if name == "tape_dropout":
+        return ("kz_tensor_wrap(kaze_tape_dropout(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", (float)kz_f32(" + nth_arg(args, 2) + "), (int32_t)kz_f32(" + nth_arg(args, 3) + "), (uint64_t)kz_f32(" + nth_arg(args, 4) + ")))")
+    if name == "tape_im2col":
+        return ("kz_tensor_wrap(kaze_tape_im2col(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", (int32_t)kz_f32(" + nth_arg(args, 2) + "), (int32_t)kz_f32(" + nth_arg(args, 3) + "), (int32_t)kz_f32(" + nth_arg(args, 4) + "), (int32_t)kz_f32(" + nth_arg(args, 5) + ")))")
+    if name == "tape_maxpool2d":
+        return ("kz_tensor_wrap(kaze_tape_maxpool2d(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", (int32_t)kz_f32(" + nth_arg(args, 2) + "), (int32_t)kz_f32(" + nth_arg(args, 3) + ")))")
+    if name == "tape_avgpool2d":
+        return ("kz_tensor_wrap(kaze_tape_avgpool2d(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", (int32_t)kz_f32(" + nth_arg(args, 2) + "), (int32_t)kz_f32(" + nth_arg(args, 3) + ")))")
+    if name == "param_zeros":
+        return ("kz_tensor_wrap(kz_param_zeros_of(" + nth_arg(args, 0) + "))")
+    if name == "param_tensor":
+        return ("kz_tensor_wrap(kz_param_from(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + "))")
+    if name == "param_randn":
+        return ("kz_tensor_wrap(kz_param_randn_of(" + nth_arg(args, 0) + ", (double)kz_f32(" + nth_arg(args, 1) + "), (double)kz_f32(" + nth_arg(args, 2) + "), (double)kz_f32(" + nth_arg(args, 3) + ")))")
+    if name == "param_xavier":
+        return ("kz_tensor_wrap(kz_param_xavier_of(" + nth_arg(args, 0) + ", (double)kz_f32(" + nth_arg(args, 1) + ")))")
+    if name == "param_kaiming":
+        return ("kz_tensor_wrap(kz_param_kaiming_of(" + nth_arg(args, 0) + ", (double)kz_f32(" + nth_arg(args, 1) + ")))")
+    if name == "opt_adamw_step":
+        return ("kz_bool(kaze_opt_adamw(kz_tensor_unwrap(" + nth_arg(args, 0) + "), kz_tensor_unwrap(" + nth_arg(args, 1) + "), kz_tensor_unwrap(" + nth_arg(args, 2) + "), kz_tensor_unwrap(" + nth_arg(args, 3) + "), (float)kz_f32(" + nth_arg(args, 4) + "), (float)kz_f32(" + nth_arg(args, 5) + "), (float)kz_f32(" + nth_arg(args, 6) + "), (float)kz_f32(" + nth_arg(args, 7) + "), (float)kz_f32(" + nth_arg(args, 8) + "), (int64_t)kz_f32(" + nth_arg(args, 9) + ")))")
+    if name == "opt_sgd_step":
+        return ("kz_opt_sgd(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ", (double)kz_f32(" + nth_arg(args, 3) + "), (double)kz_f32(" + nth_arg(args, 4) + "), (double)kz_f32(" + nth_arg(args, 5) + "))")
+    if name == "grad_clip":
+        return ("kz_grad_clip(" + nth_arg(args, 0) + ", (double)kz_f32(" + nth_arg(args, 1) + "))")
+    if name == "grad_norm":
+        return ("kz_num(kz_grad_l2(kz_tensor_unwrap(" + nth_arg(args, 0) + ")))")
+    if name == "causal_mask":
+        return ("kz_tensor_wrap(kz_causal_mask((double)kz_f32(" + nth_arg(args, 0) + ")))")
+    if name == "gguf_tensor":
+        return ("kz_tensor_wrap(kz_gguf_frozen(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + "))")
+    if name == "gguf_quant":
+        return ("kz_tensor_wrap(kz_gguf_quant(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + "))")
+    if name == "dataset_csv_open":
+        return ("kz_dataset_wrap(dataset_csv_open(kz_text_cstr(" + nth_arg(args, 0) + "), (int32_t)kz_f32(" + nth_arg(args, 1) + "), (int32_t)kz_f32(" + nth_arg(args, 2) + "), (int32_t)kz_f32(" + nth_arg(args, 3) + ")))")
+    if name == "dataset_tokens_open":
+        return ("kz_dataset_wrap(dataset_tokens_open_width(kz_text_cstr(" + nth_arg(args, 0) + "), (int32_t)kz_f32(" + nth_arg(args, 1) + "), (int32_t)kz_f32(" + nth_arg(args, 2) + "), (int32_t)kz_f32(" + nth_arg(args, 3) + ")))")
+    if name == "dataset_jsonl_open":
+        return ("kz_dataset_wrap(dataset_jsonl_open(kz_text_cstr(" + nth_arg(args, 0) + "), (int32_t)kz_f32(" + nth_arg(args, 1) + ")))")
+    if name == "dataset_jsonl_tokens_open":
+        return ("kz_dataset_wrap(dataset_jsonl_tokens_open(kz_text_cstr(" + nth_arg(args, 0) + "), kz_text_cstr(" + nth_arg(args, 1) + "), (int32_t)kz_f32(" + nth_arg(args, 2) + "), (int32_t)kz_f32(" + nth_arg(args, 3) + "), kz_text_cstr(" + nth_arg(args, 4) + ")))")
+    if name == "dataset_images_open":
+        return ("kz_dataset_wrap(dataset_images_open(kz_text_cstr(" + nth_arg(args, 0) + "), (int32_t)kz_f32(" + nth_arg(args, 1) + "), (int32_t)kz_f32(" + nth_arg(args, 2) + "), (int32_t)kz_f32(" + nth_arg(args, 3) + "), (int32_t)kz_f32(" + nth_arg(args, 4) + ")))")
+    if name == "dataset_next":
+        return ("kz_bool(dataset_next_batch(kz_dataset_unwrap(" + nth_arg(args, 0) + ")))")
+    if name == "dataset_x":
+        return ("kz_tensor_wrap(dataset_batch_x(kz_dataset_unwrap(" + nth_arg(args, 0) + ")))")
+    if name == "dataset_y":
+        return ("kz_tensor_wrap(dataset_batch_y(kz_dataset_unwrap(" + nth_arg(args, 0) + ")))")
+    if name == "dataset_reset":
+        return ("kz_bool(dataset_reset(kz_dataset_unwrap(" + nth_arg(args, 0) + "), (uint64_t)kz_f32(" + nth_arg(args, 1) + ")))")
+    if name == "dataset_rows":
+        return ("kz_num((kaze_float_t)dataset_batch_rows(kz_dataset_unwrap(" + nth_arg(args, 0) + ")))")
+    if name == "dataset_records":
+        return ("kz_num((kaze_float_t)dataset_num_records(kz_dataset_unwrap(" + nth_arg(args, 0) + ")))")
+    if name == "dataset_seen":
+        return ("kz_num((kaze_float_t)dataset_records_seen(kz_dataset_unwrap(" + nth_arg(args, 0) + ")))")
+    if name == "dataset_label_width":
+        return ("kz_num((kaze_float_t)dataset_label_width(kz_dataset_unwrap(" + nth_arg(args, 0) + ")))")
+    if name == "dataset_features":
+        return ("kz_num((kaze_float_t)dataset_feature_cols(kz_dataset_unwrap(" + nth_arg(args, 0) + ")))")
+    if name == "dataset_close":
+        return ("kz_dataset_close_value(" + nth_arg(args, 0) + ")")
+    if name == "dataset_error":
+        return ("kz_str(dataset_error(kz_dataset_unwrap(" + nth_arg(args, 0) + ")))")
+    if name == "dataset_line":
+        return ("kz_str(dataset_line(kz_dataset_unwrap(" + nth_arg(args, 0) + ")) ? dataset_line(kz_dataset_unwrap(" + nth_arg(args, 0) + ")) : \"\")")
+    if name == "save_safetensors":
+        return ("kz_save_safetensors_list(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ", " + nth_arg(args, 3) + ")")
+    if name == "load_safetensors":
+        return ("kz_tensor_wrap(load_safetensors(kz_tensor_arena(), kz_text_cstr(" + nth_arg(args, 0) + "), kz_text_cstr(" + nth_arg(args, 1) + ")))")
+    if name == "safetensors_error":
+        return "kz_str(safetensors_last_error())"
     if name == "cli_text":
         return ("kz_cli_text(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
     if name == "model_open":
@@ -3158,7 +3292,56 @@ action mark_item(item: AstNode, elided: list) -> AstNode:
 # rest of the emitter is unchanged. Only the builtins below unwrap them.
 
 # Returns [spec, binds, diags] for a call whose name is a tensor builtin.
+# The Plan 19 training surface shares the tensor preamble: parameters,
+# tape nodes and dataset batches are all handles in the same value model.
+action is_training_builtin(name: text) -> num:
+    if (name == "tape_new") or (name == "tape_clear") or (name == "tape_reset"):
+        return 1
+    if (name == "tape_backward") or (name == "tape_grad") or (name == "tape_watch"):
+        return 1
+    if (name == "tape_add") or (name == "tape_sub") or (name == "tape_mul") or (name == "tape_scale"):
+        return 1
+    if (name == "tape_matmul") or (name == "tape_matmul_frozen") or (name == "tape_add_bias"):
+        return 1
+    if (name == "tape_relu") or (name == "tape_silu") or (name == "tape_gelu") or (name == "tape_softmax"):
+        return 1
+    if (name == "tape_rms_norm") or (name == "tape_layer_norm") or (name == "tape_batch_norm"):
+        return 1
+    if (name == "tape_mse") or (name == "tape_cross_entropy") or (name == "tape_cross_entropy_batch"):
+        return 1
+    if (name == "tape_transpose") or (name == "tape_reshape") or (name == "tape_slice") or (name == "tape_concat"):
+        return 1
+    if (name == "tape_sum") or (name == "tape_mean") or (name == "tape_embedding") or (name == "tape_dropout"):
+        return 1
+    if (name == "tape_im2col") or (name == "tape_maxpool2d") or (name == "tape_avgpool2d"):
+        return 1
+    if (name == "param_zeros") or (name == "param_tensor") or (name == "param_randn"):
+        return 1
+    if (name == "param_xavier") or (name == "param_kaiming"):
+        return 1
+    if (name == "opt_adamw_step") or (name == "opt_sgd_step") or (name == "grad_clip") or (name == "grad_norm"):
+        return 1
+    if (name == "causal_mask") or (name == "gguf_tensor") or (name == "gguf_quant"):
+        return 1
+    if (name == "dataset_csv_open") or (name == "dataset_tokens_open") or (name == "dataset_jsonl_open"):
+        return 1
+    if (name == "dataset_jsonl_tokens_open") or (name == "dataset_images_open"):
+        return 1
+    if (name == "dataset_next") or (name == "dataset_x") or (name == "dataset_y"):
+        return 1
+    if (name == "dataset_reset") or (name == "dataset_rows") or (name == "dataset_records"):
+        return 1
+    if (name == "dataset_seen") or (name == "dataset_label_width") or (name == "dataset_features"):
+        return 1
+    if (name == "dataset_close") or (name == "dataset_error") or (name == "dataset_line"):
+        return 1
+    if (name == "save_safetensors") or (name == "load_safetensors") or (name == "safetensors_error"):
+        return 1
+    return 0
+
 action is_tensor_builtin(name: text) -> num:
+    if is_training_builtin(name) == 1:
+        return 1
     if (name == "tensor") or (name == "zeros"):
         return 1
     if (name == "matmul") or (name == "matmul_t") or (name == "add_bias"):
@@ -3367,6 +3550,8 @@ action tensor_float(e: AstNode) -> text:
 action get_c_tensor_header():
     let h = ""
     h += "#include \"kaze_tensor.h\"\n"
+    h += "#include \"kaze_dataset.h\"\n"
+    h += "#include \"kaze_safetensors.h\"\n"
     h += "\n/* --- Phase 12 tensor bridge --- */\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_tensor_wrap(kaze_tensor_t *t) {\n"
     h += "    union { kaze_tensor_t *p; size_t u; } c;\n"
@@ -3455,6 +3640,53 @@ action get_c_tensor_header():
     h += "    if (t == NULL) return kz_nil();\n"
     h += "    memcpy(t->data, logits, vocab * sizeof(float));\n"
     h += "    return kz_tensor_wrap(t);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static kaze_arena_t *kz_tensor_scratch(void) { return kz_tensor_arena(); }\n"
+    h += "#include \"kaze_train.h\"\n"
+    h += "/* --- Plan 19: dataset handles and SafeTensors checkpoints --- */\n"
+    h += "KZ_MAYBE_UNUSED static inline KzValue kz_dataset_wrap(kaze_dataset_t *d) {\n"
+    h += "    union { kaze_dataset_t *p; size_t u; } c;\n"
+    h += "    c.p = d; return kz_num((kaze_float_t)c.u);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static inline kaze_dataset_t *kz_dataset_unwrap(KzValue v) {\n"
+    h += "    union { kaze_dataset_t *p; size_t u; } c;\n"
+    h += "    c.u = (size_t)((v.kind == KZ_VAL_NUM) ? v.as.number : 0.0); return c.p;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_tape_clear_value(KzValue t) {\n"
+    h += "    kaze_tape_clear(kz_tape_unwrap(t)); return kz_nil();\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_tape_reset_value(KzValue t) {\n"
+    h += "    kaze_tape_reset(kz_tape_unwrap(t)); return kz_nil();\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_tape_backward_value(KzValue t, KzValue loss) {\n"
+    h += "    return kz_bool(kaze_tape_backward(kz_tape_unwrap(t), kz_tensor_unwrap(loss)));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_tape_grad_value(KzValue t, KzValue leaf) {\n"
+    h += "    return kz_tensor_wrap((kaze_tensor_t *)kaze_tape_grad(kz_tape_unwrap(t), kz_tensor_unwrap(leaf)));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_dataset_close_value(KzValue d) {\n"
+    h += "    dataset_close(kz_dataset_unwrap(d)); return kz_bool(true);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_save_safetensors_list(KzValue path, KzValue names, KzValue tensors, KzValue metadata) {\n"
+    h += "    size_t n, i;\n"
+    h += "    const char **cn;\n"
+    h += "    const kaze_tensor_t **ct;\n"
+    h += "    bool ok;\n"
+    h += "    if (names.kind != KZ_VAL_LIST || names.as.list == NULL ||\n"
+    h += "        tensors.kind != KZ_VAL_LIST || tensors.as.list == NULL) return kz_bool(false);\n"
+    h += "    n = names.as.list->len;\n"
+    h += "    if (tensors.as.list->len < n) return kz_bool(false);\n"
+    h += "    cn = (const char **)malloc((n ? n : 1u) * sizeof *cn);\n"
+    h += "    ct = (const kaze_tensor_t **)malloc((n ? n : 1u) * sizeof *ct);\n"
+    h += "    if (cn == NULL || ct == NULL) { free(cn); free(ct); return kz_bool(false); }\n"
+    h += "    for (i = 0; i < n; i++) {\n"
+    h += "        cn[i] = kz_text_cstr(names.as.list->items[i]);\n"
+    h += "        ct[i] = kz_tensor_unwrap(tensors.as.list->items[i]);\n"
+    h += "    }\n"
+    h += "    ok = save_safetensors(kz_text_cstr(path), cn, ct, n,\n"
+    h += "                          metadata.kind == KZ_VAL_STR ? metadata.as.str.data : NULL);\n"
+    h += "    free(cn); free(ct);\n"
+    h += "    return kz_bool(ok);\n"
     h += "}\n"
     h += "\n/* --- End Phase 12 tensor bridge --- */\n"
     return h

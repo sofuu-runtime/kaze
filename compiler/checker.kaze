@@ -164,6 +164,19 @@ action mmio_builtin(name):
         return 1
     return 0
 
+# The Plan 19 builtins that open a file: dataset readers, GGUF weight loaders
+# and SafeTensors checkpoints. They are the memory capability, like source_read.
+action memory_builtin(name):
+    if (name == "dataset_csv_open") or (name == "dataset_tokens_open") or (name == "dataset_jsonl_open"):
+        return 1
+    if (name == "dataset_jsonl_tokens_open") or (name == "dataset_images_open"):
+        return 1
+    if (name == "save_safetensors") or (name == "load_safetensors") or (name == "safetensors_error"):
+        return 1
+    if (name == "gguf_tensor") or (name == "gguf_quant"):
+        return 1
+    return 0
+
 action pure_builtin(name):
     if mmio_builtin(name) == 1:
         return 1
@@ -207,6 +220,54 @@ action pure_builtin(name):
     # tensor_step() releases the derived tensors of one training step. It is a
     # statement, and it answers 0 like every other value-free builtin.
     if name == "tensor_step":
+        return 1
+    # Plan 19 training surface: a tape of differentiable ops, parameters in
+    # their own arena, optimizers, gradient clipping, dataset readers and
+    # SafeTensors checkpoints. The names are namespaced so a program routine
+    # called `linear` or `mse` still wins at resolution.
+    if (name == "tape_new") or (name == "tape_clear") or (name == "tape_reset"):
+        return 1
+    if (name == "tape_backward") or (name == "tape_grad") or (name == "tape_watch") or (name == "tape_leaf"):
+        return 1
+    if (name == "tape_add") or (name == "tape_sub") or (name == "tape_mul") or (name == "tape_scale"):
+        return 1
+    if (name == "tape_matmul") or (name == "tape_matmul_frozen") or (name == "tape_add_bias"):
+        return 1
+    if (name == "tape_relu") or (name == "tape_silu") or (name == "tape_gelu") or (name == "tape_softmax"):
+        return 1
+    if (name == "tape_rms_norm") or (name == "tape_layer_norm") or (name == "tape_batch_norm"):
+        return 1
+    if (name == "tape_mse") or (name == "tape_cross_entropy") or (name == "tape_cross_entropy_batch"):
+        return 1
+    if (name == "tape_transpose") or (name == "tape_reshape") or (name == "tape_slice") or (name == "tape_concat"):
+        return 1
+    if (name == "tape_sum") or (name == "tape_mean") or (name == "tape_embedding") or (name == "tape_dropout"):
+        return 1
+    if (name == "tape_im2col") or (name == "tape_maxpool2d") or (name == "tape_avgpool2d"):
+        return 1
+    if (name == "param_zeros") or (name == "param_tensor") or (name == "param_randn"):
+        return 1
+    if (name == "param_xavier") or (name == "param_kaiming"):
+        return 1
+    if (name == "opt_adamw_step") or (name == "opt_sgd_step"):
+        return 1
+    if (name == "grad_clip") or (name == "grad_norm"):
+        return 1
+    if (name == "causal_mask") or (name == "gguf_tensor") or (name == "gguf_quant"):
+        return 1
+    if (name == "dataset_csv_open") or (name == "dataset_tokens_open") or (name == "dataset_jsonl_open"):
+        return 1
+    if (name == "dataset_jsonl_tokens_open") or (name == "dataset_images_open"):
+        return 1
+    if (name == "dataset_next") or (name == "dataset_x") or (name == "dataset_y"):
+        return 1
+    if (name == "dataset_reset") or (name == "dataset_rows") or (name == "dataset_records"):
+        return 1
+    if (name == "dataset_seen") or (name == "dataset_label_width") or (name == "dataset_features"):
+        return 1
+    if (name == "dataset_close") or (name == "dataset_error") or (name == "dataset_line"):
+        return 1
+    if (name == "save_safetensors") or (name == "load_safetensors") or (name == "safetensors_error"):
         return 1
     # Phase-arena boundaries: a compiler pass lowers one routine, renders it and
     # releases the scratch before the next one starts. Pure in the language sense:
@@ -719,6 +780,10 @@ action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
                     out += [diag("E_KAZE_IMPURE_PARALLEL", (e).line, ("'" + name + "' worker routine '" + fn_name + "' is impure; parallel operations require pure actions (needs: [])"))]
             elif open == 0:
                 out += [diag("E_KAZE_UNKNOWN_NAME", (e).line, ("'" + fn_name + "' is not a routine in this file"))]
+        return out
+    if memory_builtin(name) == 1:
+        if list_has(needs, "memory") == 0:
+            out += [diag("E_CAP_UNDECLARED", (e).line, ("'" + name + "' reads a file; declare 'needs: memory' at the top of the program"))]
         return out
     if pure_builtin(name) == 1:
         return out
@@ -1768,6 +1833,65 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
     if name == "tensor_shape":
         let rx = infer_expr(child_at(e, 0), env, binds, items, diags)
         return [["list"], ((rx)[1] otherwise ""), ((rx)[2] otherwise "")]
+    # Plan 19 training surface. A parameter's shape is its literal shape list;
+    # a tape op's shape is the shape of its tensor operand; a GGUF or dataset
+    # batch is a rank-2 tensor whose dims are only known at run time.
+    if (name == "param_zeros") or (name == "param_randn") or (name == "param_xavier") or (name == "param_kaiming"):
+        let ps = spec_of_list_dims(child_at(e, 0))
+        if len(ps) > 0:
+            return [ps, binds, diags]
+        # A shape built from runtime numbers (tensor_shape of a GGUF tensor)
+        # is a rank-2 parameter in every Phase 19 program; the runtime checks
+        # the real shape, and refusing here would reject a valid model file
+        # whose dims are only known after it is opened.
+        return [["tensor", "?", "?"], binds, diags]
+    if name == "param_tensor":
+        let ps2 = spec_of_list_dims(child_at(e, 1))
+        if len(ps2) > 0:
+            return [ps2, binds, diags]
+        return [["tensor", "?", "?"], binds, diags]
+    if (name == "gguf_tensor") or (name == "gguf_quant") or (name == "causal_mask"):
+        return [["tensor", "?", "?"], binds, diags]
+    if (name == "dataset_x") or (name == "dataset_y"):
+        return [["tensor", "?", "?"], binds, diags]
+    if (name == "tape_watch") or (name == "tape_grad"):
+        let rtw = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [((rtw)[0] otherwise ["?"]), ((rtw)[1] otherwise binds), ((rtw)[2] otherwise diags)]
+    if (name == "tape_matmul") or (name == "tape_matmul_frozen"):
+        let rtm = infer_expr(child_at(e, 1), env, binds, items, diags)
+        let rtn = infer_expr(child_at(e, 2), env, binds, items, diags)
+        let am = ((rtm)[0] otherwise "")
+        let bm = ((rtn)[0] otherwise "")
+        if (rank_of(am) >= 2) and (rank_of(bm) >= 2):
+            return [spec_matmul_result(am, bm, 0), ((rtn)[1] otherwise binds), ((rtn)[2] otherwise diags)]
+        return [["?"], ((rtn)[1] otherwise binds), ((rtn)[2] otherwise diags)]
+    if (name == "tape_add") or (name == "tape_sub") or (name == "tape_mul"):
+        let rta = infer_expr(child_at(e, 1), env, binds, items, diags)
+        let rtb = infer_expr(child_at(e, 2), env, ((rta)[1] otherwise binds), items, ((rta)[2] otherwise diags))
+        let sa = ((rta)[0] otherwise "")
+        let sb = ((rtb)[0] otherwise "")
+        if rank_of(sa) > 0:
+            return [sa, ((rtb)[1] otherwise binds), ((rtb)[2] otherwise diags)]
+        if rank_of(sb) > 0:
+            return [sb, ((rtb)[1] otherwise binds), ((rtb)[2] otherwise diags)]
+        return [["?"], ((rtb)[1] otherwise binds), ((rtb)[2] otherwise diags)]
+    if name == "tape_add_bias":
+        let rtb2 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [((rtb2)[0] otherwise ["?"]), ((rtb2)[1] otherwise binds), ((rtb2)[2] otherwise diags)]
+    if name == "tape_reshape":
+        let rts = spec_of_list_dims(child_at(e, 2))
+        if len(rts) > 0:
+            return [rts, binds, diags]
+        let rtx = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [((rtx)[0] otherwise ["?"]), ((rtx)[1] otherwise binds), ((rtx)[2] otherwise diags)]
+    if (name == "tape_transpose") or (name == "tape_slice") or (name == "tape_concat") or (name == "tape_scale") or (name == "tape_dropout") or (name == "tape_embedding") or (name == "tape_im2col") or (name == "tape_maxpool2d") or (name == "tape_avgpool2d") or (name == "tape_softmax") or (name == "tape_relu") or (name == "tape_silu") or (name == "tape_gelu") or (name == "tape_rms_norm") or (name == "tape_layer_norm") or (name == "tape_batch_norm"):
+        let rtx2 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [((rtx2)[0] otherwise ["?"]), ((rtx2)[1] otherwise binds), ((rtx2)[2] otherwise diags)]
+    if (name == "tape_mse") or (name == "tape_cross_entropy") or (name == "tape_cross_entropy_batch"):
+        return [["tensor", "1", "1"], binds, diags]
+    if (name == "tape_sum") or (name == "tape_mean"):
+        let rtx3 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [spec_with_last_one(((rtx3)[0] otherwise "")), ((rtx3)[1] otherwise binds), ((rtx3)[2] otherwise diags)]
     if name == "cli_text":
         return [["text"], binds, diags]
     if (name == "buf_new") or (name == "buf_clear"):

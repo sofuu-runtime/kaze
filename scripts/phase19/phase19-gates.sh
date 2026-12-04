@@ -346,6 +346,14 @@ $CC -std=c99 -Wall -Wextra -Werror -I dist tests/phase19/test_tokenizer.c \
     dist/kaze_tokenizer.c dist/kaze_gguf.c dist/kaze_tensor.c dist/kaze_quant.c \
     dist/kaze_rt.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c -lm -o "$WORK/test_tokenizer"
 "$WORK/test_tokenizer" "$V" | tail -2
+# The fixture reads this file; the gate owns its contents. Sixty common words
+# tokenise to sixty GPT-2 ids, which is exactly six overlapping [8]+1 windows:
+# three batches of two, then the trailing partial window is dropped.
+python3 - <<'PY'
+import json
+with open('/tmp/p19_jsonl_tokens.jsonl', 'w') as fh:
+    fh.write(json.dumps({'text': ' '.join(['hello'] * 60)}) + '\n')
+PY
 out=$(./bin/kaze run tests/phase19/jsonl_tokens_e2e.kaze -- --arg vocab="$V" 2>&1)
 printf '%s\n' "$out" | grep -q 'x=\[2, 8\] y=\[2, 8\]' || {
     echo "FAIL unexpected batch shape"; printf '%s\n' "$out" | tail -4; exit 1; }

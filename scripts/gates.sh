@@ -68,6 +68,7 @@ run 'formal verification (phase 16)' bash scripts/phase16-gates.sh
 run 'unboxing, views, dce (phase 17)' env KAZE_P17_SKIP_FIXPOINT=1 bash scripts/phase17-gates.sh
 run 'memory budgets (plan 17)' bash scripts/memory-gates.sh
 run 'python parity (plan 19)' bash scripts/phase19/phase19-gates.sh
+run 'ML surface' bash scripts/ml-surface-check.sh
 run 'formatter' bash scripts/fmt-check.sh
 run 'machine forms' bash scripts/machine-form-check.sh
 run 'inline bodies' bash scripts/inline-body-check.sh
