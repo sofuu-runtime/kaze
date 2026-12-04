@@ -67,6 +67,8 @@ run 'memory budgets (plan 17)' bash scripts/memory-gates.sh
 run 'python parity (plan 19)' bash scripts/phase19/phase19-gates.sh
 run 'formatter' bash scripts/fmt-check.sh
 run 'machine forms' bash scripts/machine-form-check.sh
+run 'inline bodies' bash scripts/inline-body-check.sh
+run 'migrating formatter' bash scripts/fmt-migrate-check.sh
 run 'human syntax (phase 15)' bash scripts/phase15-syntax-gates.sh
 run 'QBE type lowering' bash scripts/qbe-type-check.sh
 run 'native backend' bash scripts/backend-diff.sh --full

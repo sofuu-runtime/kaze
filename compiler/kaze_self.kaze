@@ -1511,6 +1511,7 @@ action parse_call_args(tokens: TokenStream, pos):
 
 action parse_block(tokens: TokenStream, pos):
     recursion bounded 200
+    let first_kind = tok_kind(tokens, pos)
     let p = skip_nl(tokens, pos)
     let stmts = []
     let l = tok_line(tokens, p)
@@ -1535,6 +1536,11 @@ action parse_block(tokens: TokenStream, pos):
                     p = rp
                 else:
                     p += 1
+    elif (first_kind != "NEWLINE") and (first_kind != "EOF") and (first_kind != "DEDENT") and (first_kind != "NONE"):
+        # `action f(): return 1` has no indented body. Treating it as empty
+        # silently makes the routine return nil, so record an unreadable
+        # statement; the checker reports E_KAZE_PARSE and fmt refuses.
+        stmts += [make_node("EXPR", "", "", 0, [make_unknown(l)], l)]
     vbuf_clear((tokens).work)
     vbuf_add((tokens).work, p)
     return make_block("body", stmts, l)
@@ -2035,6 +2041,7 @@ action parse_verb(tokens: TokenStream, pos):
 action parse_routine_body(tokens: TokenStream, pos):
     recursion bounded 200
     ensure len(result) == 3
+    let first_kind = tok_kind(tokens, pos)
     let p = skip_nl(tokens, pos)
     let contracts = []
     let stmts = []
@@ -2091,6 +2098,8 @@ action parse_routine_body(tokens: TokenStream, pos):
                     p = rp
                 else:
                     p += 1
+    elif (first_kind != "NEWLINE") and (first_kind != "EOF") and (first_kind != "DEDENT") and (first_kind != "NONE"):
+        stmts += [make_node("EXPR", "", "", 0, [make_unknown(l)], l)]
     return [contracts, make_block("body", stmts, l), p]
 
 # The capability list of a routine's own needs: line.
