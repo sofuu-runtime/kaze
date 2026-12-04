@@ -2065,8 +2065,6 @@ action ir_c_stmt(ins: IRInstr) -> text:
         return ("    printf(\"[info] %s\\n\", (" + a + ") ? \"true\" : \"false\");\n")
     if op == "alert_bool":
         return ("    fprintf(stderr, \"[alert] %s\\n\", (" + a + ") ? \"true\" : \"false\");\n")
-    if op == "load":
-        return ir_c_decl((ins).dst, ins_type_of_load(ins), ir_c_name((ins).a))
     if op == "store":
         return ("    " + ir_c_name((ins).a) + " = " + b + ";\n")
     if op == "copy":
@@ -2092,7 +2090,7 @@ action ir_c_stmt(ins: IRInstr) -> text:
     if op == "bxor_i64":
         return ir_c_decl((ins).dst, "i64", (a + " ^ " + b))
     if op == "shl_i64":
-        return ir_c_decl((ins).dst, "i64", (a + " << (" + b + " & 63)"))
+        return ir_c_decl((ins).dst, "i64", ("(int64_t)((uint64_t)" + a + " << (" + b + " & 63))"))
     if op == "shr_i64":
         return ir_c_decl((ins).dst, "i64", ("(int64_t)((uint64_t)" + a + " >> (" + b + " & 63))"))
     if op == "cmp_eq_f64":
@@ -2199,12 +2197,6 @@ action ir_c_string(s: text) -> text:
             out += ch
         i += 1
     return (out + "\"")
-
-# The load type is carried by the slot list in a full backend. The textual
-# instruction does not repeat it, so this helper is replaced by the slot type
-# map in ir_c_func. Kept for the renderer's instruction-only signature.
-action ins_type_of_load(ins: IRInstr) -> text:
-    return "f64"
 
 action ir_c_func(f: IRFunc) -> text:
     let params = ""

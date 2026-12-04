@@ -387,9 +387,9 @@ action unit_abbrev(w):
         return 1
     if (w == "C") or (w == "K") or (w == "A"):
         return 1
-    if (w == "Pa") or (w == "hPa") or (w == "mbar") or (w == "A"):
+    if (w == "Pa") or (w == "hPa") or (w == "mbar"):
         return 1
-    if (w == "%") or (w == "m/s") or (w == "km/h") or (w == "m/s2") or (w == "kg/m3"):
+    if (w == "%") or (w == "m/s") or (w == "km/h") or (w == "m/s2"):
         return 1
     return 0
 

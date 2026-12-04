@@ -645,6 +645,44 @@ action lsp_doc_text(docs, uri):
     let d = ((docs)[idx] otherwise lsp_empty_doc())
     return (d).text
 
+# Byte offset of a 0-based LSP position. The document is bytes, as everywhere
+# in this compiler; a character past the end of its line clamps to the line
+# break, and a line past the document clamps to the document end.
+action lsp_offset_of(text: text, want_line: num, want_char: num) -> num:
+    let n = len(text)
+    let at = 0
+    let line = 0
+    while (at < n) and (line < want_line) bounded 4000000:
+        if ((text)[at] otherwise "") == "\n":
+            line += 1
+        at += 1
+    if line < want_line:
+        return n
+    let character = want_char
+    if character < 0:
+        character = 0
+    let seen = 0
+    while (at < n) and (seen < character) and (((text)[at] otherwise "") != "\n") bounded 4000000:
+        at += 1
+        seen += 1
+    return at
+
+# Replace [start_at, end_at) with insert. Every boundary is clamped, so a
+# malformed range cannot slice outside the stored document.
+action lsp_replace_range(text: text, start_at: num, end_at: num, insert: text) -> text:
+    let n = len(text)
+    let s = start_at
+    if s < 0:
+        s = 0
+    if s > n:
+        s = n
+    let e = end_at
+    if e < s:
+        e = s
+    if e > n:
+        e = n
+    return (lsp_slice(text, 0, s) + insert + lsp_slice(text, e, (n - e)))
+
 # ── source lines ───────────────────────────────────────────────────────
 
 action lsp_split_lines(text):
@@ -967,12 +1005,34 @@ action lsp_handle(body, docs, eol):
     if method == "textDocument/didChange":
         let td = lsp_get(params, "textDocument")
         let uri = lsp_get_text(td, "uri")
-        let text = lsp_get_text(td, "text")
-        if len(text) == 0:
-            let change = lsp_first_item(lsp_get(params, "contentChanges"))
-            text = lsp_get_text(change, "text")
-        let next_docs = lsp_doc_put(docs, uri, text)
-        return [lsp_publish(uri, text, eol), next_docs, 0]
+        # Apply each change in order. A change with a range edits the stored
+        # document; one without a range replaces it. The old code took the last
+        # change's text as the whole document, so an incremental edit silently
+        # deleted everything the range did not name.
+        let changes = lsp_items(lsp_get(params, "contentChanges"))
+        let next_text = lsp_doc_text(docs, uri)
+        let applied = 0
+        for change in changes:
+            let rng = lsp_get(change, "range")
+            if (rng).kind == "obj":
+                let start = lsp_get(rng, "start")
+                let end = lsp_get(rng, "end")
+                let from_at = lsp_offset_of(next_text, lsp_get_num(start, "line"), lsp_get_num(start, "character"))
+                let to_at = lsp_offset_of(next_text, lsp_get_num(end, "line"), lsp_get_num(end, "character"))
+                if to_at < from_at:
+                    return [lsp_error_reply(lsp_id_json(id_node), (0 - 32602), "invalid change range", eol), docs, 0]
+                next_text = lsp_replace_range(next_text, from_at, to_at, lsp_get_text(change, "text"))
+            else:
+                next_text = lsp_get_text(change, "text")
+            applied = 1
+        if applied == 0:
+            # Full sync: the standard contentChanges form with no range, and the
+            # textDocument.text form this client has historically sent.
+            next_text = lsp_get_text(td, "text")
+            if len(next_text) == 0:
+                next_text = lsp_get_text(params, "text")
+        let next_docs = lsp_doc_put(docs, uri, next_text)
+        return [lsp_publish(uri, next_text, eol), next_docs, 0]
     if (method == "textDocument/hover") or (method == "textDocument/definition"):
         let td = lsp_get(params, "textDocument")
         let uri = lsp_get_text(td, "uri")

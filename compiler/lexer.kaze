@@ -1,7 +1,7 @@
 # lexer.kaze — Pure Kaze Tokenizer
 #
 # Emits NEWLINE, INDENT, DEDENT, STR, NUM, IDENT, OP (==, !=, <=, >=), SYM, EOF.
-# Every token carries its 1-based line and column.
+# Every token carries its 1-based line and its byte offset into the source.
 #
 # Indentation is the off-side rule: a deeper line opens an INDENT, a shallower
 # one closes as many DEDENTs as needed. Inside brackets (a list literal, a call
@@ -43,7 +43,6 @@ action tokenize(src):
     let len = len(src)
     let i = 0
     let line = 1
-    let col = 1
     let bracket_depth = 0
     let indent_stack = [0]
     # The ceiling is fuel, not a source limit: a 1 MB source needs more than a
@@ -53,7 +52,6 @@ action tokenize(src):
         # 1. Skip spaces and tabs
         if (c == " ") or (c == "\t"):
             i += 1
-            col += 1
         # 2. Comments
 
         elif c == "#":
@@ -67,22 +65,14 @@ action tokenize(src):
             token_push(meta, lens, "NEWLINE", "\n", line, i)
             i += 1
             line += 1
-            col = 1
             # Count leading spaces on the next line
             let spaces = 0
             while (i < len) and (((src)[i] otherwise "x") == " ") bounded 1000000000:
                 spaces += 1
                 i += 1
-                col += 1
-            # Ignore blank or comment-only lines, and lines inside
-            # brackets: indentation there is layout, not structure.
-            if bracket_depth > 0:
-                # Indentation inside brackets is layout, not structure, so the
-                # count is left as it stands. It was `set spaces to spaces`,
-                # which emits a self-assignment and a warning; + 0 says the
-                # same thing to the compiler without the warning.
-                spaces += 0
-            elif (i < len) and (((src)[i] otherwise "x") != "\n") and (((src)[i] otherwise "x") != "#"):
+            # Ignore blank or comment-only lines, and lines inside brackets:
+            # indentation there is layout, not structure.
+            if (bracket_depth == 0) and (i < len) and (((src)[i] otherwise "x") != "\n") and (((src)[i] otherwise "x") != "#"):
                 let curr_ind = ((indent_stack)[(len(indent_stack) - 1)] otherwise 0)
                 if spaces > curr_ind:
                     token_push(meta, lens, "INDENT", "", line, i)
@@ -103,7 +93,6 @@ action tokenize(src):
         elif c == "\"":
             let start = i
             i += 1
-            col += 1
             let text = ""
             let escaped = 0
             while (i < len) and (((src)[i] otherwise "\"") != "\"") bounded 1000000000:
@@ -114,7 +103,6 @@ action tokenize(src):
                         text = slice(src, (start + 1), i)
                     escaped = 1
                     i += 1
-                    col += 1
                     if i < len:
                         if (src)[i] == "n":
                             text += "\n"
@@ -125,7 +113,6 @@ action tokenize(src):
                 elif escaped == 1:
                     text += ((src)[i] otherwise "")
                 i += 1
-                col += 1
             if escaped == 0:
                 text = slice(src, (start + 1), i)
             # A string that never closes is a parse error, not something to
@@ -137,7 +124,6 @@ action tokenize(src):
             if (i < len) and (((src)[i] otherwise "x") == "\""):
                 closed = 1
                 i += 1
-                col += 1
             let kind = "STR"
             if closed == 0:
                 kind = "UNTERMINATED_STR"
@@ -157,7 +143,6 @@ action tokenize(src):
                         bad = 1
                     dots += 1
                 i += 1
-                col += 1
             let text = slice(src, start, i)
             if bad == 1:
                 token_push_text(meta, lens, strs, "BAD_NUM", text, line, start)
@@ -178,7 +163,6 @@ action tokenize(src):
             let start = i
             while (i < len) and (is_alphanumeric(((src)[i] otherwise "x")) == 1) bounded 1000000000:
                 i += 1
-                col += 1
             token_push(meta, lens, "IDENT", slice(src, start, i), line, start)
         else:
             # 7. Two-character operators
@@ -189,7 +173,6 @@ action tokenize(src):
                 if (two_s == "==") or (two_s == "!=") or (two_s == "<=") or (two_s == ">=") or (two_s == "<<") or (two_s == ">>") or (two_s == "+=") or (two_s == "-=") or (two_s == "*=") or (two_s == "/=") or (two_s == "%="):
                     token_push(meta, lens, "OP", two_s, line, i)
                     i += 2
-                    col += 2
                     is_two = 1
             # 8. Single-character symbols
             if is_two == 0:
@@ -200,7 +183,6 @@ action tokenize(src):
                         bracket_depth -= 1
                 token_push(meta, lens, "SYM", c, line, i)
                 i += 1
-                col += 1
     # Emit remaining DEDENT tokens at EOF
     while len(indent_stack) > 1 bounded 64:
         token_push(meta, lens, "DEDENT", "", line, i)

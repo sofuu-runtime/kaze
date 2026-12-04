@@ -1393,6 +1393,42 @@ action need_names(needs_node: AstNode):
         out += [(n).name]
     return out
 
+# The line a NEED node was declared on, so a diagnostic about the needs list
+# points at that entry instead of line 1.
+action need_line_of(needs_node: AstNode, name: text) -> num:
+    for n in (needs_node).children:
+        if (n).name == name:
+            return (n).line
+    return 1
+
+# Every item the checker walks as a routine body: actions, checks, filters,
+# fibers and co-located tests. The tensor pass used to omit TEST, so a test was
+# checked by one pass and skipped by the other.
+action is_callable_item(item: AstNode) -> num:
+    if (item).kind == "TEST":
+        return 1
+    if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER"):
+        return 1
+    return 0
+
+# The line of the first call to `name`, for a diagnostic about a capability the
+# call needs; 1 when the call is not present (defensive, the caller found one).
+action first_call_line(items: list, name: text) -> num:
+    let stack = []
+    for item in items:
+        stack += [item]
+    let cursor = 0
+    let limit = len(stack)
+    while cursor < limit bounded 10000000000:
+        let n = ((stack)[cursor] otherwise none_node())
+        cursor += 1
+        if ((n).kind == "CALL") and ((n).name == name):
+            return (n).line
+        for c in (n).children:
+            stack += [c]
+            limit += 1
+    return 1
+
 action declared_families(need_list):
     let out = []
     for n in need_list:
@@ -2159,7 +2195,7 @@ action collect_call_names(items: list) -> list:
             limit += 1
     return out
 
-action tensor_diags(items: list, need_list: list) -> list:
+action tensor_diags(items: list, need_list: list, needs_node: AstNode) -> list:
     recursion bounded 64
     let out = []
     # Names, not call nodes: collecting the nodes and converting them afterwards
@@ -2175,7 +2211,7 @@ action tensor_diags(items: list, need_list: list) -> list:
             touches = 1
     let entry = 0
     for item in items:
-        if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER"):
+        if is_callable_item(item) == 1:
             if len(tensor_spec_of_type((item).val_str)) > 0:
                 entry = 1
     if (touches == 1) or (entry == 1):
@@ -2194,14 +2230,15 @@ action tensor_diags(items: list, need_list: list) -> list:
             if family_of_word(n) == "memory":
                 declared = 1
         if declared == 0:
-            out += [diag("E_CAP_UNDECLARED", 1, "model_open reads the host filesystem but this file does not declare it; add 'memory' to the needs: line")]
+            out += [diag("E_CAP_UNDECLARED", first_call_line(items, "model_open"), "model_open reads the host filesystem but this file does not declare it; add 'memory' to the needs: line")]
     return out
 
 action check_program(prog: AstNode):
     recursion bounded 200
     let out = []
     let items = program_items(prog)
-    let need_list = need_names(program_needs(prog))
+    let needs_node = program_needs(prog)
+    let need_list = need_names(needs_node)
     let open = 0
     let use_node = program_uses(prog)
     if len((use_node).children) > 0:
@@ -2217,7 +2254,7 @@ action check_program(prog: AstNode):
     while i < len(need_list) bounded 100000:
         let n = ((need_list)[i] otherwise "")
         if cap_name_known(n) == 0:
-            out += [diag("E_KAZE_CAP_UNKNOWN", 1, ("'" + n + "' does not name a capability family or an instance"))]
+            out += [diag("E_KAZE_CAP_UNKNOWN", need_line_of(needs_node, n), ("'" + n + "' does not name a capability family or an instance"))]
         i += 1
     # 2. every routine and hook. The call graph is built once here: rebuilding it
     # per routine made the recursion check quadratic in the module.
@@ -2237,7 +2274,7 @@ action check_program(prog: AstNode):
             if list_has(seen_actions, (item).name) == 1:
                 out += [diag("E_KAZE_DUPLICATE_ROUTINE", (item).line, ("routine '" + (item).name + "' is declared more than once"))]
             seen_actions += [(item).name]
-        if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER") or ((item).kind == "TEST"):
+        if is_callable_item(item) == 1:
             out += check_item(item, declared, items, names_all, froms, tos, open)
         if (item).kind == "RECORD":
             if is_upper((item).name) == 0:
@@ -2245,7 +2282,7 @@ action check_program(prog: AstNode):
             for f in (item).children:
                 if starts_lower_word((f).name) == 0:
                     out += [diag("E_KAZE_CASING", (f).line, ("field '" + (f).name + "' must start with a lowercase letter or underscore"))]
-        if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER"):
+        if is_callable_item(item) == 1:
             if starts_lower_word((item).name) == 0:
                 out += [diag("E_KAZE_CASING", (item).line, (item_keyword(item) + " '" + (item).name + "' must start with a lowercase letter or underscore"))]
             for p in (child_at(item, 0)).children:
@@ -2269,13 +2306,13 @@ action check_program(prog: AstNode):
     #     names before program routines, so a routine called 'code' would leave every
     #     code(...) call compiled to the builtin and silently return the wrong value.
     for item in items:
-        if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER"):
+        if is_callable_item(item) == 1:
             if pure_builtin((item).name) == 1:
                 out += [diag("E_KAZE_RESERVED_NAME", (item).line, ("'" + (item).name + "' is a builtin; a routine may not reuse the name"))]
     # 3. the phase 13 rules: yield placement, fiber calls, fiber effects.
     out += concurrency_diags(items)
     # 3b. the phase 12 tensor shape algebra.
-    out += tensor_diags(items, need_list)
+    out += tensor_diags(items, need_list, needs_node)
     # 4. the _kz_ prefix is the compiler's, in every body and every parameter list.
     for item in items:
         out += reserved_diags(item, [], 0)

@@ -1,0 +1,36 @@
+# tests/compiler/lexer_test.kaze -- the pure tokenizer.
+#
+# The old compiler/test_lexer.kaze printed tokens and asserted nothing, and no
+# harness ran it. These tests pin the counts, kinds, lines and offsets the
+# parser relies on, plus the off-side rule's bracket suppression.
+use "./../../compiler/lexer.kaze"
+use "./../../compiler/token.kaze"
+test "tokenize counts and classifies a small routine":
+    let ts = tokenize("action add(a, b):\n    return a + b\n")
+    require tok_count(ts) == 17
+    require tok_kind(ts, 0) == "IDENT"
+    require tok_text(ts, 0) == "action"
+    require tok_kind(ts, 7) == "SYM"
+    require tok_text(ts, 7) == ":"
+    require tok_kind(ts, 8) == "NEWLINE"
+    require tok_kind(ts, 9) == "INDENT"
+    require tok_kind(ts, 16) == "EOF"
+
+test "tokens carry their 1-based line and byte offset":
+    let ts = tokenize("let x = 1\nlet y = 2\n")
+    require tok_line(ts, 0) == 1
+    require tok_at(ts, 0) == 0
+    # The second `let` starts after the 10-byte first line.
+    require tok_line(ts, 5) == 2
+    require tok_at(ts, 5) == 10
+
+test "indentation inside brackets opens no block":
+    let ts = tokenize("let xs = [\n    1,\n    2\n]\n")
+    let i = 0
+    let indents = 0
+    while i < tok_count(ts) bounded 1000:
+        if tok_kind(ts, i) == "INDENT":
+            indents += 1
+        i += 1
+    require indents == 0
+    require tok_kind(ts, (tok_count(ts) - 1)) == "EOF"

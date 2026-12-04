@@ -788,16 +788,6 @@ action m2_head(form: AstNode):
 action m2_arg(form: AstNode, i):
     return child_at(form, (i + 1))
 
-# Concatenate chunk strings pairwise. A left-to-right `out + part` loop is
-# quadratic on the multi-hundred-kilobyte bodies the self-hosted compiler
-# emits; pairwise reduction copies each byte O(log chunks) times instead.
-
-action m2_join(parts):
-    let out = ""
-    for p in parts:
-        out += p
-    return out
-
 action m2_slice(s, start, stop):
     let n = len(s)
     let lo = start
@@ -2819,32 +2809,6 @@ action group_lead_line(group: AstNode):
         if (n).line > 0:
             return (n).line
     return 0
-
-action fmt_dump_text(src, prog):
-    let ctx = build_fmt_ctx(src, prog)
-    let out = "SPOTS\n"
-    for sp in fmt_code_lines(prog):
-        out = (out + "  " + sp + "\n")
-    out = (out + "RAW " + len(scan_comments(src)) + "\n")
-    for c in scan_comments(src):
-        out = (out + "  raw [" + cm_line(c) + "|" + cm_inline(c) + "|" + cm_text(c) + "|" + cm_blank_before(c) + "|" + cm_blank_after(c) + "]\n")
-    out += "LEAD\n"
-    let i = 0
-    while i < len((ctx).lead_keys) bounded 100000:
-        let k = (((ctx).lead_keys)[i] otherwise 0)
-        let block = (((ctx).lead_vals)[i] otherwise [])
-        out = (out + "  key " + k + " ->")
-        for c in block:
-            out = (out + " [" + cm_text(c) + "]")
-        out += "\n"
-        i += 1
-    out += "TRAIL\n"
-    let j = 0
-    while j < len((ctx).trail_keys) bounded 100000:
-        out = (out + "  key " + (((ctx).trail_keys)[j] otherwise 0) + " -> " + (((ctx).trail_vals)[j] otherwise "") + "\n")
-        j += 1
-    out += "END\n"
-    return out
 
 # Does the source look like machine syntax? Same rule as the reference engine:
 # the first non-space, non-comment character opens a (kaze ...) root.

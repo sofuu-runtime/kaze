@@ -166,9 +166,7 @@ compiler/module.kaze::mz_use_target
 compiler/module.kaze::mz_validate_imports
 compiler/module.kaze::no_module
 compiler/parser.kaze::parse_binary
-compiler/qbe_codegen.kaze::qbe_collect_msgs
 compiler/qbe_codegen.kaze::qbe_collect_msgs_funcs
-compiler/qbe_codegen.kaze::qbe_collect_strs
 compiler/qbe_codegen.kaze::qbe_collect_strs_funcs
 compiler/qbe_codegen.kaze::qbe_msgs_add
 compiler/qbe_codegen.kaze::qbe_single_func

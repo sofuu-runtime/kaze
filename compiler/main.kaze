@@ -13,7 +13,7 @@
 #   <bin> lsp [session]            serve a framed LSP session (see lsp.kaze)
 #   <bin> module-manifest <file>   print the resolved module DAG for the host
 #   <bin> emit-c-unit <file> <tag> emit one module as its own translation unit
-#   <bin> emit-lib-c <file>       emit the reentrant compiler library (no main)
+#   <bin> emit-lib-c <file> [api] emit the reentrant compiler library (no main)
 #   <bin> version | --version      print the Kaze language version (kaze 1.0)
 #
 # The first parameter is the mode so that the single-argument form keeps
@@ -215,8 +215,8 @@ action emit_ir_source(src: text) -> text:
     return ir_render_phase(((prepared)[0] otherwise parse_source(src)))
 
 action emit_qbe_source(src: text) -> text:
-    # `emit_qbe` writes diagnostics into its result, and a diagnostic is not
-    # IL. Reflect that in the process status so a shell pipeline cannot mistake
+    # `emit-qbe` writes diagnostics into its result, and a diagnostic is not IL.
+    # Reflect that in the process status so a shell pipeline cannot mistake
     # E_KAZE_BACKEND_UNSUPPORTED for a successful empty program.
     let prepared = module_source_program(src)
     let diags = ((prepared)[1] otherwise [])
@@ -256,11 +256,29 @@ action emit_ir_c_source(src: text) -> text:
 # trap, and a fixed API appended from compiler/embed_api_c.c. The generated
 # routines are still static; the appended door swaps a per-handle arena in and
 # out around every call, so two handles never share file-scope state.
-action emit_lib_c_source(src: text) -> text:
+action emit_lib_c_source(src: text, explicit: text) -> text:
     let program = parse_source(src)
-    let api = source_read("compiler/embed_api_c.c")
-    if len(api) == 0:
-        api = source_read("kaze/compiler/embed_api_c.c")
+    let api = ""
+    if lsp_has_text(explicit) == 1:
+        # A missing positional argument arrives as nil, which is not "". The
+        # argv layer also turns a readable file argument into that file's
+        # contents, so an explicit path shows up here as the API source text.
+        # Accept both: read it when it is a path, use it when it is C text.
+        api = source_read(explicit)
+        if (len(api) == 0) and (lsp_contains(explicit, "\n") == 1):
+            api = explicit
+    else:
+        # Resolve the API half beside the source file, not against the process's
+        # working directory: a build run from another tree must not silently
+        # emit a library with no door. An explicit second argument overrides it.
+        let dir = mz_dirname(root_path())
+        if dir == "":
+            dir = "."
+        api = source_read((dir + "/embed_api_c.c"))
+        if len(api) == 0:
+            api = source_read("compiler/embed_api_c.c")
+        if len(api) == 0:
+            api = source_read("kaze/compiler/embed_api_c.c")
     if len(api) == 0:
         let status = exit_code(1)
         return "#error \"E_KAZE_EMBED_API: compiler/embed_api_c.c is missing\"\n"
@@ -316,7 +334,7 @@ action main(mode, src, backend, extra):
             tag = extra
         return emit_c_unit_source(src, tag)
     if selected == "emit-lib-c":
-        return emit_lib_c_source(src)
+        return emit_lib_c_source(src, extra)
     if selected == "emit-ir":
         return emit_ir_source(src)
     if selected == "emit-qbe":

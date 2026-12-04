@@ -1361,20 +1361,6 @@ static int compiler_emit_c(const char *source, Buf *out) {
     return rc;
 }
 
-/* emit-c plus the checker in the same invocation: a diagnostic program comes
- * back as #error instead of C, so a build needs one front-end pass, not two. */
-static int compiler_emit_c_checked(const char *source, Buf *out) {
-    char *argv[5];
-    int rc;
-    argv[0] = (char *)"kaze";
-    argv[1] = (char *)"emit-c-checked";
-    argv[2] = (char *)source;
-    argv[3] = NULL;
-    buf_init(out);
-    rc = run_compiler(argv, out);
-    return rc;
-}
-
 static int compiler_emit_test_c(const char *source, Buf *out) {
     char *argv[5];
     int rc;
@@ -2229,12 +2215,9 @@ static int build_source_ex(const char *source, const BuildOpts *opts, const char
     /* The checker is part of compilation: refuse a program with a hard
      * diagnostic rather than compiling whatever the parser recovered. The
      * compiler resolves imports itself, so the entry path goes in unchanged.
-     *
-     * This is a second front-end pass, and removing it is Plan 17.3's remaining
-     * step: `compiler_emit_c_checked` exists and returns the C plus the
-     * diagnostics in one call, but using it here also means *threading that C
-     * into the builder* instead of letting build_source_* emit again -- which is
-     * the refactor, not a one-line swap. */
+     * This is a separate front-end pass; merging it into emission would mean
+     * threading the emitted C through the builder, which is a refactor rather
+     * than a one-line swap. */
     buf_init(&diag);
     rc = compiler_check(source, &diag);
     if (rc != 0 || has_diagnostics(diag.data)) {
@@ -3665,6 +3648,9 @@ static int cmd_test(int argc, char **argv) {
         }
     }
     if (is_dir("tests/stdlib")) collect_kaze_files("tests/stdlib", &files, 0);
+    /* The compiler's own suites live beside the source they exercise. They are
+     * `_test.kaze` files, so `kaze test` is the only harness that runs them. */
+    if (is_dir("tests/compiler")) collect_kaze_files("tests/compiler", &files, 0);
     else if (is_dir("tests")) collect_kaze_files("tests", &files, 1);
     /* Co-located tests: a source file that carries `test "..."` blocks is a
      * suite too. Modules of a library live in lib/; a project's application

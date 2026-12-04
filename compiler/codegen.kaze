@@ -1661,7 +1661,7 @@ action emit_bin_op(op, l, r):
         return ("kz_and(" + l + ", " + r + ")")
     if op == "or":
         return ("kz_or(" + l + ", " + r + ")")
-    return "kz_nil()"
+    return ("kz_unavailable(" + escape_c_str(("binary operator " + op)) + ")")
 
 # Whether an expression may be evaluated twice: the lazy fallback repeats its
 # operands in the condition and in the true arm, so only shapes that allocate
@@ -1687,7 +1687,6 @@ action c_expr_stable(e: AstNode) -> num:
 # read) has no native failure path, so the inner expression is emitted as it is.
 action emit_c_fallback(node: AstNode):
     recursion bounded 200
-    ensure len(result) >= 0
     let inner = child_at(node, 0)
     let fb = child_at(node, 1)
     let fb_s = emit_c_expr(fb)
@@ -2218,7 +2217,7 @@ action emit_c_expr(node: AstNode):
         return ("kz_fiber_join(" + emit_c_expr(child_at(node, 0)) + ")")
     if k == "CALL":
         return emit_c_call(node)
-    return "kz_nil()"
+    return ("kz_unavailable(" + escape_c_str(("expression kind " + k)) + ")")
 
 # ── phase 13: the fiber body transform ─────────────────────────────────
 #
@@ -2546,7 +2545,7 @@ action emit_c_stmt_inner(stmt: AstNode, ind, fx: EmitFx):
     if k == "SEND":
         # Children are [value, channel], the order the source writes them in.
         return (ind + "(void)kz_chan_send(" + emit_c_expr(child_at(stmt, 1)) + ", " + emit_c_expr(child_at(stmt, 0)) + ");\n")
-    return ""
+    return (ind + "(void)kz_unavailable(" + escape_c_str(("statement kind " + k)) + ");\n")
 
 # ── items and program ───────────────────────────────────────────────────
 

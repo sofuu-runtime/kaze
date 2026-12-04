@@ -509,9 +509,9 @@ action unit_abbrev(w):
         return 1
     if (w == "C") or (w == "K") or (w == "A"):
         return 1
-    if (w == "Pa") or (w == "hPa") or (w == "mbar") or (w == "A"):
+    if (w == "Pa") or (w == "hPa") or (w == "mbar"):
         return 1
-    if (w == "%") or (w == "m/s") or (w == "km/h") or (w == "m/s2") or (w == "kg/m3"):
+    if (w == "%") or (w == "m/s") or (w == "km/h") or (w == "m/s2"):
         return 1
     return 0
 
@@ -701,7 +701,7 @@ action kaze_version() -> text:
 # lexer.kaze — Pure Kaze Tokenizer
 #
 # Emits NEWLINE, INDENT, DEDENT, STR, NUM, IDENT, OP (==, !=, <=, >=), SYM, EOF.
-# Every token carries its 1-based line and column.
+# Every token carries its 1-based line and its byte offset into the source.
 #
 # Indentation is the off-side rule: a deeper line opens an INDENT, a shallower
 # one closes as many DEDENTs as needed. Inside brackets (a list literal, a call
@@ -742,7 +742,6 @@ action tokenize(src):
     let len = len(src)
     let i = 0
     let line = 1
-    let col = 1
     let bracket_depth = 0
     let indent_stack = [0]
     # The ceiling is fuel, not a source limit: a 1 MB source needs more than a
@@ -752,7 +751,6 @@ action tokenize(src):
         # 1. Skip spaces and tabs
         if (c == " ") or (c == "\t"):
             i += 1
-            col += 1
         # 2. Comments
 
         elif c == "#":
@@ -766,22 +764,14 @@ action tokenize(src):
             token_push(meta, lens, "NEWLINE", "\n", line, i)
             i += 1
             line += 1
-            col = 1
             # Count leading spaces on the next line
             let spaces = 0
             while (i < len) and (((src)[i] otherwise "x") == " ") bounded 1000000000:
                 spaces += 1
                 i += 1
-                col += 1
-            # Ignore blank or comment-only lines, and lines inside
-            # brackets: indentation there is layout, not structure.
-            if bracket_depth > 0:
-                # Indentation inside brackets is layout, not structure, so the
-                # count is left as it stands. It was `set spaces to spaces`,
-                # which emits a self-assignment and a warning; + 0 says the
-                # same thing to the compiler without the warning.
-                spaces += 0
-            elif (i < len) and (((src)[i] otherwise "x") != "\n") and (((src)[i] otherwise "x") != "#"):
+            # Ignore blank or comment-only lines, and lines inside brackets:
+            # indentation there is layout, not structure.
+            if (bracket_depth == 0) and (i < len) and (((src)[i] otherwise "x") != "\n") and (((src)[i] otherwise "x") != "#"):
                 let curr_ind = ((indent_stack)[(len(indent_stack) - 1)] otherwise 0)
                 if spaces > curr_ind:
                     token_push(meta, lens, "INDENT", "", line, i)
@@ -802,7 +792,6 @@ action tokenize(src):
         elif c == "\"":
             let start = i
             i += 1
-            col += 1
             let text = ""
             let escaped = 0
             while (i < len) and (((src)[i] otherwise "\"") != "\"") bounded 1000000000:
@@ -813,7 +802,6 @@ action tokenize(src):
                         text = slice(src, (start + 1), i)
                     escaped = 1
                     i += 1
-                    col += 1
                     if i < len:
                         if (src)[i] == "n":
                             text += "\n"
@@ -824,7 +812,6 @@ action tokenize(src):
                 elif escaped == 1:
                     text += ((src)[i] otherwise "")
                 i += 1
-                col += 1
             if escaped == 0:
                 text = slice(src, (start + 1), i)
             # A string that never closes is a parse error, not something to
@@ -836,7 +823,6 @@ action tokenize(src):
             if (i < len) and (((src)[i] otherwise "x") == "\""):
                 closed = 1
                 i += 1
-                col += 1
             let kind = "STR"
             if closed == 0:
                 kind = "UNTERMINATED_STR"
@@ -856,7 +842,6 @@ action tokenize(src):
                         bad = 1
                     dots += 1
                 i += 1
-                col += 1
             let text = slice(src, start, i)
             if bad == 1:
                 token_push_text(meta, lens, strs, "BAD_NUM", text, line, start)
@@ -877,7 +862,6 @@ action tokenize(src):
             let start = i
             while (i < len) and (is_alphanumeric(((src)[i] otherwise "x")) == 1) bounded 1000000000:
                 i += 1
-                col += 1
             token_push(meta, lens, "IDENT", slice(src, start, i), line, start)
         else:
             # 7. Two-character operators
@@ -888,7 +872,6 @@ action tokenize(src):
                 if (two_s == "==") or (two_s == "!=") or (two_s == "<=") or (two_s == ">=") or (two_s == "<<") or (two_s == ">>") or (two_s == "+=") or (two_s == "-=") or (two_s == "*=") or (two_s == "/=") or (two_s == "%="):
                     token_push(meta, lens, "OP", two_s, line, i)
                     i += 2
-                    col += 2
                     is_two = 1
             # 8. Single-character symbols
             if is_two == 0:
@@ -899,7 +882,6 @@ action tokenize(src):
                         bracket_depth -= 1
                 token_push(meta, lens, "SYM", c, line, i)
                 i += 1
-                col += 1
     # Emit remaining DEDENT tokens at EOF
     while len(indent_stack) > 1 bounded 64:
         token_push(meta, lens, "DEDENT", "", line, i)
@@ -3970,6 +3952,42 @@ action need_names(needs_node: AstNode):
         out += [(n).name]
     return out
 
+# The line a NEED node was declared on, so a diagnostic about the needs list
+# points at that entry instead of line 1.
+action need_line_of(needs_node: AstNode, name: text) -> num:
+    for n in (needs_node).children:
+        if (n).name == name:
+            return (n).line
+    return 1
+
+# Every item the checker walks as a routine body: actions, checks, filters,
+# fibers and co-located tests. The tensor pass used to omit TEST, so a test was
+# checked by one pass and skipped by the other.
+action is_callable_item(item: AstNode) -> num:
+    if (item).kind == "TEST":
+        return 1
+    if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER"):
+        return 1
+    return 0
+
+# The line of the first call to `name`, for a diagnostic about a capability the
+# call needs; 1 when the call is not present (defensive, the caller found one).
+action first_call_line(items: list, name: text) -> num:
+    let stack = []
+    for item in items:
+        stack += [item]
+    let cursor = 0
+    let limit = len(stack)
+    while cursor < limit bounded 10000000000:
+        let n = ((stack)[cursor] otherwise none_node())
+        cursor += 1
+        if ((n).kind == "CALL") and ((n).name == name):
+            return (n).line
+        for c in (n).children:
+            stack += [c]
+            limit += 1
+    return 1
+
 action declared_families(need_list):
     let out = []
     for n in need_list:
@@ -4736,7 +4754,7 @@ action collect_call_names(items: list) -> list:
             limit += 1
     return out
 
-action tensor_diags(items: list, need_list: list) -> list:
+action tensor_diags(items: list, need_list: list, needs_node: AstNode) -> list:
     recursion bounded 64
     let out = []
     # Names, not call nodes: collecting the nodes and converting them afterwards
@@ -4752,7 +4770,7 @@ action tensor_diags(items: list, need_list: list) -> list:
             touches = 1
     let entry = 0
     for item in items:
-        if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER"):
+        if is_callable_item(item) == 1:
             if len(tensor_spec_of_type((item).val_str)) > 0:
                 entry = 1
     if (touches == 1) or (entry == 1):
@@ -4771,14 +4789,15 @@ action tensor_diags(items: list, need_list: list) -> list:
             if family_of_word(n) == "memory":
                 declared = 1
         if declared == 0:
-            out += [diag("E_CAP_UNDECLARED", 1, "model_open reads the host filesystem but this file does not declare it; add 'memory' to the needs: line")]
+            out += [diag("E_CAP_UNDECLARED", first_call_line(items, "model_open"), "model_open reads the host filesystem but this file does not declare it; add 'memory' to the needs: line")]
     return out
 
 action check_program(prog: AstNode):
     recursion bounded 200
     let out = []
     let items = program_items(prog)
-    let need_list = need_names(program_needs(prog))
+    let needs_node = program_needs(prog)
+    let need_list = need_names(needs_node)
     let open = 0
     let use_node = program_uses(prog)
     if len((use_node).children) > 0:
@@ -4794,7 +4813,7 @@ action check_program(prog: AstNode):
     while i < len(need_list) bounded 100000:
         let n = ((need_list)[i] otherwise "")
         if cap_name_known(n) == 0:
-            out += [diag("E_KAZE_CAP_UNKNOWN", 1, ("'" + n + "' does not name a capability family or an instance"))]
+            out += [diag("E_KAZE_CAP_UNKNOWN", need_line_of(needs_node, n), ("'" + n + "' does not name a capability family or an instance"))]
         i += 1
     # 2. every routine and hook. The call graph is built once here: rebuilding it
     # per routine made the recursion check quadratic in the module.
@@ -4814,7 +4833,7 @@ action check_program(prog: AstNode):
             if list_has(seen_actions, (item).name) == 1:
                 out += [diag("E_KAZE_DUPLICATE_ROUTINE", (item).line, ("routine '" + (item).name + "' is declared more than once"))]
             seen_actions += [(item).name]
-        if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER") or ((item).kind == "TEST"):
+        if is_callable_item(item) == 1:
             out += check_item(item, declared, items, names_all, froms, tos, open)
         if (item).kind == "RECORD":
             if is_upper((item).name) == 0:
@@ -4822,7 +4841,7 @@ action check_program(prog: AstNode):
             for f in (item).children:
                 if starts_lower_word((f).name) == 0:
                     out += [diag("E_KAZE_CASING", (f).line, ("field '" + (f).name + "' must start with a lowercase letter or underscore"))]
-        if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER"):
+        if is_callable_item(item) == 1:
             if starts_lower_word((item).name) == 0:
                 out += [diag("E_KAZE_CASING", (item).line, (item_keyword(item) + " '" + (item).name + "' must start with a lowercase letter or underscore"))]
             for p in (child_at(item, 0)).children:
@@ -4846,13 +4865,13 @@ action check_program(prog: AstNode):
     #     names before program routines, so a routine called 'code' would leave every
     #     code(...) call compiled to the builtin and silently return the wrong value.
     for item in items:
-        if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER"):
+        if is_callable_item(item) == 1:
             if pure_builtin((item).name) == 1:
                 out += [diag("E_KAZE_RESERVED_NAME", (item).line, ("'" + (item).name + "' is a builtin; a routine may not reuse the name"))]
     # 3. the phase 13 rules: yield placement, fiber calls, fiber effects.
     out += concurrency_diags(items)
     # 3b. the phase 12 tensor shape algebra.
-    out += tensor_diags(items, need_list)
+    out += tensor_diags(items, need_list, needs_node)
     # 4. the _kz_ prefix is the compiler's, in every body and every parameter list.
     for item in items:
         out += reserved_diags(item, [], 0)
@@ -5975,9 +5994,12 @@ action mz_module_flags(module: KzModule) -> text:
 # M <tag> <path> <dep-tags> <interface-hash> <flags>
 # Tab-separated because a path may contain spaces.
 action mz_manifest(root_path: text) -> text:
-    let loaded = mz_load(root_path)
-    let mods = ((loaded)[0] otherwise [])
-    let diags = ((loaded)[1] otherwise [])
+    # Publish only a validated graph: mz_prepare resolves, rewrites and reports
+    # the same diagnostics the check path does. Reading mz_load's raw modules
+    # published tags and hashes from a graph no pass had accepted.
+    let prepared = mz_prepare(root_path)
+    let mods = ((prepared)[0] otherwise [])
+    let diags = ((prepared)[1] otherwise [])
     let out = ""
     if len(diags) > 0:
         for d in diags:
@@ -6842,16 +6864,6 @@ action m2_head(form: AstNode):
 
 action m2_arg(form: AstNode, i):
     return child_at(form, (i + 1))
-
-# Concatenate chunk strings pairwise. A left-to-right `out + part` loop is
-# quadratic on the multi-hundred-kilobyte bodies the self-hosted compiler
-# emits; pairwise reduction copies each byte O(log chunks) times instead.
-
-action m2_join(parts):
-    let out = ""
-    for p in parts:
-        out += p
-    return out
 
 action m2_slice(s, start, stop):
     let n = len(s)
@@ -8874,32 +8886,6 @@ action group_lead_line(group: AstNode):
         if (n).line > 0:
             return (n).line
     return 0
-
-action fmt_dump_text(src, prog):
-    let ctx = build_fmt_ctx(src, prog)
-    let out = "SPOTS\n"
-    for sp in fmt_code_lines(prog):
-        out = (out + "  " + sp + "\n")
-    out = (out + "RAW " + len(scan_comments(src)) + "\n")
-    for c in scan_comments(src):
-        out = (out + "  raw [" + cm_line(c) + "|" + cm_inline(c) + "|" + cm_text(c) + "|" + cm_blank_before(c) + "|" + cm_blank_after(c) + "]\n")
-    out += "LEAD\n"
-    let i = 0
-    while i < len((ctx).lead_keys) bounded 100000:
-        let k = (((ctx).lead_keys)[i] otherwise 0)
-        let block = (((ctx).lead_vals)[i] otherwise [])
-        out = (out + "  key " + k + " ->")
-        for c in block:
-            out = (out + " [" + cm_text(c) + "]")
-        out += "\n"
-        i += 1
-    out += "TRAIL\n"
-    let j = 0
-    while j < len((ctx).trail_keys) bounded 100000:
-        out = (out + "  key " + (((ctx).trail_keys)[j] otherwise 0) + " -> " + (((ctx).trail_vals)[j] otherwise "") + "\n")
-        j += 1
-    out += "END\n"
-    return out
 
 # Does the source look like machine syntax? Same rule as the reference engine:
 # the first non-space, non-comment character opens a (kaze ...) root.
@@ -10988,8 +10974,6 @@ action ir_c_stmt(ins: IRInstr) -> text:
         return ("    printf(\"[info] %s\\n\", (" + a + ") ? \"true\" : \"false\");\n")
     if op == "alert_bool":
         return ("    fprintf(stderr, \"[alert] %s\\n\", (" + a + ") ? \"true\" : \"false\");\n")
-    if op == "load":
-        return ir_c_decl((ins).dst, ins_type_of_load(ins), ir_c_name((ins).a))
     if op == "store":
         return ("    " + ir_c_name((ins).a) + " = " + b + ";\n")
     if op == "copy":
@@ -11015,7 +10999,7 @@ action ir_c_stmt(ins: IRInstr) -> text:
     if op == "bxor_i64":
         return ir_c_decl((ins).dst, "i64", (a + " ^ " + b))
     if op == "shl_i64":
-        return ir_c_decl((ins).dst, "i64", (a + " << (" + b + " & 63)"))
+        return ir_c_decl((ins).dst, "i64", ("(int64_t)((uint64_t)" + a + " << (" + b + " & 63))"))
     if op == "shr_i64":
         return ir_c_decl((ins).dst, "i64", ("(int64_t)((uint64_t)" + a + " >> (" + b + " & 63))"))
     if op == "cmp_eq_f64":
@@ -11122,12 +11106,6 @@ action ir_c_string(s: text) -> text:
             out += ch
         i += 1
     return (out + "\"")
-
-# The load type is carried by the slot list in a full backend. The textual
-# instruction does not repeat it, so this helper is replaced by the slot type
-# map in ir_c_func. Kept for the renderer's instruction-only signature.
-action ins_type_of_load(ins: IRInstr) -> text:
-    return "f64"
 
 action ir_c_func(f: IRFunc) -> text:
     let params = ""
@@ -11377,9 +11355,6 @@ action qbe_msgs_add(msgs, text: text) -> list:
             return msgs
     return (msgs + [text])
 
-action qbe_collect_msgs(prog: IRProgram) -> list:
-    return qbe_collect_msgs_funcs((prog).funcs)
-
 action qbe_collect_msgs_funcs(funcs) -> list:
     let msgs = []
     for f in funcs:
@@ -11408,9 +11383,6 @@ action qbe_strs_add(strs, text: text) -> list:
         if s == text:
             return strs
     return (strs + [text])
-
-action qbe_collect_strs(prog: IRProgram) -> list:
-    return qbe_collect_strs_funcs((prog).funcs)
 
 action qbe_collect_strs_funcs(funcs) -> list:
     let strs = []
@@ -11769,25 +11741,6 @@ action qbe_func(f: IRFunc, msgs, strs) -> text:
     out += "}\n\n"
     return out
 
-action qbe_single_func(funcs) -> IRFunc:
-    let found = IRFunc(name: "", params: [], ret: "void", slots: [], body: [])
-    let count = 0
-    for f in funcs:
-        if count == 0:
-            found = f
-        count += 1
-    if count == 1:
-        return found
-    return IRFunc(name: "", params: [], ret: "void", slots: [], body: [])
-
-action qbe_main_wrapper(prog: IRProgram) -> text:
-    let m = ir_func_named((prog).funcs, "main")
-    if (m).name == "":
-        # The C99 entry point falls back to the only action in the unit; a
-        # library with zero or several actions prints the module-loaded line.
-        m = qbe_single_func((prog).funcs)
-    return qbe_entry_text(m)
-
 action qbe_entry_text(m: IRFunc) -> text:
     if (m).name == "":
         let out = "data $kz_nomain = { b \"Kaze module loaded (no main entry)\", b 0 }\n"
@@ -11960,29 +11913,6 @@ action emit_qbe_phase(prog: AstNode) -> text:
         out += single_text
     else:
         out += qbe_entry_text(ir_func_named([], "main"))
-    return out
-
-action emit_qbe(prog: IRProgram) -> text:
-    if len((prog).errors) > 0:
-        let out = ""
-        for e in (prog).errors:
-            out = (out + e + "\n")
-        return out
-    let msgs = qbe_collect_msgs(prog)
-    let out = "# Generated by Kaze IR -> QBE (Step 11.2)\n"
-    let i = 0
-    for m in msgs:
-        out = (out + "data $kz_msg" + ir_num_text(i) + " = { b \"" + qbe_escape(m) + "\", b 0 }\n")
-        i += 1
-    let strs = qbe_collect_strs(prog)
-    let si = 0
-    for text in strs:
-        out = (out + "data $kz_str" + ir_num_text(si) + " = { b \"" + qbe_escape(text) + "\", b 0 }\n")
-        si += 1
-    out += "\n"
-    for f in (prog).funcs:
-        out = (out + qbe_func(f, msgs, strs) + "\n")
-    out += qbe_main_wrapper(prog)
     return out
 
 # codegen.kaze — Pure Kaze C99 Emitter
@@ -13647,7 +13577,7 @@ action emit_bin_op(op, l, r):
         return ("kz_and(" + l + ", " + r + ")")
     if op == "or":
         return ("kz_or(" + l + ", " + r + ")")
-    return "kz_nil()"
+    return ("kz_unavailable(" + escape_c_str(("binary operator " + op)) + ")")
 
 # Whether an expression may be evaluated twice: the lazy fallback repeats its
 # operands in the condition and in the true arm, so only shapes that allocate
@@ -13673,7 +13603,6 @@ action c_expr_stable(e: AstNode) -> num:
 # read) has no native failure path, so the inner expression is emitted as it is.
 action emit_c_fallback(node: AstNode):
     recursion bounded 200
-    ensure len(result) >= 0
     let inner = child_at(node, 0)
     let fb = child_at(node, 1)
     let fb_s = emit_c_expr(fb)
@@ -14204,7 +14133,7 @@ action emit_c_expr(node: AstNode):
         return ("kz_fiber_join(" + emit_c_expr(child_at(node, 0)) + ")")
     if k == "CALL":
         return emit_c_call(node)
-    return "kz_nil()"
+    return ("kz_unavailable(" + escape_c_str(("expression kind " + k)) + ")")
 
 # ── phase 13: the fiber body transform ─────────────────────────────────
 #
@@ -14532,7 +14461,7 @@ action emit_c_stmt_inner(stmt: AstNode, ind, fx: EmitFx):
     if k == "SEND":
         # Children are [value, channel], the order the source writes them in.
         return (ind + "(void)kz_chan_send(" + emit_c_expr(child_at(stmt, 1)) + ", " + emit_c_expr(child_at(stmt, 0)) + ");\n")
-    return ""
+    return (ind + "(void)kz_unavailable(" + escape_c_str(("statement kind " + k)) + ");\n")
 
 # ── items and program ───────────────────────────────────────────────────
 
@@ -17468,6 +17397,44 @@ action lsp_doc_text(docs, uri):
     let d = ((docs)[idx] otherwise lsp_empty_doc())
     return (d).text
 
+# Byte offset of a 0-based LSP position. The document is bytes, as everywhere
+# in this compiler; a character past the end of its line clamps to the line
+# break, and a line past the document clamps to the document end.
+action lsp_offset_of(text: text, want_line: num, want_char: num) -> num:
+    let n = len(text)
+    let at = 0
+    let line = 0
+    while (at < n) and (line < want_line) bounded 4000000:
+        if ((text)[at] otherwise "") == "\n":
+            line += 1
+        at += 1
+    if line < want_line:
+        return n
+    let character = want_char
+    if character < 0:
+        character = 0
+    let seen = 0
+    while (at < n) and (seen < character) and (((text)[at] otherwise "") != "\n") bounded 4000000:
+        at += 1
+        seen += 1
+    return at
+
+# Replace [start_at, end_at) with insert. Every boundary is clamped, so a
+# malformed range cannot slice outside the stored document.
+action lsp_replace_range(text: text, start_at: num, end_at: num, insert: text) -> text:
+    let n = len(text)
+    let s = start_at
+    if s < 0:
+        s = 0
+    if s > n:
+        s = n
+    let e = end_at
+    if e < s:
+        e = s
+    if e > n:
+        e = n
+    return (lsp_slice(text, 0, s) + insert + lsp_slice(text, e, (n - e)))
+
 # ── source lines ───────────────────────────────────────────────────────
 
 action lsp_split_lines(text):
@@ -17790,12 +17757,34 @@ action lsp_handle(body, docs, eol):
     if method == "textDocument/didChange":
         let td = lsp_get(params, "textDocument")
         let uri = lsp_get_text(td, "uri")
-        let text = lsp_get_text(td, "text")
-        if len(text) == 0:
-            let change = lsp_first_item(lsp_get(params, "contentChanges"))
-            text = lsp_get_text(change, "text")
-        let next_docs = lsp_doc_put(docs, uri, text)
-        return [lsp_publish(uri, text, eol), next_docs, 0]
+        # Apply each change in order. A change with a range edits the stored
+        # document; one without a range replaces it. The old code took the last
+        # change's text as the whole document, so an incremental edit silently
+        # deleted everything the range did not name.
+        let changes = lsp_items(lsp_get(params, "contentChanges"))
+        let next_text = lsp_doc_text(docs, uri)
+        let applied = 0
+        for change in changes:
+            let rng = lsp_get(change, "range")
+            if (rng).kind == "obj":
+                let start = lsp_get(rng, "start")
+                let end = lsp_get(rng, "end")
+                let from_at = lsp_offset_of(next_text, lsp_get_num(start, "line"), lsp_get_num(start, "character"))
+                let to_at = lsp_offset_of(next_text, lsp_get_num(end, "line"), lsp_get_num(end, "character"))
+                if to_at < from_at:
+                    return [lsp_error_reply(lsp_id_json(id_node), (0 - 32602), "invalid change range", eol), docs, 0]
+                next_text = lsp_replace_range(next_text, from_at, to_at, lsp_get_text(change, "text"))
+            else:
+                next_text = lsp_get_text(change, "text")
+            applied = 1
+        if applied == 0:
+            # Full sync: the standard contentChanges form with no range, and the
+            # textDocument.text form this client has historically sent.
+            next_text = lsp_get_text(td, "text")
+            if len(next_text) == 0:
+                next_text = lsp_get_text(params, "text")
+        let next_docs = lsp_doc_put(docs, uri, next_text)
+        return [lsp_publish(uri, next_text, eol), next_docs, 0]
     if (method == "textDocument/hover") or (method == "textDocument/definition"):
         let td = lsp_get(params, "textDocument")
         let uri = lsp_get_text(td, "uri")
@@ -17913,7 +17902,7 @@ action lsp_looks_like_session(v) -> num:
 #   <bin> lsp [session]            serve a framed LSP session (see lsp.kaze)
 #   <bin> module-manifest <file>   print the resolved module DAG for the host
 #   <bin> emit-c-unit <file> <tag> emit one module as its own translation unit
-#   <bin> emit-lib-c <file>       emit the reentrant compiler library (no main)
+#   <bin> emit-lib-c <file> [api] emit the reentrant compiler library (no main)
 #   <bin> version | --version      print the Kaze language version (kaze 1.0)
 #
 # The first parameter is the mode so that the single-argument form keeps
@@ -18103,8 +18092,8 @@ action emit_ir_source(src: text) -> text:
     return ir_render_phase(((prepared)[0] otherwise parse_source(src)))
 
 action emit_qbe_source(src: text) -> text:
-    # `emit_qbe` writes diagnostics into its result, and a diagnostic is not
-    # IL. Reflect that in the process status so a shell pipeline cannot mistake
+    # `emit-qbe` writes diagnostics into its result, and a diagnostic is not IL.
+    # Reflect that in the process status so a shell pipeline cannot mistake
     # E_KAZE_BACKEND_UNSUPPORTED for a successful empty program.
     let prepared = module_source_program(src)
     let diags = ((prepared)[1] otherwise [])
@@ -18144,11 +18133,29 @@ action emit_ir_c_source(src: text) -> text:
 # trap, and a fixed API appended from compiler/embed_api_c.c. The generated
 # routines are still static; the appended door swaps a per-handle arena in and
 # out around every call, so two handles never share file-scope state.
-action emit_lib_c_source(src: text) -> text:
+action emit_lib_c_source(src: text, explicit: text) -> text:
     let program = parse_source(src)
-    let api = source_read("compiler/embed_api_c.c")
-    if len(api) == 0:
-        api = source_read("kaze/compiler/embed_api_c.c")
+    let api = ""
+    if lsp_has_text(explicit) == 1:
+        # A missing positional argument arrives as nil, which is not "". The
+        # argv layer also turns a readable file argument into that file's
+        # contents, so an explicit path shows up here as the API source text.
+        # Accept both: read it when it is a path, use it when it is C text.
+        api = source_read(explicit)
+        if (len(api) == 0) and (lsp_contains(explicit, "\n") == 1):
+            api = explicit
+    else:
+        # Resolve the API half beside the source file, not against the process's
+        # working directory: a build run from another tree must not silently
+        # emit a library with no door. An explicit second argument overrides it.
+        let dir = mz_dirname(root_path())
+        if dir == "":
+            dir = "."
+        api = source_read((dir + "/embed_api_c.c"))
+        if len(api) == 0:
+            api = source_read("compiler/embed_api_c.c")
+        if len(api) == 0:
+            api = source_read("kaze/compiler/embed_api_c.c")
     if len(api) == 0:
         let status = exit_code(1)
         return "#error \"E_KAZE_EMBED_API: compiler/embed_api_c.c is missing\"\n"
@@ -18204,7 +18211,7 @@ action main(mode, src, backend, extra):
             tag = extra
         return emit_c_unit_source(src, tag)
     if selected == "emit-lib-c":
-        return emit_lib_c_source(src)
+        return emit_lib_c_source(src, extra)
     if selected == "emit-ir":
         return emit_ir_source(src)
     if selected == "emit-qbe":

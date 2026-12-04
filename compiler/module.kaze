@@ -1119,9 +1119,12 @@ action mz_module_flags(module: KzModule) -> text:
 # M <tag> <path> <dep-tags> <interface-hash> <flags>
 # Tab-separated because a path may contain spaces.
 action mz_manifest(root_path: text) -> text:
-    let loaded = mz_load(root_path)
-    let mods = ((loaded)[0] otherwise [])
-    let diags = ((loaded)[1] otherwise [])
+    # Publish only a validated graph: mz_prepare resolves, rewrites and reports
+    # the same diagnostics the check path does. Reading mz_load's raw modules
+    # published tags and hashes from a graph no pass had accepted.
+    let prepared = mz_prepare(root_path)
+    let mods = ((prepared)[0] otherwise [])
+    let diags = ((prepared)[1] otherwise [])
     let out = ""
     if len(diags) > 0:
         for d in diags:
