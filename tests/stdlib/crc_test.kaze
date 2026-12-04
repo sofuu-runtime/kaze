@@ -59,6 +59,12 @@ action main() -> num:
     failures = check("CRC-16/CCITT-FALSE is 0x29B1", (crc16_ccitt_false(digits) == 10673), failures)
     failures = check("CRC-16/XMODEM is 0x31C3", (crc16_xmodem(digits) == 12739), failures)
     failures = check("CRC-16/MCRF4XX is 0x6F91", (crc16_mcrf4xx(digits) == 28561), failures)
+    # The same two messages as text: text is bytes with a length, and the text
+    # entry points read those bytes with byte_at. Before the byte loop existed a
+    # text argument silently returned the seed for every message.
+    failures = check("CCITT-FALSE over text 123456789 is 0x29B1", (crc16_ccitt_false_text("123456789") == 10673), failures)
+    failures = check("MCRF4XX over text 123456789 is 0x6F91", (crc16_mcrf4xx_text("123456789") == 28561), failures)
+    failures = check("the text and list paths agree", ((crc16_ccitt_false_text("123456789") == crc16_ccitt_false(digits)) and (crc16_mcrf4xx_text("123456789") == crc16_mcrf4xx(digits))), failures)
     # 0xBB3D is 47933: poly 0x8005 reflected (0xA001), init 0.
     failures = check("CRC-16/ARC is 0xBB3D", (crc16_reflected(digits, 0, 40961) == 47933), failures)
     # An empty message has no bit to shift, so the register is the init value unchanged.
@@ -141,5 +147,5 @@ action main() -> num:
     failures = check("200 random buffers: a split buffer accumulates to the whole one", (split_mismatches == 0), failures)
     failures = check("200 random buffers: crc(a)^crc(b)^crc(a^b) stays the zero-message crc", (linear_mismatches == 0), failures)
     if failures == 0:
-        log.info("OK crc: 17 checks")
+        log.info("OK crc: 20 checks")
     return failures

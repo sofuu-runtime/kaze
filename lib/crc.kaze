@@ -30,6 +30,11 @@
 # fold over bytes, so continuing a partial buffer is the one-shot function with the
 # previous register value as the init. crc16_accumulate and crc16_mcrf4xx_accumulate
 # are exactly that, and the suite checks a split buffer against a whole one.
+#
+# The list entry points fold a byte list; a text is folded by the *_text entry points,
+# which read each byte with byte_at. Iterating a text yields one-byte texts, so the
+# list form cannot silently stand in for it: a text goes through crc16_ccitt_false_text
+# or crc16_mcrf4xx_text and the suite pins both to the published check values.
 
 # One byte through the MSB-first register. Both inputs are masked: a caller that hands
 # over a number outside a byte or outside 16 bits gets the defined low bits, not a
@@ -99,3 +104,28 @@ action crc16_mcrf4xx(bytes) -> num:
 # bytes, which is one more call to this.
 action crc16_mcrf4xx_accumulate(crc, bytes) -> num:
     return crc16_reflected(bytes, crc, 33800)
+
+# CRC-16 over a text, MSB-first, from an explicit starting register value.
+action crc16_ccitt_text(t, init, poly) -> num:
+    let c = (init & 65535)
+    let n = len(t)
+    let i = 0
+    while i < n bounded 1000000:
+        c = crc16_ccitt_step(c, byte_at(t, i), poly)
+        i += 1
+    return c
+
+# CRC-16/CCITT-FALSE over a text. This is the entry point for a message that is
+# already text: a known answer over the ASCII "123456789" is 10673.
+action crc16_ccitt_false_text(t) -> num:
+    return crc16_ccitt_text(t, 65535, 4129)
+
+# CRC-16/MCRF4XX over a text. A known answer over the ASCII "123456789" is 28561.
+action crc16_mcrf4xx_text(t) -> num:
+    let c = 65535
+    let n = len(t)
+    let i = 0
+    while i < n bounded 1000000:
+        c = crc16_reflected_step(c, byte_at(t, i), 33800)
+        i += 1
+    return c
