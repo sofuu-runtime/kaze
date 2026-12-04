@@ -84,6 +84,14 @@ action main() -> num:
     failures = expect_full("ab?c", "ac", true, failures, "question accepts zero occurrences")
     failures = expect_full("ab?c", "abc", true, failures, "question accepts one occurrence")
     failures = expect_full("ab?c", "abbc", false, failures, "question accepts at most one occurrence")
+    # CPython is the oracle for nesting: `(a+)*` is `a*` and it matches the
+    # empty text. The old rewrite dropped the empty match by folding it to `a+`.
+    failures = expect_full("(a+)*", "", true, failures, "a plus group under star accepts empty")
+    failures = expect_full("(a+)*", "aaa", true, failures, "a plus group under star consumes a run")
+    failures = expect_full("(a+)*", "b", false, failures, "a plus group under star still rejects a non-match")
+    failures = expect_full("(a+)+", "", false, failures, "a plus group under plus still requires one")
+    failures = expect_full("(a+)?", "", true, failures, "a plus group under question accepts empty")
+    failures = expect_full("a+*", "", true, failures, "a plus under star accepts empty")
     failures = expect_full("[0-9]+\\.?[0-9]*", "3.14", true, failures, "a decimal shape")
     failures = expect_full("^abc$", "abc", true, failures, "anchors match the whole text")
     failures = expect_full("^abc$", "xabc", false, failures, "the start anchor refuses a prefix")

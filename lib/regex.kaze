@@ -188,9 +188,10 @@ action rx_parse_seq(p: text, i: num, depth: num, grp: num) -> RxParse:
     return rx_ok(["seq", items], cur, cur_grp)
 
 # Wrapping a quantifier in another quantifier multiplies the matcher's work
-# without changing the language. `(a+)+` is `a+`, `(a*)*` is `a*`, and so on;
-# collapsing them at parse time is what keeps the advertised adversarial case
-# inside a linear number of steps instead of a nested-closure quadratic.
+# without changing the language. `(a+)+` is `a+`, `(a*)*` is `a*`, `(a+)*` is
+# `a*` (the star makes the plus optional, so the empty match survives), and so
+# on; collapsing them at parse time is what keeps the advertised adversarial
+# case inside a linear number of steps instead of a nested-closure quadratic.
 action rx_quantify(node: list, q: text) -> list:
     let kind = ((node)[0] otherwise "")
     let inner = ((node)[1] otherwise [])
@@ -201,7 +202,11 @@ action rx_quantify(node: list, q: text) -> list:
         if child_kind == "star":
             return node
         if child_kind == "plus":
-            if (q == "*") or (q == "+"):
+            if q == "*":
+                # (X+)* accepts the empty match, exactly like X*; keeping the
+                # group around the star preserves the capture range.
+                return ["group", g_id, ["star", ((g_child)[1] otherwise [])]]
+            if q == "+":
                 return node
             return ["opt", node]
         if child_kind == "opt":
@@ -212,7 +217,8 @@ action rx_quantify(node: list, q: text) -> list:
         return node
     if kind == "plus":
         if q == "*":
-            return node
+            # X+* is X*: the star adds the empty match the plus alone lacks.
+            return ["star", inner]
         if q == "+":
             return node
         return ["opt", node]
