@@ -31,18 +31,6 @@ fi
 
 cases=0; failed=0
 
-warned=0
-known_gap() {
-  # A case the self-hosted front end does not refuse yet, but the reference engine does.
-  # It must stay visible: WARN, counted separately, never silent.
-  name=$1; src=$2; reason=$3
-  path="$tmp/$name.kaze"
-  printf '%s\n' "$src" > "$path"
-  out=$("$bin" check "$path" 2>&1)
-  warned=$((warned+1))
-  printf 'WARN  %-42s %s (accepted: %s)\n' "$name" "$reason" "$(printf '%s' "$out" | head -1)"
-}
-
 ok() {
   cases=$((cases+1))
   printf 'PASS  %-42s %s\n' "$1" "${2:-}"
@@ -52,15 +40,21 @@ no() {
   printf 'FAIL  %-42s %s\n' "$1" "$2"
 }
 
-# expect_exit NAME PROGRAM EXPECTED_STATUS [EXPECTED_TEXT]
-# NOTE: `check` prints diagnostics but exits 0 (the CLI has no exit-code plumbing);
-# these cases therefore assert the diagnostic text, which is what it guarantees.
+# expect_report NAME PROGRAM EXPECTED_TEXT
+# `check` exits 1 when it printed a diagnostic and 0 on clean input, so the
+# status is asserted with the text: a diagnostic that no longer fails the run
+# would otherwise pass this harness.
 expect_report() {
   name=$1; src=$2; text=$3
   path="$tmp/$name.kaze"
   printf '%s\n' "$src" > "$path"
   out=$("$bin" check "$path" 2>&1)
-  if printf '%s' "$out" | grep -q "$text"; then
+  status=$?
+  want=1
+  if [ "$text" = "ok" ]; then want=0; fi
+  if [ "$status" -ne "$want" ]; then
+    no "$name" "expected exit $want, got $status: $(printf '%s' "$out" | head -1)"
+  elif printf '%s' "$out" | grep -q "$text"; then
     ok "$name" "reported $(printf '%s' "$out" | head -1)"
   else
     no "$name" "expected '$text', got: $(printf '%s' "$out" | head -1)"
@@ -73,8 +67,8 @@ action main() -> num:
     log "hello"
     return 1 + 2' "ok"
 
-# 2. the diagnostic families the compiler owns. Each must print a diagnostic whose
-#    text names the problem; the exit status is not asserted (see the note above).
+# 2. the diagnostic families the compiler owns. Each must print a diagnostic
+#    whose text names the problem and exit 1.
 # closed in round 5: the lexer now yields an unreadable token, so it is refused
 expect_report unclosed_string 'action main() -> text:
     return "never closed' "E_KAZE_PARSE"
@@ -141,5 +135,5 @@ else
 fi
 
 echo
-echo "self-test: $cases cases, $failed failures, $warned known gaps (see WARN lines)"
+echo "self-test: $cases cases, $failed failures"
 [ "$failed" -eq 0 ]

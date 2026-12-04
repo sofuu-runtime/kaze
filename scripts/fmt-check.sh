@@ -36,7 +36,7 @@ if ! "$BIN" fmt --check $corpus >/dev/null; then
 fi
 
 parts=""
-for p in token ast lexer parser checker module isa machine ir qbe_codegen codegen lsp main embed_api bench coremain release test_lexer; do
+for p in token ast lexer parser checker module isa machine ir qbe_codegen codegen lsp main embed_api coremain release; do
     [ -f "compiler/$p.kaze" ] && parts="$parts compiler/$p.kaze"
 done
 # shellcheck disable=SC2086

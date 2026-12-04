@@ -24,6 +24,7 @@ use "./../../lib/regs.kaze"
 # scripts/phase14-static.sh counts instructions in, as a latency number in its own right,
 # so keep it the whole update path or that count stops meaning anything.
 
+use "./../../lib/board_map.kaze"
 needs log, regs
 record Tally:
     failures: number
@@ -37,12 +38,6 @@ action check(t: Tally, label, ok) -> Tally:
     return Tally(failures: ((t).failures + 1), checks: n)
 
 # ---- the BSP -------------------------------------------------------------
-
-action sim_ctl() -> num:
-    return 3759079424
-
-action tim2() -> num:
-    return 1073741824
 
 # A number of thousandths rendered as d.ddd, so mean_us is readable without a float
 # formatter: the runtime prints a whole double with full precision.

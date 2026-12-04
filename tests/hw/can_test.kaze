@@ -15,18 +15,13 @@ use "./../../lib/can.kaze"
 # Register base as a decimal, matching dist/kaze_board_sim.h. The last check
 # asserts the board counted zero accesses outside its map.
 
+use "./../../lib/board_map.kaze"
 needs log, regs
 action check(label, ok, failures) -> num:
     if ok:
         return failures
     log.info(("FAIL " + label))
     return (failures + 1)
-
-action sim_ctl() -> num:
-    return 3759079424
-
-action can1() -> num:
-    return 1073783808
 
 # Content comparison for byte lists. "==" on lists is identity in Kaze, so a
 # round trip has to compare element by element.
@@ -85,8 +80,8 @@ action main() -> num:
     # ---- a standard frame over the loopback ----------------------------
     let sent = can_transmit(bus, std, 64)
     failures = check("a standard frame transmits", ((sent).ok == true), failures)
-    failures = check("the mailbox reports completion", (can_bit(mmio_read32((bus + 8)), 0) == 1), failures)
-    failures = check("the mailbox reports success", (can_bit(mmio_read32((bus + 8)), 1) == 1), failures)
+    failures = check("the mailbox reports completion", (can_bit(mmio_read32((bus + 8)), can_bit_rqcp0()) == 1), failures)
+    failures = check("the mailbox reports success", (can_bit(mmio_read32((bus + 8)), can_bit_txok0()) == 1), failures)
     failures = check("one frame is pending afterwards", (can_available(bus) == 1), failures)
     let rx = can_receive(bus, 64)
     failures = check("the loopback frame decodes to the id sent", (((rx).ok == true) and ((rx).id == 291)), failures)

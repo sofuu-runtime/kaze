@@ -151,5 +151,5 @@ action main() -> num:
     # ---- 7. nothing touched an address the board does not model --------
     failures = check("no access fell outside the modelled board", (mmio_read32((ctl + rp2040_ctl_unknown())) == 0), failures)
     if failures == 0:
-        log.info("OK bsp_rp2040: 80 checks")
+        log.info("OK bsp_rp2040: 81 checks")
     return failures

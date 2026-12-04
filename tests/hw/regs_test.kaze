@@ -15,6 +15,7 @@ use "./../../lib/regs.kaze"
 # that no access reached an address no model claims, which is what catches a typo in
 # them.
 
+use "./../../lib/board_map.kaze"
 needs log, regs
 record Tally:
     failures: number
@@ -28,15 +29,6 @@ action check(t: Tally, label, ok) -> Tally:
     return Tally(failures: ((t).failures + 1), checks: n)
 
 # ---- the BSP -------------------------------------------------------------
-
-action sim_ctl() -> num:
-    return 3759079424
-
-action tim2() -> num:
-    return 1073741824
-
-action ram_base() -> num:
-    return 603979776
 
 action reset_board(t: Tally) -> Tally:
     mmio_write32((sim_ctl() + 48), 1)
@@ -127,8 +119,9 @@ action main() -> num:
     t = check(t, "the single-bit poll agrees", (reg_poll_bit(sr, 0, 1000) == 1))
     t = check(t, "a fence is available as an action", (reg_sync() == 1))
     # ---- addresses above 2^31 ------------------------------------------
-    # 0xE00F0038 is the clock-report register. If the host-to-target conversion lost
-    # the high bits, this would hit the wrong register - or an unmodelled address.
+    # 0xE00F0034 is the clock-report register: ctl + 52, not ctl + 56. If the
+    # host-to-target conversion lost the high bits, this would hit the wrong
+    # register - or an unmodelled address.
     let syclk = reg_new(ctl, 52, 32)
     t = check(t, "an address above 2^31 round-trips", (reg_addr(syclk) == 3759079476))
     t = check(t, "a register above 2^31 accepts a write", (reg_write(syclk, 480000000) == 480000000))

@@ -36,6 +36,15 @@ feed2(a.slice(0, 5));
 feed2(Buffer.concat([a.slice(5), b]));
 assert.deepStrictEqual(out2.map((m) => m.id), [2, 3]);
 
+// A terminator and a body can straddle the boundary at every byte.
+const bytewise = encode({ jsonrpc: '2.0', id: 4, result: 'slow' });
+const out3 = [];
+const feed3 = createDecoder((m) => out3.push(m));
+for (let i = 0; i < bytewise.length; i++) {
+  feed3(bytewise.slice(i, i + 1));
+}
+assert.deepStrictEqual(out3, [{ jsonrpc: '2.0', id: 4, result: 'slow' }]);
+
 // LSP kinds are 1-based; VS Code kinds are 0-based.
 assert.strictEqual(completionKind(0), 0); // Text
 assert.strictEqual(completionKind(3), 2); // Function

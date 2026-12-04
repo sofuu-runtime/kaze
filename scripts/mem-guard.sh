@@ -42,8 +42,11 @@ if [ $# -eq 0 ]; then
 fi
 case "$LIMIT_MB" in ''|*[!0-9]*) echo "mem-guard: --limit-mb needs a whole number of megabytes" >&2; exit 2 ;; esac
 
+# One megabyte here is 1 MiB: the sampler reads KiB and the arena cap reads
+# bytes, so both must be derived from the same definition or the two ceilings
+# disagree by 4.8%.
 LIMIT_KB=$((LIMIT_MB * 1024))
-LIMIT_BYTES=$((LIMIT_MB * 1000000))
+LIMIT_BYTES=$((LIMIT_MB * 1048576))
 # The runtime cap sits a little under the wrapper cap so a clean E_KAZE_OOM wins
 # the race against the sampler, and the message that reaches the log is a
 # diagnostic rather than a bare signal.
@@ -113,7 +116,7 @@ kill_tree() {
     kill -9 "$root" 2>/dev/null
 }
 
-START_MS=$(date +%s)
+START_NS=$(date +%s%N)
 SLEEP=$(awk -v ms="$INTERVAL_MS" 'BEGIN { printf "%.3f", ms / 1000 }')
 
 # KAZE_MEM_QUIET=1 drops the child's stdout so a caller can capture the summary.
@@ -147,12 +150,12 @@ done
 
 wait "$CHILD" 2>/dev/null
 STATUS=$?
-END_MS=$(date +%s)
+END_NS=$(date +%s%N)
 if [ "$STATUS" -eq 70 ]; then
     echo "mem-guard: the runtime stopped at the arena cap (E_KAZE_OOM, exit 70) — the ceiling held" >&2
 fi
 # The summary is a diagnostic: stderr, so a caller can still redirect the
 # command's own stdout (emitted C, a linked binary) to a file.
-echo "mem-guard: peak=$((PEAK_KB / 1024)) limit=$LIMIT_MB status=$STATUS killed=$KILLED ms=$(( (END_MS - START_MS) * 1000 ))" >&2
+echo "mem-guard: peak=$((PEAK_KB / 1024)) limit=$LIMIT_MB status=$STATUS killed=$KILLED ms=$(( (END_NS - START_NS) / 1000000 ))" >&2
 if [ "$KILLED" -eq 1 ]; then exit 137; fi
 exit "$STATUS"

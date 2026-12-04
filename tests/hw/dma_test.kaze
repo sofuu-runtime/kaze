@@ -23,6 +23,7 @@ use "./../../lib/dma.kaze"
 # register - so a board reset before the timeout test gives a clean LISR, and the
 # per-stream checks use stream 0 and stream 1 in turn.
 
+use "./../../lib/board_map.kaze"
 needs log, regs
 action check(label, ok, failures) -> num:
     if ok:
@@ -31,18 +32,6 @@ action check(label, ok, failures) -> num:
     return (failures + 1)
 
 # ---- the BSP -------------------------------------------------------------
-action sim_ctl() -> num:
-    return 3759079424
-
-action dma1() -> num:
-    return 1073872896
-
-action usart1() -> num:
-    return 1073811456
-
-action ram_base() -> num:
-    return 603979776
-
 action uart_len(ctl) -> num:
     return mmio_read32((ctl + 28))
 

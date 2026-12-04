@@ -14,6 +14,7 @@ use "./../../lib/regs.kaze"
 # SysTick at 0xE000E010, 0 means the model clock at 0xE00F0000. That branch is the whole
 # of "the same driver, two boards".
 
+use "./../../lib/board_map.kaze"
 needs log, regs
 record Tally:
     failures: number
@@ -27,9 +28,6 @@ action check(t: Tally, label, ok) -> Tally:
     return Tally(failures: ((t).failures + 1), checks: n)
 
 # ---- the BSP -------------------------------------------------------------
-
-action sim_ctl() -> num:
-    return 3759079424
 
 action syst_csr() -> num:
     return 3758153744

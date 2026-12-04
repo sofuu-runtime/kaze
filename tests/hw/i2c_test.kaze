@@ -14,18 +14,13 @@ use "./../../lib/i2c.kaze"
 # asserts the board counted zero accesses outside its map, which is what
 # catches an address that drifted.
 
+use "./../../lib/board_map.kaze"
 needs log, regs
 action check(label, ok, failures) -> num:
     if ok:
         return failures
     log.info(("FAIL " + label))
     return (failures + 1)
-
-action sim_ctl() -> num:
-    return 3759079424
-
-action i2c1() -> num:
-    return 1073763328
 
 # The barometer's 7-bit address, 0x76: the secondary address of a BMP390-style
 # part with SDO tied low. The model answers every address anyway, so this is the
@@ -102,5 +97,5 @@ action main() -> num:
     # ---- nothing touched an address the board does not model -----------
     failures = check("no access fell outside the modelled board", (mmio_read32((ctl + 20)) == 0), failures)
     if failures == 0:
-        log.info("OK i2c: 24 checks")
+        log.info("OK i2c: 25 checks")
     return failures

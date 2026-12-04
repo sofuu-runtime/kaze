@@ -43,6 +43,16 @@ for src in tests/hw/*_test.kaze; do
     fi
     out=$( "$tmp/$name.bin" --ticks 8 2>&1 ); rc=$?
     n=$(printf '%s' "$out" | sed -n 's/.*OK [a-z0-9_]*: \([0-9]*\) checks.*/\1/p' | head -1)
+    # A suite that prints a literal count must match the checks in its source.
+    # Suites that report the Tally's checks are already derived at run time, and
+    # they may skip a checks block that does not apply to this board.
+    if grep -qE 'log\.info\("OK [a-z0-9_]+: [0-9]+ checks"\)' "$src"; then
+        expected=$(grep -cE '(failures|t) = check\(' "$src")
+        if [ -n "$n" ] && [ "$n" -ne "$expected" ]; then
+            printf 'FAIL  %-22s reports %s checks, source has %s\n' "$name" "$n" "$expected"
+            fail=$((fail + 1)); continue
+        fi
+    fi
     if [ "$rc" -eq 0 ] && ! printf '%s' "$out" | grep -q 'FAIL'; then
         printf 'PASS  %-22s %s checks\n' "$name" "${n:-?}"
         pass=$((pass + 1)); checks=$((checks + ${n:-0}))

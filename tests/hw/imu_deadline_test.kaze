@@ -15,18 +15,13 @@ use "../../lib/spi.kaze"
 # and a verdict line, which is what scripts/phase14-timing.sh holds to 0 overruns and a
 # worst cycle under 60000.
 
+use "./../../lib/board_map.kaze"
 needs log, regs
 # Register bases, as decimals because the language has no hex literals. Every one matches
 # dist/kaze_board_sim.h, and the last check is that nothing was read from or written to an
 # address the board does not model, which is what catches a typo here.
 action ctl() -> num:
     return 3759079424
-
-action tim2() -> num:
-    return 1073741824
-
-action spi1() -> num:
-    return 1073819648
 
 action gpioa() -> num:
     return 1476526080

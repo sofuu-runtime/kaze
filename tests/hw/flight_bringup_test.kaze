@@ -15,10 +15,8 @@ use "../../lib/can.kaze"
 # this says whether they can coexist on one board - which is where a duplicated base
 # address, a stolen pin or a clock assumption shows up.
 
+use "./../../lib/board_map.kaze"
 needs log, regs
-action ctl() -> num:
-    return 3759079424
-
 action check(label, ok, failures) -> num:
     if ok:
         return failures
@@ -30,7 +28,7 @@ action payload8() -> list:
 
 action main() -> num:
     let failures = 0
-    let ctl_base = ctl()
+    let ctl_base = sim_ctl()
     mmio_write32((ctl_base + 48), 1)
     mmio_fence()
     # ---- 1. the board comes up ------------------------------------------------
@@ -77,5 +75,5 @@ action main() -> num:
     failures = check("no address outside the board model", (mmio_read32((ctl_base + 20)) == 0), failures)
     failures = check("no misaligned register access", (mmio_read32((ctl_base + 24)) == 0), failures)
     if failures == 0:
-        log.info("OK flight_bringup: 18 checks")
+        log.info("OK flight_bringup: 17 checks")
     return failures

@@ -7,15 +7,13 @@ use "../../lib/spi.kaze"
 # pin the configuration path, the select handling, a full-duplex byte, a register read, a
 # burst, and the three ways a transfer can go wrong.
 
+use "./../../lib/board_map.kaze"
 needs log, regs
 # Register bases, as decimals because the language has no hex literals. Every one matches
 # dist/kaze_board_sim.h; the last two checks are that nothing was read from or written to an
 # address the board does not model and that no access was misaligned.
 action ctl() -> num:
     return 3759079424
-
-action spi1() -> num:
-    return 1073819648
 
 action gpioa() -> num:
     return 1476526080

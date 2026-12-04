@@ -22,18 +22,13 @@ use "./../../lib/i2c.kaze"
 # the pure checks below would still pass but pressure could not be sampled from
 # the model at all.
 
+use "./../../lib/board_map.kaze"
 needs log, regs
 action check(label, ok, failures) -> num:
     if ok:
         return failures
     log.info(("FAIL " + label))
     return (failures + 1)
-
-action sim_ctl() -> num:
-    return 3759079424
-
-action i2c1() -> num:
-    return 1073763328
 
 action baro_addr() -> num:
     return 118

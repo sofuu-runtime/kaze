@@ -15,28 +15,75 @@ function encode(message) {
   ]);
 }
 
+// Incremental Content-Length decoder. Chunks are accumulated as buffers and
+// joined once, when a frame's body is complete; the previous version
+// concatenated the whole pending buffer into a new allocation on every stdio
+// chunk, which made one large frame O(n^2) in the number of chunks.
 function createDecoder(onMessage) {
-  let buffer = Buffer.alloc(0);
+  let header = '';
+  let want = 0;
+  let inBody = false;
+  let body = [];
+  let bodyBytes = 0;
+
+  function emit() {
+    const text = body.length === 1
+      ? body[0].toString('utf8')
+      : Buffer.concat(body, bodyBytes).toString('utf8');
+    body = [];
+    bodyBytes = 0;
+    inBody = false;
+    try {
+      onMessage(JSON.parse(text));
+    } catch (e) {
+      // A malformed body is the server's problem; keep the stream alive.
+    }
+  }
+
   return function feed(chunk) {
-    buffer = Buffer.concat([buffer, chunk]);
-    for (;;) {
-      const headerEnd = buffer.indexOf('\r\n\r\n');
-      if (headerEnd < 0) return;
-      const header = buffer.slice(0, headerEnd).toString('ascii');
-      const match = /(?:^|\r\n)Content-Length:\s*(\d+)/i.exec(header);
-      if (!match) {
-        buffer = buffer.slice(headerEnd + 4);
-        continue;
+    let at = 0;
+    while (at < chunk.length) {
+      if (!inBody) {
+        // A terminator can straddle the chunk boundary, so scan the last
+        // three header bytes together with the new chunk.
+        const tailLen = Math.min(header.length, 3);
+        const scan = header.slice(header.length - tailLen) + chunk.toString('ascii', at);
+        const end = scan.indexOf('\r\n\r\n');
+        if (end < 0) {
+          header += chunk.toString('ascii', at);
+          // No real header is this long. Three bytes are all a boundary
+          // scan needs, and the cap stops a server that never terminates.
+          if (header.length > 65536) header = header.slice(-3);
+          return;
+        }
+        header = header.slice(0, header.length - tailLen) + scan.slice(0, end);
+        at += end + 4 - tailLen;
+        const match = /(?:^|\r\n)Content-Length:\s*(\d+)/i.exec(header);
+        header = '';
+        if (!match) {
+          // Not a frame header. Drop it and rescan, as the old decoder did.
+          continue;
+        }
+        want = parseInt(match[1], 10);
+        inBody = true;
+        body = [];
+        bodyBytes = 0;
+        if (want === 0) {
+          emit();
+          continue;
+        }
       }
-      const length = parseInt(match[1], 10);
-      if (buffer.length < headerEnd + 4 + length) return;
-      const body = buffer.slice(headerEnd + 4, headerEnd + 4 + length).toString('utf8');
-      buffer = buffer.slice(headerEnd + 4 + length);
-      try {
-        onMessage(JSON.parse(body));
-      } catch (e) {
-        // A malformed body is the server's problem; keep the stream alive.
+      const need = want - bodyBytes;
+      const available = chunk.length - at;
+      if (available < need) {
+        body.push(chunk.slice(at));
+        bodyBytes += available;
+        return;
       }
+      body.push(chunk.slice(at, at + need));
+      bodyBytes += need;
+      at += need;
+      emit();
     }
   };
 }

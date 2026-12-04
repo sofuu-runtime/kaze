@@ -7,7 +7,7 @@
 # count - which is what makes the Phase 14 timing gates measurable at all on a machine with
 # no flight controller attached.
 #
-#   bash scripts/hw-run-qemu.sh tests/hw/board_test.kaze [-- <program args>]
+#   bash scripts/hw-run-qemu.sh tests/hw/board_test.kaze
 #
 # Prints the program's own output. Exits 0 when the image finished through semihosting.
 set -u
@@ -18,6 +18,10 @@ SRC=${1:-}
 WATCHDOG=${QEMU_WATCHDOG:-60}
 shift || true
 if [ -z "$SRC" ]; then echo "usage: hw-run-qemu.sh <file.kaze>" >&2; exit 2; fi
+if [ $# -gt 0 ]; then
+  echo "hw-run-qemu: the bare-metal image has no argv; unexpected arguments: $*" >&2
+  exit 2
+fi
 [ -f "$SRC" ] || { echo "hw-run-qemu: no $SRC" >&2; exit 2; }
 
 tmp=$(mktemp -d)

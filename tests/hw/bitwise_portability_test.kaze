@@ -42,5 +42,5 @@ action main() -> num:
     failures = check("an FNV-1a round stays inside 32 bits", ((h >= 0) and (h < 4294967296)), failures)
     failures = check("the FNV-1a digest matches an independent implementation", (h == 1335831723), failures)
     if failures == 0:
-        log.info("OK bitwise_portability: 11 checks")
+        log.info("OK bitwise_portability: 12 checks")
     return failures

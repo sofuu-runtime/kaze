@@ -5,6 +5,7 @@
 # rather than silently accepted, and a misaligned access has to be refused. This suite pins
 # all four, and it is what makes the other hardware suites meaningful.
 
+use "./../../lib/board_map.kaze"
 needs log, regs
 action check(label, ok, failures) -> num:
     if ok:
@@ -15,30 +16,6 @@ action check(label, ok, failures) -> num:
 # Register bases, as decimals because the language has no hex literals. Every one of these
 # matches dist/kaze_board_sim.h; the last check in this suite is that nothing was read from
 # or written to an address the board does not model, which is what catches a typo here.
-action sim_ctl() -> num:
-    return 3759079424
-
-action tim2() -> num:
-    return 1073741824
-
-action spi1() -> num:
-    return 1073819648
-
-action i2c1() -> num:
-    return 1073763328
-
-action can1() -> num:
-    return 1073783808
-
-action usart1() -> num:
-    return 1073811456
-
-action dma1() -> num:
-    return 1073872896
-
-action ram_base() -> num:
-    return 603979776
-
 action main() -> num:
     let failures = 0
     let ctl = sim_ctl()
@@ -106,5 +83,5 @@ action main() -> num:
     # ---- nothing touched an address the board does not model -----------
     failures = check("no access fell outside the modelled board", (mmio_read32((ctl + 20)) == 0), failures)
     if failures == 0:
-        log.info("OK board: 16 checks")
+        log.info("OK board: 15 checks")
     return failures

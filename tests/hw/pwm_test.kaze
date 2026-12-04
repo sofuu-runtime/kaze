@@ -11,6 +11,7 @@ use "./../../lib/regs.kaze"
 # control loop can wait for one. The edge log is read through the test-only control block
 # at 0xE00F0000; the driver never looks at it.
 
+use "./../../lib/board_map.kaze"
 needs log, regs
 record Tally:
     failures: number
@@ -24,12 +25,6 @@ action check(t: Tally, label, ok) -> Tally:
     return Tally(failures: ((t).failures + 1), checks: n)
 
 # ---- the BSP -------------------------------------------------------------
-
-action sim_ctl() -> num:
-    return 3759079424
-
-action tim2() -> num:
-    return 1073741824
 
 action edge_count() -> num:
     return mmio_read32((sim_ctl() + 4))

@@ -24,18 +24,13 @@ use "./../../lib/dronecan.kaze"
 # first frame the builder returned - which is also the only way to prove the
 # reassembler accepts a frame that really crossed the bus.
 
+use "./../../lib/board_map.kaze"
 needs log, regs
 action check(label, ok, failures) -> num:
     if ok:
         return failures
     log.info(("FAIL " + label))
     return (failures + 1)
-
-action sim_ctl() -> num:
-    return 3759079424
-
-action can1() -> num:
-    return 1073783808
 
 action same_bytes(a, b) -> bool:
     if len(a) != len(b):
