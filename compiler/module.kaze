@@ -342,6 +342,7 @@ action mz_parse_source(src):
 # Depth-first load. Dependencies are appended before their importer, which is
 # the topological order the merger and the manifest both want.
 action mz_load_one(path: text, stack: list, mods: list, diags: list, root: num) -> list:
+    ensure len(result) == 2
     recursion bounded 256
     let cur_mods = mods
     let cur_diags = diags
@@ -377,12 +378,20 @@ action mz_load_one(path: text, stack: list, mods: list, diags: list, root: num) 
     let needs = []
     for nd in (program_needs(prog)).children:
         needs += [(nd).name]
-    let mod = KzModule(path: norm, tag: mz_tag(norm), prog: prog, items: program_items(prog), rewritten: [], needs: needs, uses: uses, root: root)
+    # Module identity is a 31-bit hash of the normalized path. Two different
+    # paths can share it; appending the second module would make mz_find_tag
+    # return one of them and silently merge their symbols. Refuse instead.
+    let tag = mz_tag(norm)
+    for m in cur_mods:
+        if ((m).tag == tag) and ((m).path != norm):
+            cur_diags += [diag_in("E_KAZE_TAG_COLLISION", 1, ("module tag " + tag + " is shared by " + (m).path + " and " + norm + "; rename one path"), norm)]
+    let mod = KzModule(path: norm, tag: tag, prog: prog, items: program_items(prog), rewritten: [], needs: needs, uses: uses, root: root)
     return [(cur_mods + [mod]), cur_diags]
 
 # Load the entry file and its transitive imports. The root is last; every
 # dependency precedes the module that mentions it.
 action mz_load(root_path: text) -> list:
+    ensure len(result) == 2
     if root_path == "":
         return [[], []]
     return mz_load_one(mz_normalize(root_path), [], [], [], 1)
@@ -921,6 +930,7 @@ action mz_check_program(module: KzModule, mods: list) -> AstNode:
 # failure the modules are returned unrewritten so the caller can still report
 # what it read.
 action mz_prepare(root_path: text) -> list:
+    ensure len(result) == 2
     let loaded = mz_load(root_path)
     let mods = ((loaded)[0] otherwise [])
     let out = ((loaded)[1] otherwise [])
@@ -1121,12 +1131,35 @@ action mz_manifest(root_path: text) -> text:
         out = (out + "M\t" + (m).tag + "\t" + (m).path + "\t" + mz_join_list(mz_deps(m, mods), ",") + "\t" + mz_iface_hash(m) + "\t" + mz_module_flags(m) + "\n")
     return out
 
+# A diagnostic may quote a path the user supplied. Pasting it into a C comment
+# unescaped lets a `*/` in that path close the comment and turn the rest into
+# code, so both comment delimiters are split and line breaks become spaces.
+action mz_comment_safe(s: text) -> text:
+    let out = ""
+    let i = 0
+    let n = len(s)
+    while i < n bounded 1000000:
+        let c = mz_char(s, i)
+        let nxt = mz_char(s, (i + 1))
+        if (c == "\n") or (c == character(13)):
+            out += " "
+        elif (c == "*") and (nxt == "/"):
+            out += "* /"
+            i += 1
+        elif (c == "/") and (nxt == "*"):
+            out += "/ *"
+            i += 1
+        else:
+            out += c
+        i += 1
+    return out
+
 # The host reads this when the compiler cannot build the program. Keeping the
 # diagnostics in comments and a single #error makes `emit-c` still produce C.
 action mz_error_c(diags: list) -> text:
     let out = "/* Kaze module diagnostics */\n"
     for d in diags:
-        out = (out + "/* " + render_diag(d) + " */\n")
+        out = (out + "/* " + mz_comment_safe(render_diag(d)) + " */\n")
     return (out + "#error \"Kaze module resolution failed; see the comment above\"\n")
 
 # ── one translation unit (incremental build) ─────────────────────────────

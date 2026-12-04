@@ -37,7 +37,9 @@ action core_main(mode, src) -> text:
     if selected == "fmt":
         let tokens = tokenize(src)
         let program = parse_program(tokens)
-        return emit_human(program)
+        # The full CLI formats with the source-aware context, which is what
+        # keeps comments. An empty context deletes every comment in the file.
+        return collapse_blanks(emit_human_ctx(program, build_fmt_ctx(src, program)))
     return "usage: kaze check|emit-c|fmt <file>"
 
 action main(mode, src):
