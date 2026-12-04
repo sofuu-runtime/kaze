@@ -28,12 +28,20 @@ for src in "$STDLIB_DIR"/*_test.kaze; do
     [ -f "$src" ] || continue
     name=$(basename "$src" _test.kaze)
     abs_src="$src"
+    # A suite can declare the arena ceiling its own vectors need. Correctness
+    # suites use this when a finite computation legitimately churns more than the
+    # runtime's unattended default; the Plan 17 memory gate still owns footprint.
+    arena_max=$(sed -n 's/^# arena-max: //p' "$abs_src" | head -1)
     # 'kaze check' exits 0 on valid multi-file imports via module.kaze.
     "$KAZE" check "$abs_src" > "$tmp/$name.check" 2>&1
     if grep -qE 'E_KAZE' "$tmp/$name.check"; then
         echo "FAIL  $name (check)"; grep -E 'E_KAZE' "$tmp/$name.check" | head -3 | sed 's/^/    /'; fail=$((fail + 1)); continue
     fi
-    out=$( cd "$tmp" && "$HOST" run "$abs_src" --ticks 4 2>&1 )
+    if [ -n "${arena_max:-}" ]; then
+        out=$( cd "$tmp" && KAZE_ARENA_MAX_BYTES="$arena_max" "$HOST" run "$abs_src" --ticks 4 2>&1 )
+    else
+        out=$( cd "$tmp" && "$HOST" run "$abs_src" --ticks 4 2>&1 )
+    fi
     rc=$?
     # Suite names carry digits (sha256, ed25519), so the character class has to as well.
     n=$(printf '%s' "$out" | sed -n 's/.*OK [a-z0-9_]*: \([0-9]*\) checks.*/\1/p' | head -1)
@@ -53,7 +61,12 @@ for src in "$STDLIB_DIR"/*_test.kaze; do
             # UBSan still checks undefined behaviour, and the arena has its own accounting.
             leakopt="detect_leaks=1"
             case $(uname -s) in Darwin) leakopt="detect_leaks=0" ;; esac
-            if ( cd "$tmp" && ASAN_OPTIONS="$leakopt" ./"$name.asan" --ticks 4 > "$tmp/$name.asan.out" 2>&1 ); then
+            if [ -n "${arena_max:-}" ]; then
+                asan_env="KAZE_ARENA_MAX_BYTES=$arena_max"
+            else
+                asan_env=""
+            fi
+            if ( cd "$tmp" && env $asan_env ASAN_OPTIONS="$leakopt" ./"$name.asan" --ticks 4 > "$tmp/$name.asan.out" 2>&1 ); then
                 printf '      %-22s asan: clean\n' "$name"
             else
                 printf 'FAIL  %-22s asan reported a problem\n' "$name"

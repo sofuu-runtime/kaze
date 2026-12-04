@@ -1,4 +1,10 @@
 use "./../../lib/ed25519.kaze"
+# arena-max: 6442450944
+# The 28 verification vectors churn about 3.8 GiB through the arena, which grows
+# by chaining blocks and frees nothing. That is over the runtime's 4 GiB
+# unattended default even though the live set is smaller. This suite is about
+# RFC 8032 correctness; the Plan 17 memory gate owns footprint, so the harness
+# gives this one program the headroom its contract vectors need.
 # tests/stdlib/ed25519_test.kaze -- RFC 8032 Ed25519 signature verification.
 #
 # The three published test vectors must verify, and every tamper must not: a changed
