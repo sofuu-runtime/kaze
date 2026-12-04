@@ -89,6 +89,7 @@ run 'human syntax (phase 15)' bash scripts/phase15-syntax-gates.sh
 run 'QBE type lowering' bash scripts/qbe-type-check.sh
 run 'audit wave 5 compiler' python3 scripts/wave5-compiler-check.py
 run 'audit wave 5 libraries' python3 scripts/wave5-lib-check.py
+run 'audit wave 5 QBE names' python3 scripts/wave5-qbe-check.py
 run 'native backend' bash scripts/backend-diff.sh --full
 run 'phase 7 strict gates' bash scripts/phase7-gates.sh
 run 'concurrency (phase 13)' bash scripts/phase13-gates.sh

@@ -186,9 +186,12 @@ intern(char *s)
 	else if ((n & (n-1)) == 0)
 		vgrow(&b->str, n+n);
 
-	b->str[n] = emalloc(strlen(s)+1);
+	{
+		size_t len = strlen(s) + 1;
+		b->str[n] = emalloc(len);
+		memcpy(b->str[n], s, len);
+	}
 	b->nstr = n + 1;
-	strcpy(b->str[n], s);
 	return h + (n<<IBits);
 }
 

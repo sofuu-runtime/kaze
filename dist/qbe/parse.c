@@ -396,7 +396,10 @@ tmpref(char *v)
 	t = curf->ntmp;
 	*h = t;
 	newtmp(0, Kx, curf);
-	strcpy(curf->tmp[t].name, v);
+	/* lex() refuses an identifier at NString-1 bytes, so this copy fits; the
+	 * bound is stated here so a future lexer change cannot turn it into an
+	 * overflow. */
+	snprintf(curf->tmp[t].name, NString, "%s", v);
 	return TMP(t);
 }
 
