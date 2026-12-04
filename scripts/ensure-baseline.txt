@@ -1,6 +1,6 @@
 # ensure-baseline.txt -- routines returning a record or list
 # without an ensure clause, frozen on 2026-12-04.
-# Reason: A-6: freeze the legacy record/list routines; every new one must carry an ensure
+# Reason: A-6: freeze the legacy record/list routines; every new one must carry an ensure. Wave 6 re-freeze: qbe_single_func deleted (BE2-F-16); regex_search_from from Wave 5 was never frozen (LIB1-F-15)
 # Format: <path>::<routine>. Remove an entry when the routine gains an ensure.
 compiler/ast.kaze::use_symbols
 compiler/ast.kaze::with_pub
@@ -169,7 +169,6 @@ compiler/parser.kaze::parse_binary
 compiler/qbe_codegen.kaze::qbe_collect_msgs_funcs
 compiler/qbe_codegen.kaze::qbe_collect_strs_funcs
 compiler/qbe_codegen.kaze::qbe_msgs_add
-compiler/qbe_codegen.kaze::qbe_single_func
 compiler/qbe_codegen.kaze::qbe_slots_with_params
 compiler/qbe_codegen.kaze::qbe_split_args
 compiler/qbe_codegen.kaze::qbe_strs_add
@@ -406,6 +405,7 @@ lib/regex.kaze::regex_full_match
 lib/regex.kaze::regex_full_match_limited
 lib/regex.kaze::regex_group_span
 lib/regex.kaze::regex_search
+lib/regex.kaze::regex_search_from
 lib/regex.kaze::regex_search_limited
 lib/regex.kaze::rx_class_atom
 lib/regex.kaze::rx_codepoint_to_node
