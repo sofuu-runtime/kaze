@@ -7,7 +7,10 @@
 needs policy
 filter user_prompt(prompt):
     if len(prompt) > 2000:
-        policy.reject("prompt exceeds the maximum length")
+        # The reject is returned, not merely called: a filter path that keeps
+        # running after a reject could reach the allow below and lose the
+        # verdict on a host that does not abort on the first reject call.
+        return policy.reject("prompt exceeds the maximum length")
     if policy.detects("secrets", prompt):
-        policy.reject("prompt contains private credentials")
-    policy.allow(prompt)
+        return policy.reject("prompt contains private credentials")
+    return policy.allow(prompt)
