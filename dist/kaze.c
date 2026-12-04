@@ -44809,2052 +44809,2057 @@ KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_push_text(KzValue st, KzValue text) {
     (void)st;   /* a routine need not use every parameter */
     (void)text;   /* a routine need not use every parameter */
 #line 17982
-    if (kz_is_truthy(kz_eq(kaze_fn_bc_text_ok(text), kz_num((kaze_float_t)0)))) {
+    if (kz_is_truthy(kz_gt(kz_len(text), kz_num((kaze_float_t)100000)))) {
 #line 17983
-        return kz_list_from_at(__func__, 2, (KzValue[]){ kaze_fn_bc_fail(st, kz_str("a text constant holds a non-ASCII character; the minimal module writer has no UTF-8 encoder")), kz_num((kaze_float_t)0) });
+        return kz_list_from_at(__func__, 2, (KzValue[]){ kaze_fn_bc_fail(st, kz_str("E_KAZE_BYTECODE_TEXT: a text constant is longer than 100000 bytes; the module writer's field cap cannot name it without truncating the payload")), kz_num((kaze_float_t)0) });
     }
 #line 17984
-    KzValue consts = (kz_index_ok(st, kz_num((kaze_float_t)3)) ? kz_index(st, kz_num((kaze_float_t)3)) : kz_list_new(0));
+    if (kz_is_truthy(kz_eq(kaze_fn_bc_text_ok(text), kz_num((kaze_float_t)0)))) {
 #line 17985
-    KzValue n = kz_len(consts);
+        return kz_list_from_at(__func__, 2, (KzValue[]){ kaze_fn_bc_fail(st, kz_str("E_KAZE_BYTECODE_TEXT: a text constant holds a non-ASCII character; the minimal module writer has no UTF-8 encoder")), kz_num((kaze_float_t)0) });
+    }
 #line 17986
-    KzValue i = kz_num((kaze_float_t)0);
+    KzValue consts = (kz_index_ok(st, kz_num((kaze_float_t)3)) ? kz_index(st, kz_num((kaze_float_t)3)) : kz_list_new(0));
 #line 17987
-    KzValue found = kz_sub(kz_num((kaze_float_t)0), kz_num((kaze_float_t)1));
+    KzValue n = kz_len(consts);
 #line 17988
-    { long _kz_loop_l17988 = 0;
-        while (kz_is_truthy(kz_lt(i, n))) {
-            if (_kz_loop_l17988 >= 20000L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
-            _kz_loop_l17988 = _kz_loop_l17988 + 1;
+    KzValue i = kz_num((kaze_float_t)0);
 #line 17989
-            KzValue c = (kz_index_ok(consts, i) ? kz_index(consts, i) : kz_record_new_BcConst(3, (KzValue[]){ kz_str(""), kz_str(""), kz_num((kaze_float_t)0) }, (const char*[]){ "kind", "text", "val" }));
+    KzValue found = kz_sub(kz_num((kaze_float_t)0), kz_num((kaze_float_t)1));
 #line 17990
-            if (kz_is_truthy(kz_and(kz_and(kz_lt(found, kz_num((kaze_float_t)0)), kz_eq(kz_get_field(c, "kind"), kz_str("str"))), kz_eq(kz_get_field(c, "text"), text)))) {
+    { long _kz_loop_l17990 = 0;
+        while (kz_is_truthy(kz_lt(i, n))) {
+            if (_kz_loop_l17990 >= 20000L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
+            _kz_loop_l17990 = _kz_loop_l17990 + 1;
 #line 17991
+            KzValue c = (kz_index_ok(consts, i) ? kz_index(consts, i) : kz_record_new_BcConst(3, (KzValue[]){ kz_str(""), kz_str(""), kz_num((kaze_float_t)0) }, (const char*[]){ "kind", "text", "val" }));
+#line 17992
+            if (kz_is_truthy(kz_and(kz_and(kz_lt(found, kz_num((kaze_float_t)0)), kz_eq(kz_get_field(c, "kind"), kz_str("str"))), kz_eq(kz_get_field(c, "text"), text)))) {
+#line 17993
                 found = i;
             }
-#line 17992
+#line 17994
             i = kz_add(i, kz_num((kaze_float_t)1));
         }
     }
-#line 17993
+#line 17995
     if (kz_is_truthy(kz_ge(found, kz_num((kaze_float_t)0)))) {
-#line 17994
+#line 17996
         return kz_list_from_at(__func__, 2, (KzValue[]){ st, found });
     }
-#line 17995
+#line 17997
     return kz_list_from_at(__func__, 2, (KzValue[]){ kaze_fn_bc_set_at(st, kz_num((kaze_float_t)3), kz_add(consts, kz_list_from_at(__func__, 1, (KzValue[]){ kz_record_new_BcConst(3, (KzValue[]){ kz_str("str"), text, kz_num((kaze_float_t)0) }, (const char*[]){ "kind", "text", "val" }) }))), n });
     return kz_nil();
 }
 
-#line 17997
+#line 17999
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_push_bool(KzValue st, KzValue which) {
     (void)st;   /* a routine need not use every parameter */
     (void)which;   /* a routine need not use every parameter */
-#line 17998
-    KzValue spelling = kz_str("false");
-#line 17999
-    if (kz_is_truthy(kz_eq(which, kz_num((kaze_float_t)1)))) {
 #line 18000
+    KzValue spelling = kz_str("false");
+#line 18001
+    if (kz_is_truthy(kz_eq(which, kz_num((kaze_float_t)1)))) {
+#line 18002
         spelling = kz_str("true");
     }
-#line 18001
-    KzValue consts = (kz_index_ok(st, kz_num((kaze_float_t)3)) ? kz_index(st, kz_num((kaze_float_t)3)) : kz_list_new(0));
-#line 18002
-    KzValue n = kz_len(consts);
 #line 18003
-    KzValue i = kz_num((kaze_float_t)0);
+    KzValue consts = (kz_index_ok(st, kz_num((kaze_float_t)3)) ? kz_index(st, kz_num((kaze_float_t)3)) : kz_list_new(0));
 #line 18004
-    KzValue found = kz_sub(kz_num((kaze_float_t)0), kz_num((kaze_float_t)1));
+    KzValue n = kz_len(consts);
 #line 18005
-    { long _kz_loop_l18005 = 0;
-        while (kz_is_truthy(kz_lt(i, n))) {
-            if (_kz_loop_l18005 >= 20000L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
-            _kz_loop_l18005 = _kz_loop_l18005 + 1;
+    KzValue i = kz_num((kaze_float_t)0);
 #line 18006
-            KzValue c = (kz_index_ok(consts, i) ? kz_index(consts, i) : kz_record_new_BcConst(3, (KzValue[]){ kz_str(""), kz_str(""), kz_num((kaze_float_t)0) }, (const char*[]){ "kind", "text", "val" }));
+    KzValue found = kz_sub(kz_num((kaze_float_t)0), kz_num((kaze_float_t)1));
 #line 18007
-            if (kz_is_truthy(kz_and(kz_and(kz_lt(found, kz_num((kaze_float_t)0)), kz_eq(kz_get_field(c, "kind"), kz_str("bool"))), kz_eq(kz_get_field(c, "text"), spelling)))) {
+    { long _kz_loop_l18007 = 0;
+        while (kz_is_truthy(kz_lt(i, n))) {
+            if (_kz_loop_l18007 >= 20000L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
+            _kz_loop_l18007 = _kz_loop_l18007 + 1;
 #line 18008
+            KzValue c = (kz_index_ok(consts, i) ? kz_index(consts, i) : kz_record_new_BcConst(3, (KzValue[]){ kz_str(""), kz_str(""), kz_num((kaze_float_t)0) }, (const char*[]){ "kind", "text", "val" }));
+#line 18009
+            if (kz_is_truthy(kz_and(kz_and(kz_lt(found, kz_num((kaze_float_t)0)), kz_eq(kz_get_field(c, "kind"), kz_str("bool"))), kz_eq(kz_get_field(c, "text"), spelling)))) {
+#line 18010
                 found = i;
             }
-#line 18009
+#line 18011
             i = kz_add(i, kz_num((kaze_float_t)1));
         }
     }
-#line 18010
+#line 18012
     if (kz_is_truthy(kz_ge(found, kz_num((kaze_float_t)0)))) {
-#line 18011
+#line 18013
         return kz_list_from_at(__func__, 2, (KzValue[]){ st, found });
     }
-#line 18012
+#line 18014
     return kz_list_from_at(__func__, 2, (KzValue[]){ kaze_fn_bc_set_at(st, kz_num((kaze_float_t)3), kz_add(consts, kz_list_from_at(__func__, 1, (KzValue[]){ kz_record_new_BcConst(3, (KzValue[]){ kz_str("bool"), spelling, kz_num((kaze_float_t)0) }, (const char*[]){ "kind", "text", "val" }) }))), n });
     return kz_nil();
 }
 
-#line 18014
+#line 18016
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_push_cap(KzValue st, KzValue family, KzValue op, KzValue argc) {
     (void)st;   /* a routine need not use every parameter */
     (void)family;   /* a routine need not use every parameter */
     (void)op;   /* a routine need not use every parameter */
     (void)argc;   /* a routine need not use every parameter */
-#line 18015
-    KzValue caps = (kz_index_ok(st, kz_num((kaze_float_t)4)) ? kz_index(st, kz_num((kaze_float_t)4)) : kz_list_new(0));
-#line 18016
-    KzValue n = kz_len(caps);
 #line 18017
-    KzValue i = kz_num((kaze_float_t)0);
+    KzValue caps = (kz_index_ok(st, kz_num((kaze_float_t)4)) ? kz_index(st, kz_num((kaze_float_t)4)) : kz_list_new(0));
 #line 18018
-    KzValue found = kz_sub(kz_num((kaze_float_t)0), kz_num((kaze_float_t)1));
+    KzValue n = kz_len(caps);
 #line 18019
-    { long _kz_loop_l18019 = 0;
-        while (kz_is_truthy(kz_lt(i, n))) {
-            if (_kz_loop_l18019 >= 20000L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
-            _kz_loop_l18019 = _kz_loop_l18019 + 1;
+    KzValue i = kz_num((kaze_float_t)0);
 #line 18020
-            KzValue c = (kz_index_ok(caps, i) ? kz_index(caps, i) : kz_record_new_BcCap(3, (KzValue[]){ kz_str(""), kz_str(""), kz_num((kaze_float_t)0) }, (const char*[]){ "family", "op", "argc" }));
+    KzValue found = kz_sub(kz_num((kaze_float_t)0), kz_num((kaze_float_t)1));
 #line 18021
-            if (kz_is_truthy(kz_and(kz_and(kz_and(kz_lt(found, kz_num((kaze_float_t)0)), kz_eq(kz_get_field(c, "family"), family)), kz_eq(kz_get_field(c, "op"), op)), kz_eq(kz_get_field(c, "argc"), argc)))) {
+    { long _kz_loop_l18021 = 0;
+        while (kz_is_truthy(kz_lt(i, n))) {
+            if (_kz_loop_l18021 >= 20000L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
+            _kz_loop_l18021 = _kz_loop_l18021 + 1;
 #line 18022
+            KzValue c = (kz_index_ok(caps, i) ? kz_index(caps, i) : kz_record_new_BcCap(3, (KzValue[]){ kz_str(""), kz_str(""), kz_num((kaze_float_t)0) }, (const char*[]){ "family", "op", "argc" }));
+#line 18023
+            if (kz_is_truthy(kz_and(kz_and(kz_and(kz_lt(found, kz_num((kaze_float_t)0)), kz_eq(kz_get_field(c, "family"), family)), kz_eq(kz_get_field(c, "op"), op)), kz_eq(kz_get_field(c, "argc"), argc)))) {
+#line 18024
                 found = i;
             }
-#line 18023
+#line 18025
             i = kz_add(i, kz_num((kaze_float_t)1));
         }
     }
-#line 18024
+#line 18026
     if (kz_is_truthy(kz_ge(found, kz_num((kaze_float_t)0)))) {
-#line 18025
+#line 18027
         return kz_list_from_at(__func__, 2, (KzValue[]){ st, found });
     }
-#line 18026
+#line 18028
     return kz_list_from_at(__func__, 2, (KzValue[]){ kaze_fn_bc_set_at(st, kz_num((kaze_float_t)4), kz_add(caps, kz_list_from_at(__func__, 1, (KzValue[]){ kz_record_new_BcCap(3, (KzValue[]){ family, op, argc }, (const char*[]){ "family", "op", "argc" }) }))), n });
     return kz_nil();
 }
 
-#line 18030
+#line 18032
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_take_chars(KzValue s, KzValue k) {
     (void)s;   /* a routine need not use every parameter */
     (void)k;   /* a routine need not use every parameter */
-#line 18031
-    KzValue out = kz_str("");
-#line 18032
-    KzValue i = kz_num((kaze_float_t)0);
 #line 18033
-    { long _kz_loop_l18033 = 0;
-        while (kz_is_truthy(kz_lt(i, k))) {
-            if (_kz_loop_l18033 >= 256L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
-            _kz_loop_l18033 = _kz_loop_l18033 + 1;
+    KzValue out = kz_str("");
 #line 18034
-            out = kz_add_own(out, (kz_index_ok(s, i) ? kz_index(s, i) : kz_str("")));
+    KzValue i = kz_num((kaze_float_t)0);
 #line 18035
+    { long _kz_loop_l18035 = 0;
+        while (kz_is_truthy(kz_lt(i, k))) {
+            if (_kz_loop_l18035 >= 256L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
+            _kz_loop_l18035 = _kz_loop_l18035 + 1;
+#line 18036
+            out = kz_add_own(out, (kz_index_ok(s, i) ? kz_index(s, i) : kz_str("")));
+#line 18037
             i = kz_add(i, kz_num((kaze_float_t)1));
         }
     }
-#line 18036
+#line 18038
     return out;
     return kz_nil();
 }
 
-#line 18038
+#line 18040
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_from_char(KzValue s, KzValue k) {
     (void)s;   /* a routine need not use every parameter */
     (void)k;   /* a routine need not use every parameter */
-#line 18039
-    KzValue out = kz_str("");
-#line 18040
-    KzValue n = kz_len(s);
 #line 18041
-    KzValue i = k;
+    KzValue out = kz_str("");
 #line 18042
-    { long _kz_loop_l18042 = 0;
-        while (kz_is_truthy(kz_lt(i, n))) {
-            if (_kz_loop_l18042 >= 256L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
-            _kz_loop_l18042 = _kz_loop_l18042 + 1;
+    KzValue n = kz_len(s);
 #line 18043
-            out = kz_add_own(out, (kz_index_ok(s, i) ? kz_index(s, i) : kz_str("")));
+    KzValue i = k;
 #line 18044
+    { long _kz_loop_l18044 = 0;
+        while (kz_is_truthy(kz_lt(i, n))) {
+            if (_kz_loop_l18044 >= 256L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
+            _kz_loop_l18044 = _kz_loop_l18044 + 1;
+#line 18045
+            out = kz_add_own(out, (kz_index_ok(s, i) ? kz_index(s, i) : kz_str("")));
+#line 18046
             i = kz_add(i, kz_num((kaze_float_t)1));
         }
     }
-#line 18045
+#line 18047
     return out;
     return kz_nil();
 }
 
-#line 18047
+#line 18049
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_head(KzValue s) {
     (void)s;   /* a routine need not use every parameter */
-#line 18048
-    KzValue n = kz_len(s);
-#line 18049
-    KzValue i = kz_num((kaze_float_t)0);
 #line 18050
-    { long _kz_loop_l18050 = 0;
-        while (kz_is_truthy(kz_lt(i, n))) {
-            if (_kz_loop_l18050 >= 256L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
-            _kz_loop_l18050 = _kz_loop_l18050 + 1;
+    KzValue n = kz_len(s);
 #line 18051
-            if (kz_is_truthy(kz_eq((kz_index_ok(s, i) ? kz_index(s, i) : kz_str("")), kz_str(".")))) {
+    KzValue i = kz_num((kaze_float_t)0);
 #line 18052
+    { long _kz_loop_l18052 = 0;
+        while (kz_is_truthy(kz_lt(i, n))) {
+            if (_kz_loop_l18052 >= 256L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
+            _kz_loop_l18052 = _kz_loop_l18052 + 1;
+#line 18053
+            if (kz_is_truthy(kz_eq((kz_index_ok(s, i) ? kz_index(s, i) : kz_str("")), kz_str(".")))) {
+#line 18054
                 return kaze_fn_bc_take_chars(s, i);
             }
-#line 18053
+#line 18055
             i = kz_add(i, kz_num((kaze_float_t)1));
         }
     }
-#line 18054
+#line 18056
     return s;
     return kz_nil();
 }
 
-#line 18056
+#line 18058
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_tail(KzValue s) {
     (void)s;   /* a routine need not use every parameter */
-#line 18057
-    KzValue n = kz_len(s);
-#line 18058
-    KzValue i = kz_num((kaze_float_t)0);
 #line 18059
-    { long _kz_loop_l18059 = 0;
-        while (kz_is_truthy(kz_lt(i, n))) {
-            if (_kz_loop_l18059 >= 256L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
-            _kz_loop_l18059 = _kz_loop_l18059 + 1;
+    KzValue n = kz_len(s);
 #line 18060
-            if (kz_is_truthy(kz_eq((kz_index_ok(s, i) ? kz_index(s, i) : kz_str("")), kz_str(".")))) {
+    KzValue i = kz_num((kaze_float_t)0);
 #line 18061
+    { long _kz_loop_l18061 = 0;
+        while (kz_is_truthy(kz_lt(i, n))) {
+            if (_kz_loop_l18061 >= 256L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
+            _kz_loop_l18061 = _kz_loop_l18061 + 1;
+#line 18062
+            if (kz_is_truthy(kz_eq((kz_index_ok(s, i) ? kz_index(s, i) : kz_str("")), kz_str(".")))) {
+#line 18063
                 return kaze_fn_bc_from_char(s, kz_add(i, kz_num((kaze_float_t)1)));
             }
-#line 18062
+#line 18064
             i = kz_add(i, kz_num((kaze_float_t)1));
         }
     }
-#line 18063
+#line 18065
     return kz_str("");
     return kz_nil();
 }
 
-#line 18065
+#line 18067
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_item_index(KzValue items, KzValue name) {
     (void)items;   /* a routine need not use every parameter */
     (void)name;   /* a routine need not use every parameter */
-#line 18066
-    KzValue n = kz_len(items);
-#line 18067
-    KzValue i = kz_num((kaze_float_t)0);
 #line 18068
-    KzValue found = kz_sub(kz_num((kaze_float_t)0), kz_num((kaze_float_t)1));
+    KzValue n = kz_len(items);
 #line 18069
-    { long _kz_loop_l18069 = 0;
-        while (kz_is_truthy(kz_lt(i, n))) {
-            if (_kz_loop_l18069 >= 5000L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
-            _kz_loop_l18069 = _kz_loop_l18069 + 1;
+    KzValue i = kz_num((kaze_float_t)0);
 #line 18070
-            KzValue it = (kz_index_ok(items, i) ? kz_index(items, i) : kaze_fn_none_node());
+    KzValue found = kz_sub(kz_num((kaze_float_t)0), kz_num((kaze_float_t)1));
 #line 18071
-            if (kz_is_truthy(kz_and(kz_lt(found, kz_num((kaze_float_t)0)), kz_eq(kz_get_field(it, "name"), name)))) {
+    { long _kz_loop_l18071 = 0;
+        while (kz_is_truthy(kz_lt(i, n))) {
+            if (_kz_loop_l18071 >= 5000L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
+            _kz_loop_l18071 = _kz_loop_l18071 + 1;
 #line 18072
+            KzValue it = (kz_index_ok(items, i) ? kz_index(items, i) : kaze_fn_none_node());
+#line 18073
+            if (kz_is_truthy(kz_and(kz_lt(found, kz_num((kaze_float_t)0)), kz_eq(kz_get_field(it, "name"), name)))) {
+#line 18074
                 found = i;
             }
-#line 18073
+#line 18075
             i = kz_add(i, kz_num((kaze_float_t)1));
         }
     }
-#line 18074
+#line 18076
     return found;
     return kz_nil();
 }
 
-#line 18081
+#line 18083
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_unit_scale(KzValue u) {
     (void)u;   /* a routine need not use every parameter */
-#line 18082
+#line 18084
     if (kz_is_truthy(kz_or(kz_eq(u, kz_str("km")), kz_eq(u, kz_str("kilometers"))))) {
-#line 18083
+#line 18085
         return kz_num((kaze_float_t)1000);
     }
-#line 18084
+#line 18086
     if (kz_is_truthy(kz_or(kz_eq(u, kz_str("cm")), kz_eq(u, kz_str("centimeters"))))) {
-#line 18085
+#line 18087
         return kz_num(0.01);
     }
-#line 18086
-    if (kz_is_truthy(kz_or(kz_eq(u, kz_str("mm")), kz_eq(u, kz_str("millimeters"))))) {
-#line 18087
-        return kz_num(0.001);
-    }
 #line 18088
-    if (kz_is_truthy(kz_eq(u, kz_str("km/h")))) {
+    if (kz_is_truthy(kz_or(kz_eq(u, kz_str("mm")), kz_eq(u, kz_str("millimeters"))))) {
 #line 18089
-        return kz_div(kz_num((kaze_float_t)1000), kz_num((kaze_float_t)3600));
+        return kz_num(0.001);
     }
 #line 18090
-    if (kz_is_truthy(kz_or(kz_or(kz_eq(u, kz_str("degrees")), kz_eq(u, kz_str("degree"))), kz_eq(u, kz_str("deg"))))) {
+    if (kz_is_truthy(kz_eq(u, kz_str("km/h")))) {
 #line 18091
-        return kz_div(kz_num(3.141592653589793), kz_num((kaze_float_t)180));
+        return kz_div(kz_num((kaze_float_t)1000), kz_num((kaze_float_t)3600));
     }
 #line 18092
-    if (kz_is_truthy(kz_or(kz_or(kz_eq(u, kz_str("radians")), kz_eq(u, kz_str("radian"))), kz_eq(u, kz_str("rad"))))) {
+    if (kz_is_truthy(kz_or(kz_or(kz_eq(u, kz_str("degrees")), kz_eq(u, kz_str("degree"))), kz_eq(u, kz_str("deg"))))) {
 #line 18093
-        return kz_num((kaze_float_t)1);
+        return kz_div(kz_num(3.141592653589793), kz_num((kaze_float_t)180));
     }
 #line 18094
-    if (kz_is_truthy(kz_or(kz_eq(u, kz_str("h")), kz_eq(u, kz_str("hours"))))) {
+    if (kz_is_truthy(kz_or(kz_or(kz_eq(u, kz_str("radians")), kz_eq(u, kz_str("radian"))), kz_eq(u, kz_str("rad"))))) {
 #line 18095
-        return kz_num((kaze_float_t)3600);
+        return kz_num((kaze_float_t)1);
     }
 #line 18096
-    if (kz_is_truthy(kz_or(kz_eq(u, kz_str("min")), kz_eq(u, kz_str("minutes"))))) {
+    if (kz_is_truthy(kz_or(kz_eq(u, kz_str("h")), kz_eq(u, kz_str("hours"))))) {
 #line 18097
-        return kz_num((kaze_float_t)60);
+        return kz_num((kaze_float_t)3600);
     }
 #line 18098
-    if (kz_is_truthy(kz_or(kz_eq(u, kz_str("ms")), kz_eq(u, kz_str("milliseconds"))))) {
+    if (kz_is_truthy(kz_or(kz_eq(u, kz_str("min")), kz_eq(u, kz_str("minutes"))))) {
 #line 18099
-        return kz_num(0.001);
+        return kz_num((kaze_float_t)60);
     }
 #line 18100
-    if (kz_is_truthy(kz_or(kz_or(kz_eq(u, kz_str("g")), kz_eq(u, kz_str("gram"))), kz_eq(u, kz_str("grams"))))) {
+    if (kz_is_truthy(kz_or(kz_eq(u, kz_str("ms")), kz_eq(u, kz_str("milliseconds"))))) {
 #line 18101
         return kz_num(0.001);
     }
 #line 18102
-    if (kz_is_truthy(kz_or(kz_eq(u, kz_str("mbar")), kz_eq(u, kz_str("millibars"))))) {
+    if (kz_is_truthy(kz_or(kz_or(kz_eq(u, kz_str("g")), kz_eq(u, kz_str("gram"))), kz_eq(u, kz_str("grams"))))) {
 #line 18103
-        return kz_num((kaze_float_t)100);
+        return kz_num(0.001);
     }
 #line 18104
-    if (kz_is_truthy(kz_or(kz_eq(u, kz_str("hPa")), kz_eq(u, kz_str("hectopascals"))))) {
+    if (kz_is_truthy(kz_or(kz_eq(u, kz_str("mbar")), kz_eq(u, kz_str("millibars"))))) {
 #line 18105
         return kz_num((kaze_float_t)100);
     }
 #line 18106
+    if (kz_is_truthy(kz_or(kz_eq(u, kz_str("hPa")), kz_eq(u, kz_str("hectopascals"))))) {
+#line 18107
+        return kz_num((kaze_float_t)100);
+    }
+#line 18108
     return kz_num((kaze_float_t)1);
     return kz_nil();
 }
 
-#line 18109
+#line 18111
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_unit_offset(KzValue u) {
     (void)u;   /* a routine need not use every parameter */
-#line 18110
+#line 18112
     if (kz_is_truthy(kz_or(kz_or(kz_eq(u, kz_str("C")), kz_eq(u, kz_str("Celsius"))), kz_eq(u, kz_str("celsius"))))) {
-#line 18111
+#line 18113
         return kz_num(273.15);
     }
-#line 18112
+#line 18114
     return kz_num((kaze_float_t)0);
     return kz_nil();
 }
 
-#line 18116
+#line 18118
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_bin_op(KzValue op) {
     (void)op;   /* a routine need not use every parameter */
-#line 18117
+#line 18119
     if (kz_is_truthy(kz_eq(op, kz_str("+")))) {
-#line 18118
+#line 18120
         return kz_num((kaze_float_t)7);
     }
-#line 18119
+#line 18121
     if (kz_is_truthy(kz_eq(op, kz_str("-")))) {
-#line 18120
+#line 18122
         return kz_num((kaze_float_t)8);
     }
-#line 18121
+#line 18123
     if (kz_is_truthy(kz_eq(op, kz_str("*")))) {
-#line 18122
+#line 18124
         return kz_num((kaze_float_t)9);
     }
-#line 18123
+#line 18125
     if (kz_is_truthy(kz_eq(op, kz_str("/")))) {
-#line 18124
+#line 18126
         return kz_num((kaze_float_t)10);
     }
-#line 18125
+#line 18127
     if (kz_is_truthy(kz_eq(op, kz_str("%")))) {
-#line 18126
+#line 18128
         return kz_num((kaze_float_t)11);
     }
-#line 18127
+#line 18129
     if (kz_is_truthy(kz_eq(op, kz_str("<")))) {
-#line 18128
+#line 18130
         return kz_num((kaze_float_t)13);
     }
-#line 18129
+#line 18131
     if (kz_is_truthy(kz_eq(op, kz_str("<=")))) {
-#line 18130
+#line 18132
         return kz_num((kaze_float_t)14);
     }
-#line 18131
+#line 18133
     if (kz_is_truthy(kz_eq(op, kz_str(">")))) {
-#line 18132
+#line 18134
         return kz_num((kaze_float_t)15);
     }
-#line 18133
+#line 18135
     if (kz_is_truthy(kz_eq(op, kz_str(">=")))) {
-#line 18134
+#line 18136
         return kz_num((kaze_float_t)16);
     }
-#line 18135
+#line 18137
     if (kz_is_truthy(kz_eq(op, kz_str("==")))) {
-#line 18136
+#line 18138
         return kz_num((kaze_float_t)17);
     }
-#line 18137
+#line 18139
     if (kz_is_truthy(kz_eq(op, kz_str("!=")))) {
-#line 18138
+#line 18140
         return kz_num((kaze_float_t)18);
     }
-#line 18139
+#line 18141
     return kz_num((kaze_float_t)6);
     return kz_nil();
 }
 
-#line 18141
+#line 18143
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_math_op(KzValue name) {
     (void)name;   /* a routine need not use every parameter */
-#line 18142
+#line 18144
     if (kz_is_truthy(kz_eq(name, kz_str("sin")))) {
-#line 18143
+#line 18145
         return kz_num((kaze_float_t)37);
     }
-#line 18144
+#line 18146
     if (kz_is_truthy(kz_eq(name, kz_str("cos")))) {
-#line 18145
+#line 18147
         return kz_num((kaze_float_t)38);
     }
-#line 18146
+#line 18148
     if (kz_is_truthy(kz_eq(name, kz_str("atan2")))) {
-#line 18147
+#line 18149
         return kz_num((kaze_float_t)39);
     }
-#line 18148
+#line 18150
     return kz_num((kaze_float_t)40);
     return kz_nil();
 }
 
-#line 18150
+#line 18152
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_has_named(KzValue args) {
     (void)args;   /* a routine need not use every parameter */
-#line 18151
+#line 18153
     KzValue found = kz_num((kaze_float_t)0);
-#line 18152
+#line 18154
     {
         KzValue _iter_target = args;
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue a = _iter_target.as.list->items[_i];
-#line 18153
+#line 18155
                 if (kz_is_truthy(kz_eq(kz_get_field(a, "kind"), kz_str("NAMED_ARG")))) {
-#line 18154
+#line 18156
                     found = kz_num((kaze_float_t)1);
                 }
             }
         }
     }
-#line 18155
+#line 18157
     return found;
     return kz_nil();
 }
 
-#line 18157
+#line 18159
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_named_arg(KzValue args, KzValue name) {
     (void)args;   /* a routine need not use every parameter */
     (void)name;   /* a routine need not use every parameter */
-#line 18158
-    KzValue out = kaze_fn_none_node();
-#line 18159
-    KzValue found = kz_num((kaze_float_t)0);
 #line 18160
+    KzValue out = kaze_fn_none_node();
+#line 18161
+    KzValue found = kz_num((kaze_float_t)0);
+#line 18162
     {
         KzValue _iter_target = args;
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue a = _iter_target.as.list->items[_i];
-#line 18161
-                if (kz_is_truthy(kz_and(kz_and(kz_eq(found, kz_num((kaze_float_t)0)), kz_eq(kz_get_field(a, "kind"), kz_str("NAMED_ARG"))), kz_eq(kz_get_field(a, "name"), name)))) {
-#line 18162
-                    out = kaze_fn_bc_kid(a, kz_num((kaze_float_t)0));
 #line 18163
+                if (kz_is_truthy(kz_and(kz_and(kz_eq(found, kz_num((kaze_float_t)0)), kz_eq(kz_get_field(a, "kind"), kz_str("NAMED_ARG"))), kz_eq(kz_get_field(a, "name"), name)))) {
+#line 18164
+                    out = kaze_fn_bc_kid(a, kz_num((kaze_float_t)0));
+#line 18165
                     found = kz_num((kaze_float_t)1);
                 }
             }
         }
     }
-#line 18164
+#line 18166
     return out;
     return kz_nil();
 }
 
-#line 18166
+#line 18168
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_kid(KzValue n, KzValue i) {
     (void)n;   /* a routine need not use every parameter */
     (void)i;   /* a routine need not use every parameter */
-#line 18167
+#line 18169
     return kaze_fn_child_at(n, i);
     return kz_nil();
 }
 
-#line 18169
+#line 18171
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_expr_args(KzValue st, KzValue args) {
     (void)st;   /* a routine need not use every parameter */
     (void)args;   /* a routine need not use every parameter */
-#line 18171
+#line 18173
     KzValue st1 = st;
-#line 18172
+#line 18174
     {
         KzValue _iter_target = args;
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue a = _iter_target.as.list->items[_i];
-#line 18173
+#line 18175
                 if (kz_is_truthy(kz_eq(kz_get_field(a, "kind"), kz_str("NAMED_ARG")))) {
-#line 18174
+#line 18176
                     st1 = kaze_fn_bc_expr(st1, kaze_fn_bc_kid(a, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
                 } else {
-#line 18176
+#line 18178
                     st1 = kaze_fn_bc_expr(st1, a, kz_num((kaze_float_t)0));
                 }
             }
         }
     }
-#line 18177
+#line 18179
     return st1;
     return kz_nil();
 }
 
-#line 18179
+#line 18181
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_trig_args(KzValue st, KzValue args, KzValue target) {
     (void)st;   /* a routine need not use every parameter */
     (void)args;   /* a routine need not use every parameter */
     (void)target;   /* a routine need not use every parameter */
-#line 18181
-    KzValue st1 = st;
-#line 18182
-    KzValue i = kz_num((kaze_float_t)0);
 #line 18183
-    KzValue n = kz_len(args);
+    KzValue st1 = st;
 #line 18184
-    { long _kz_loop_l18184 = 0;
-        while (kz_is_truthy(kz_lt(i, n))) {
-            if (_kz_loop_l18184 >= 256L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
-            _kz_loop_l18184 = _kz_loop_l18184 + 1;
+    KzValue i = kz_num((kaze_float_t)0);
 #line 18185
+    KzValue n = kz_len(args);
+#line 18186
+    { long _kz_loop_l18186 = 0;
+        while (kz_is_truthy(kz_lt(i, n))) {
+            if (_kz_loop_l18186 >= 256L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
+            _kz_loop_l18186 = _kz_loop_l18186 + 1;
+#line 18187
             KzValue a = (kz_index_ok(args, i) ? kz_index(args, i) : kaze_fn_none_node());
-#line 18188
+#line 18190
             st1 = kaze_fn_bc_expr(st1, a, kz_num((kaze_float_t)0));
-#line 18189
+#line 18191
             i = kz_add(i, kz_num((kaze_float_t)1));
         }
     }
-#line 18190
+#line 18192
     return st1;
     return kz_nil();
 }
 
-#line 18192
+#line 18194
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_link_lost(KzValue st, KzValue e) {
     (void)st;   /* a routine need not use every parameter */
     (void)e;   /* a routine need not use every parameter */
-#line 18193
-    KzValue args = kz_get_field(e, "children");
-#line 18194
-    if (kz_is_truthy(kz_eq(kz_len(args), kz_num((kaze_float_t)0)))) {
 #line 18195
+    KzValue args = kz_get_field(e, "children");
+#line 18196
+    if (kz_is_truthy(kz_eq(kz_len(args), kz_num((kaze_float_t)0)))) {
+#line 18197
         return kaze_fn_bc_fail(st, kz_add(kz_add(kz_str("line "), kaze_fn_bc_num_text(kz_get_field(e, "line"))), kz_str(": link lost needs a time, e.g. 'link lost for 3 seconds'")));
     }
-#line 18196
-    KzValue a = (kz_index_ok(args, kz_num((kaze_float_t)0)) ? kz_index(args, kz_num((kaze_float_t)0)) : kaze_fn_none_node());
-#line 18197
-    if (kz_is_truthy(kz_ne(kz_get_field(a, "kind"), kz_str("NUM")))) {
 #line 18198
+    KzValue a = (kz_index_ok(args, kz_num((kaze_float_t)0)) ? kz_index(args, kz_num((kaze_float_t)0)) : kaze_fn_none_node());
+#line 18199
+    if (kz_is_truthy(kz_ne(kz_get_field(a, "kind"), kz_str("NUM")))) {
+#line 18200
         return kaze_fn_bc_fail(st, kz_add(kz_add(kz_str("line "), kaze_fn_bc_num_text(kz_get_field(e, "line"))), kz_str(": link lost needs a time literal, e.g. 'link lost for 3 seconds'")));
     }
-#line 18199
-    KzValue ms = kz_mul(kz_mul(kaze_fn_bc_num_of(kz_get_field(a, "val_str")), kaze_fn_bc_unit_scale(kz_get_field(a, "name"))), kz_num((kaze_float_t)1000));
-#line 18200
-    if (kz_is_truthy(kz_or(kz_lt(ms, kz_num((kaze_float_t)1)), kz_gt(ms, kz_num((kaze_float_t)4294967295))))) {
 #line 18201
+    KzValue ms = kz_mul(kz_mul(kaze_fn_bc_num_of(kz_get_field(a, "val_str")), kaze_fn_bc_unit_scale(kz_get_field(a, "name"))), kz_num((kaze_float_t)1000));
+#line 18202
+    if (kz_is_truthy(kz_or(kz_lt(ms, kz_num((kaze_float_t)1)), kz_gt(ms, kz_num((kaze_float_t)4294967295))))) {
+#line 18203
         return kaze_fn_bc_fail(st, kz_add(kz_add(kz_str("line "), kaze_fn_bc_num_text(kz_get_field(e, "line"))), kz_str(": link lost needs at least 1 millisecond (and less than about 49 days)")));
     }
-#line 18202
+#line 18204
     return kaze_fn_bc_wide1(st, kz_num((kaze_float_t)46), kz_num((kaze_float_t)0), kaze_fn_bc_floor(ms));
     return kz_nil();
 }
 
-#line 18204
+#line 18206
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_record_init(KzValue st, KzValue e) {
     (void)st;   /* a routine need not use every parameter */
     (void)e;   /* a routine need not use every parameter */
-#line 18206
-    KzValue items = (kz_index_ok(st, kz_num((kaze_float_t)7)) ? kz_index(st, kz_num((kaze_float_t)7)) : kz_list_new(0));
-#line 18207
-    KzValue target = kaze_fn_bc_item_index(items, kz_get_field(e, "name"));
 #line 18208
-    if (kz_is_truthy(kz_lt(target, kz_num((kaze_float_t)0)))) {
+    KzValue items = (kz_index_ok(st, kz_num((kaze_float_t)7)) ? kz_index(st, kz_num((kaze_float_t)7)) : kz_list_new(0));
 #line 18209
+    KzValue target = kaze_fn_bc_item_index(items, kz_get_field(e, "name"));
+#line 18210
+    if (kz_is_truthy(kz_lt(target, kz_num((kaze_float_t)0)))) {
+#line 18211
         return kaze_fn_bc_fail(st, kz_add(kz_add(kz_add(kz_add(kz_str("line "), kaze_fn_bc_num_text(kz_get_field(e, "line"))), kz_str(": record '")), kz_get_field(e, "name")), kz_str("' is not defined in this module")));
     }
-#line 18210
-    KzValue item = (kz_index_ok(items, target) ? kz_index(items, target) : kaze_fn_none_node());
-#line 18211
-    if (kz_is_truthy(kz_ne(kz_get_field(item, "kind"), kz_str("RECORD")))) {
 #line 18212
+    KzValue item = (kz_index_ok(items, target) ? kz_index(items, target) : kaze_fn_none_node());
+#line 18213
+    if (kz_is_truthy(kz_ne(kz_get_field(item, "kind"), kz_str("RECORD")))) {
+#line 18214
         return kaze_fn_bc_fail(st, kz_add(kz_add(kz_add(kz_add(kz_str("line "), kaze_fn_bc_num_text(kz_get_field(e, "line"))), kz_str(": '")), kz_get_field(e, "name")), kz_str("' is not a record")));
     }
-#line 18213
-    KzValue fields = kz_get_field(item, "children");
-#line 18214
-    KzValue st1 = st;
 #line 18215
+    KzValue fields = kz_get_field(item, "children");
+#line 18216
+    KzValue st1 = st;
+#line 18217
     {
         KzValue _iter_target = fields;
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue f = _iter_target.as.list->items[_i];
-#line 18216
-                KzValue arg = kaze_fn_bc_named_arg(kz_get_field(e, "children"), kz_get_field(f, "name"));
-#line 18217
-                if (kz_is_truthy(kz_eq(kz_get_field(arg, "kind"), kz_str("NONE")))) {
 #line 18218
+                KzValue arg = kaze_fn_bc_named_arg(kz_get_field(e, "children"), kz_get_field(f, "name"));
+#line 18219
+                if (kz_is_truthy(kz_eq(kz_get_field(arg, "kind"), kz_str("NONE")))) {
+#line 18220
                     st1 = kaze_fn_bc_fail(st1, kz_add(kz_add(kz_add(kz_add(kz_add(kz_add(kz_str("line "), kaze_fn_bc_num_text(kz_get_field(e, "line"))), kz_str(": missing field '")), kz_get_field(f, "name")), kz_str("' in instantiation of record '")), kz_get_field(e, "name")), kz_str("'")));
                 } else {
-#line 18220
-                    KzValue r = kaze_fn_bc_push_text(st1, kz_get_field(f, "name"));
-#line 18221
-                    KzValue st2 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
 #line 18222
+                    KzValue r = kaze_fn_bc_push_text(st1, kz_get_field(f, "name"));
+#line 18223
+                    KzValue st2 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+#line 18224
                     st1 = kaze_fn_bc_expr(st2, arg, kz_num((kaze_float_t)0));
                 }
             }
         }
     }
-#line 18223
+#line 18225
     return kaze_fn_bc_emit(st1, kz_num((kaze_float_t)48), kz_len(fields));
     return kz_nil();
 }
 
-#line 18225
+#line 18227
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_call(KzValue st, KzValue e, KzValue root) {
     (void)st;   /* a routine need not use every parameter */
     (void)e;   /* a routine need not use every parameter */
     (void)root;   /* a routine need not use every parameter */
-#line 18227
-    KzValue target = kz_get_field(e, "name");
-#line 18228
-    KzValue args = kz_get_field(e, "children");
 #line 18229
-    if (kz_is_truthy(kz_gt(kz_len(args), kz_num((kaze_float_t)255)))) {
+    KzValue target = kz_get_field(e, "name");
 #line 18230
+    KzValue args = kz_get_field(e, "children");
+#line 18231
+    if (kz_is_truthy(kz_gt(kz_len(args), kz_num((kaze_float_t)255)))) {
+#line 18232
         return kaze_fn_bc_fail(st, kz_add(kz_add(kz_add(kz_add(kz_str("line "), kaze_fn_bc_num_text(kz_get_field(e, "line"))), kz_str(": '")), target), kz_str("' takes too many values")));
     }
-#line 18231
+#line 18233
     if (kz_is_truthy(kz_eq(target, kz_str("link_lost")))) {
-#line 18232
+#line 18234
         return kaze_fn_bc_link_lost(st, e);
     }
-#line 18233
-    if (kz_is_truthy(kz_eq(target, kz_str("vector")))) {
-#line 18234
-        KzValue st1 = kaze_fn_bc_expr_args(st, args);
 #line 18235
+    if (kz_is_truthy(kz_eq(target, kz_str("vector")))) {
+#line 18236
+        KzValue st1 = kaze_fn_bc_expr_args(st, args);
+#line 18237
         return kaze_fn_bc_emit(st1, kz_num((kaze_float_t)33), kz_len(args));
     }
-#line 18236
-    if (kz_is_truthy(kz_or(kz_or(kz_or(kz_eq(target, kz_str("sin")), kz_eq(target, kz_str("cos"))), kz_eq(target, kz_str("sqrt"))), kz_eq(target, kz_str("atan2"))))) {
-#line 18237
-        KzValue st1 = kaze_fn_bc_trig_args(st, args, target);
 #line 18238
+    if (kz_is_truthy(kz_or(kz_or(kz_or(kz_eq(target, kz_str("sin")), kz_eq(target, kz_str("cos"))), kz_eq(target, kz_str("sqrt"))), kz_eq(target, kz_str("atan2"))))) {
+#line 18239
+        KzValue st1 = kaze_fn_bc_trig_args(st, args, target);
+#line 18240
         return kaze_fn_bc_emit(st1, kaze_fn_bc_math_op(target), kz_num((kaze_float_t)0));
     }
-#line 18239
-    if (kz_is_truthy(kz_eq(target, kz_str("geo.distance")))) {
-#line 18240
-        KzValue st1 = kaze_fn_bc_expr_args(st, args);
 #line 18241
+    if (kz_is_truthy(kz_eq(target, kz_str("geo.distance")))) {
+#line 18242
+        KzValue st1 = kaze_fn_bc_expr_args(st, args);
+#line 18243
         return kaze_fn_bc_emit(st1, kz_num((kaze_float_t)34), kz_num((kaze_float_t)0));
     }
-#line 18242
-    if (kz_is_truthy(kz_eq(target, kz_str("geo.slant_distance")))) {
-#line 18243
-        KzValue st1 = kaze_fn_bc_expr_args(st, args);
 #line 18244
+    if (kz_is_truthy(kz_eq(target, kz_str("geo.slant_distance")))) {
+#line 18245
+        KzValue st1 = kaze_fn_bc_expr_args(st, args);
+#line 18246
         return kaze_fn_bc_emit(st1, kz_num((kaze_float_t)43), kz_num((kaze_float_t)0));
     }
-#line 18245
-    if (kz_is_truthy(kz_eq(target, kz_str("geo.bearing_of")))) {
-#line 18246
-        KzValue st1 = kaze_fn_bc_expr_args(st, args);
 #line 18247
+    if (kz_is_truthy(kz_eq(target, kz_str("geo.bearing_of")))) {
+#line 18248
+        KzValue st1 = kaze_fn_bc_expr_args(st, args);
+#line 18249
         return kaze_fn_bc_emit(st1, kz_num((kaze_float_t)35), kz_num((kaze_float_t)0));
     }
-#line 18248
-    if (kz_is_truthy(kz_eq(target, kz_str("geo.bearing_from")))) {
-#line 18249
-        KzValue st1 = kaze_fn_bc_expr_args(st, args);
 #line 18250
+    if (kz_is_truthy(kz_eq(target, kz_str("geo.bearing_from")))) {
+#line 18251
+        KzValue st1 = kaze_fn_bc_expr_args(st, args);
+#line 18252
         return kaze_fn_bc_emit(st1, kz_num((kaze_float_t)36), kz_num((kaze_float_t)0));
     }
-#line 18251
-    if (kz_is_truthy(kz_gt(kz_len(kaze_fn_bc_tail(target)), kz_num((kaze_float_t)0)))) {
-#line 18252
-        KzValue family = kaze_fn_family_of_word(kaze_fn_bc_head(target));
 #line 18253
-        KzValue op = kaze_fn_bc_tail(target);
+    if (kz_is_truthy(kz_gt(kz_len(kaze_fn_bc_tail(target)), kz_num((kaze_float_t)0)))) {
 #line 18254
-        KzValue st1 = kaze_fn_bc_expr_args(st, args);
+        KzValue family = kaze_fn_family_of_word(kaze_fn_bc_head(target));
 #line 18255
-        KzValue c = kaze_fn_bc_push_cap(st1, family, op, kz_len(args));
+        KzValue op = kaze_fn_bc_tail(target);
 #line 18256
+        KzValue st1 = kaze_fn_bc_expr_args(st, args);
+#line 18257
+        KzValue c = kaze_fn_bc_push_cap(st1, family, op, kz_len(args));
+#line 18258
         return kaze_fn_bc_wide1((kz_index_ok(c, kz_num((kaze_float_t)0)) ? kz_index(c, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)22), kz_len(args), (kz_index_ok(c, kz_num((kaze_float_t)1)) ? kz_index(c, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
     }
-#line 18257
+#line 18259
     if (kz_is_truthy(kz_eq(kaze_fn_bc_has_named(args), kz_num((kaze_float_t)1)))) {
-#line 18258
+#line 18260
         return kaze_fn_bc_record_init(st, e);
     }
-#line 18259
-    KzValue idx = kaze_fn_bc_item_index((kz_index_ok(st, kz_num((kaze_float_t)7)) ? kz_index(st, kz_num((kaze_float_t)7)) : kz_list_new(0)), target);
-#line 18260
-    if (kz_is_truthy(kz_lt(idx, kz_num((kaze_float_t)0)))) {
 #line 18261
+    KzValue idx = kaze_fn_bc_item_index((kz_index_ok(st, kz_num((kaze_float_t)7)) ? kz_index(st, kz_num((kaze_float_t)7)) : kz_list_new(0)), target);
+#line 18262
+    if (kz_is_truthy(kz_lt(idx, kz_num((kaze_float_t)0)))) {
+#line 18263
         return kaze_fn_bc_fail(st, kz_add(kz_add(kz_add(kz_add(kz_str("line "), kaze_fn_bc_num_text(kz_get_field(e, "line"))), kz_str(": '")), target), kz_str("' is not defined in this module")));
     }
-#line 18262
+#line 18264
     KzValue st1 = kaze_fn_bc_expr_args(st, args);
-#line 18263
+#line 18265
     return kaze_fn_bc_wide1(st1, kz_num((kaze_float_t)47), kz_len(args), idx);
     return kz_nil();
 }
 
-#line 18265
+#line 18267
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_expr(KzValue st, KzValue e, KzValue root) {
     (void)st;   /* a routine need not use every parameter */
     (void)e;   /* a routine need not use every parameter */
     (void)root;   /* a routine need not use every parameter */
-#line 18267
-    KzValue k = kz_get_field(e, "kind");
-#line 18268
-    if (kz_is_truthy(kz_eq(k, kz_str("NUM")))) {
 #line 18269
-        KzValue val = kz_add(kz_mul(kaze_fn_bc_num_of(kz_get_field(e, "val_str")), kaze_fn_bc_unit_scale(kz_get_field(e, "name"))), kaze_fn_bc_unit_offset(kz_get_field(e, "name")));
+    KzValue k = kz_get_field(e, "kind");
 #line 18270
-        KzValue r = kaze_fn_bc_push_num(st, val);
+    if (kz_is_truthy(kz_eq(k, kz_str("NUM")))) {
 #line 18271
-        return kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
-    }
+        KzValue val = kz_add(kz_mul(kaze_fn_bc_num_of(kz_get_field(e, "val_str")), kaze_fn_bc_unit_scale(kz_get_field(e, "name"))), kaze_fn_bc_unit_offset(kz_get_field(e, "name")));
 #line 18272
-    if (kz_is_truthy(kz_eq(k, kz_str("STR")))) {
+        KzValue r = kaze_fn_bc_push_num(st, val);
 #line 18273
-        KzValue r = kaze_fn_bc_push_text(st, kz_get_field(e, "val_str"));
-#line 18274
         return kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
     }
+#line 18274
+    if (kz_is_truthy(kz_eq(k, kz_str("STR")))) {
 #line 18275
-    if (kz_is_truthy(kz_eq(k, kz_str("BOOL")))) {
+        KzValue r = kaze_fn_bc_push_text(st, kz_get_field(e, "val_str"));
 #line 18276
-        KzValue which = kz_num((kaze_float_t)0);
+        return kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+    }
 #line 18277
-        if (kz_is_truthy(kz_eq(kz_get_field(e, "val_str"), kz_str("true")))) {
+    if (kz_is_truthy(kz_eq(k, kz_str("BOOL")))) {
 #line 18278
+        KzValue which = kz_num((kaze_float_t)0);
+#line 18279
+        if (kz_is_truthy(kz_eq(kz_get_field(e, "val_str"), kz_str("true")))) {
+#line 18280
             which = kz_num((kaze_float_t)1);
         }
-#line 18279
+#line 18281
         KzValue r = kaze_fn_bc_push_bool(st, which);
-#line 18280
+#line 18282
         return kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
     }
-#line 18281
-    if (kz_is_truthy(kz_eq(k, kz_str("LIST")))) {
-#line 18282
-        KzValue items = kz_get_field(e, "children");
 #line 18283
-        KzValue n = kz_len(items);
+    if (kz_is_truthy(kz_eq(k, kz_str("LIST")))) {
 #line 18284
-        if (kz_is_truthy(kz_gt(n, kz_num((kaze_float_t)255)))) {
+        KzValue items = kz_get_field(e, "children");
 #line 18285
+        KzValue n = kz_len(items);
+#line 18286
+        if (kz_is_truthy(kz_gt(n, kz_num((kaze_float_t)255)))) {
+#line 18287
             return kaze_fn_bc_fail(st, kz_add(kz_add(kz_str("line "), kaze_fn_bc_num_text(kz_get_field(e, "line"))), kz_str(": this list has more than 255 items")));
         }
-#line 18286
+#line 18288
         KzValue st1 = st;
-#line 18287
+#line 18289
         {
             KzValue _iter_target = items;
             if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
                 size_t _len = _iter_target.as.list->len;
                 for (size_t _i = 0; _i < _len; _i++) {
                     KzValue it = _iter_target.as.list->items[_i];
-#line 18288
+#line 18290
                     st1 = kaze_fn_bc_expr(st1, it, kz_num((kaze_float_t)0));
                 }
             }
         }
-#line 18289
+#line 18291
         return kaze_fn_bc_emit(st1, kz_num((kaze_float_t)3), n);
     }
-#line 18290
-    if (kz_is_truthy(kz_eq(k, kz_str("IDENT")))) {
-#line 18291
-        KzValue slot = kaze_fn_bc_resolve((kz_index_ok(st, kz_num((kaze_float_t)1)) ? kz_index(st, kz_num((kaze_float_t)1)) : kz_list_new(0)), kz_get_field(e, "name"));
 #line 18292
-        if (kz_is_truthy(kz_lt(slot, kz_num((kaze_float_t)0)))) {
+    if (kz_is_truthy(kz_eq(k, kz_str("IDENT")))) {
 #line 18293
-            KzValue hw = (kz_index_ok(st, kz_num((kaze_float_t)9)) ? kz_index(st, kz_num((kaze_float_t)9)) : kz_str(""));
+        KzValue slot = kaze_fn_bc_resolve((kz_index_ok(st, kz_num((kaze_float_t)1)) ? kz_index(st, kz_num((kaze_float_t)1)) : kz_list_new(0)), kz_get_field(e, "name"));
 #line 18294
-            if (kz_is_truthy(kz_and(kz_eq(kaze_fn_is_telemetry(kz_get_field(e, "name")), kz_num((kaze_float_t)1)), kz_ne(hw, kz_str(""))))) {
+        if (kz_is_truthy(kz_lt(slot, kz_num((kaze_float_t)0)))) {
 #line 18295
-                KzValue r = kaze_fn_bc_push_text(st, kz_get_field(e, "name"));
+            KzValue hw = (kz_index_ok(st, kz_num((kaze_float_t)9)) ? kz_index(st, kz_num((kaze_float_t)9)) : kz_str(""));
 #line 18296
-                KzValue st1 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+            if (kz_is_truthy(kz_and(kz_eq(kaze_fn_is_telemetry(kz_get_field(e, "name")), kz_num((kaze_float_t)1)), kz_ne(hw, kz_str(""))))) {
 #line 18297
-                KzValue c = kaze_fn_bc_push_cap(st1, hw, kz_str("telemetry"), kz_num((kaze_float_t)1));
+                KzValue r = kaze_fn_bc_push_text(st, kz_get_field(e, "name"));
 #line 18298
+                KzValue st1 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+#line 18299
+                KzValue c = kaze_fn_bc_push_cap(st1, hw, kz_str("telemetry"), kz_num((kaze_float_t)1));
+#line 18300
                 return kaze_fn_bc_wide1((kz_index_ok(c, kz_num((kaze_float_t)0)) ? kz_index(c, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)22), kz_num((kaze_float_t)1), (kz_index_ok(c, kz_num((kaze_float_t)1)) ? kz_index(c, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
             }
-#line 18299
+#line 18301
             return kaze_fn_bc_fail(st, kz_add(kz_add(kz_add(kz_add(kz_add(kz_add(kz_str("line "), kaze_fn_bc_num_text(kz_get_field(e, "line"))), kz_str(": '")), kz_get_field(e, "name")), kz_str("' is not defined in '")), (kz_index_ok(st, kz_num((kaze_float_t)6)) ? kz_index(st, kz_num((kaze_float_t)6)) : kz_str(""))), kz_str("'")));
         }
-#line 18300
+#line 18302
         return kaze_fn_bc_emit(st, kz_num((kaze_float_t)1), slot);
     }
-#line 18301
-    if (kz_is_truthy(kz_eq(k, kz_str("LEN")))) {
-#line 18302
-        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
 #line 18303
+    if (kz_is_truthy(kz_eq(k, kz_str("LEN")))) {
+#line 18304
+        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
+#line 18305
         return kaze_fn_bc_emit(st1, kz_num((kaze_float_t)5), kz_num((kaze_float_t)0));
     }
-#line 18304
-    if (kz_is_truthy(kz_eq(k, kz_str("LEN_LIT")))) {
-#line 18305
-        KzValue r = kaze_fn_bc_push_num(st, kz_get_field(e, "val_num"));
 #line 18306
+    if (kz_is_truthy(kz_eq(k, kz_str("LEN_LIT")))) {
+#line 18307
+        KzValue r = kaze_fn_bc_push_num(st, kz_get_field(e, "val_num"));
+#line 18308
         return kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
     }
-#line 18307
-    if (kz_is_truthy(kz_eq(k, kz_str("INDEX")))) {
-#line 18308
-        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
 #line 18309
-        KzValue st2 = kaze_fn_bc_expr(st1, kaze_fn_bc_kid(e, kz_num((kaze_float_t)1)), kz_num((kaze_float_t)0));
+    if (kz_is_truthy(kz_eq(k, kz_str("INDEX")))) {
 #line 18310
+        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
+#line 18311
+        KzValue st2 = kaze_fn_bc_expr(st1, kaze_fn_bc_kid(e, kz_num((kaze_float_t)1)), kz_num((kaze_float_t)0));
+#line 18312
         return kaze_fn_bc_emit(st2, kz_num((kaze_float_t)4), kz_num((kaze_float_t)0));
     }
-#line 18311
-    if (kz_is_truthy(kz_eq(k, kz_str("FIELD")))) {
-#line 18312
-        KzValue base = kaze_fn_bc_kid(e, kz_num((kaze_float_t)0));
 #line 18313
-        if (kz_is_truthy(kz_ne(kz_get_field(base, "kind"), kz_str("IDENT")))) {
+    if (kz_is_truthy(kz_eq(k, kz_str("FIELD")))) {
 #line 18314
+        KzValue base = kaze_fn_bc_kid(e, kz_num((kaze_float_t)0));
+#line 18315
+        if (kz_is_truthy(kz_ne(kz_get_field(base, "kind"), kz_str("IDENT")))) {
+#line 18316
             return kaze_fn_bc_fail(st, kz_add(kz_add(kz_str("line "), kaze_fn_bc_num_text(kz_get_field(e, "line"))), kz_str(": a field is read from a name, not from another expression")));
         }
-#line 18315
-        KzValue slot = kaze_fn_bc_resolve((kz_index_ok(st, kz_num((kaze_float_t)1)) ? kz_index(st, kz_num((kaze_float_t)1)) : kz_list_new(0)), kz_get_field(base, "name"));
-#line 18316
-        if (kz_is_truthy(kz_lt(slot, kz_num((kaze_float_t)0)))) {
 #line 18317
+        KzValue slot = kaze_fn_bc_resolve((kz_index_ok(st, kz_num((kaze_float_t)1)) ? kz_index(st, kz_num((kaze_float_t)1)) : kz_list_new(0)), kz_get_field(base, "name"));
+#line 18318
+        if (kz_is_truthy(kz_lt(slot, kz_num((kaze_float_t)0)))) {
+#line 18319
             return kaze_fn_bc_fail(st, kz_add(kz_add(kz_add(kz_add(kz_str("line "), kaze_fn_bc_num_text(kz_get_field(e, "line"))), kz_str(": '")), kz_get_field(base, "name")), kz_str("' is not a value here")));
         }
-#line 18318
-        KzValue st1 = kaze_fn_bc_emit(st, kz_num((kaze_float_t)1), slot);
-#line 18319
-        KzValue r = kaze_fn_bc_push_text(st1, kz_get_field(e, "name"));
 #line 18320
-        KzValue st2 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+        KzValue st1 = kaze_fn_bc_emit(st, kz_num((kaze_float_t)1), slot);
 #line 18321
+        KzValue r = kaze_fn_bc_push_text(st1, kz_get_field(e, "name"));
+#line 18322
+        KzValue st2 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+#line 18323
         return kaze_fn_bc_emit(st2, kz_num((kaze_float_t)30), kz_num((kaze_float_t)0));
     }
-#line 18322
+#line 18324
     if (kz_is_truthy(kz_eq(k, kz_str("BIN")))) {
-#line 18323
+#line 18325
         return kaze_fn_bc_bin(st, e, root);
     }
-#line 18324
+#line 18326
     if (kz_is_truthy(kz_eq(k, kz_str("FALLBACK")))) {
-#line 18325
+#line 18327
         return kaze_fn_bc_fallback(st, kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), kaze_fn_bc_kid(e, kz_num((kaze_float_t)1)), kz_get_field(e, "line"), root);
     }
-#line 18326
-    if (kz_is_truthy(kz_eq(k, kz_str("IN_UNIT")))) {
-#line 18327
-        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
 #line 18328
-        if (kz_is_truthy(kz_eq(kz_get_field(e, "name"), kz_str("radians")))) {
+    if (kz_is_truthy(kz_eq(k, kz_str("IN_UNIT")))) {
 #line 18329
+        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
+#line 18330
+        if (kz_is_truthy(kz_eq(kz_get_field(e, "name"), kz_str("radians")))) {
+#line 18331
             return kaze_fn_bc_emit(st1, kz_num((kaze_float_t)41), kz_num((kaze_float_t)0));
         }
-#line 18330
+#line 18332
         return kaze_fn_bc_emit(st1, kz_num((kaze_float_t)42), kz_num((kaze_float_t)0));
     }
-#line 18331
+#line 18333
     if (kz_is_truthy(kz_eq(k, kz_str("CALL")))) {
-#line 18332
+#line 18334
         return kaze_fn_bc_call(st, e, root);
     }
-#line 18333
+#line 18335
     return kaze_fn_bc_fail(st, kz_add(kz_add(kz_str("line "), kaze_fn_bc_num_text(kz_get_field(e, "line"))), kz_str(": the parser could not read this expression")));
     return kz_nil();
 }
 
-#line 18335
+#line 18337
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_bin(KzValue st, KzValue e, KzValue root) {
     (void)st;   /* a routine need not use every parameter */
     (void)e;   /* a routine need not use every parameter */
     (void)root;   /* a routine need not use every parameter */
-#line 18337
-    KzValue op = kz_get_field(e, "name");
-#line 18338
-    if (kz_is_truthy(kz_eq(op, kz_str("not")))) {
 #line 18339
-        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
+    KzValue op = kz_get_field(e, "name");
 #line 18340
+    if (kz_is_truthy(kz_eq(op, kz_str("not")))) {
+#line 18341
+        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
+#line 18342
         return kaze_fn_bc_emit(st1, kz_num((kaze_float_t)19), kz_num((kaze_float_t)0));
     }
-#line 18341
-    if (kz_is_truthy(kz_eq(op, kz_str("and")))) {
-#line 18342
-        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
 #line 18343
-        KzValue to_false = kaze_fn_bc_wide(st1, kz_num((kaze_float_t)21), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
+    if (kz_is_truthy(kz_eq(op, kz_str("and")))) {
 #line 18344
-        KzValue st2 = kaze_fn_bc_expr((kz_index_ok(to_false, kz_num((kaze_float_t)0)) ? kz_index(to_false, kz_num((kaze_float_t)0)) : kz_list_new(0)), kaze_fn_bc_kid(e, kz_num((kaze_float_t)1)), kz_num((kaze_float_t)0));
-#line 18345
-        KzValue to_end = kaze_fn_bc_wide(st2, kz_num((kaze_float_t)20), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
-#line 18346
-        KzValue st3 = kaze_fn_bc_patch((kz_index_ok(to_end, kz_num((kaze_float_t)0)) ? kz_index(to_end, kz_num((kaze_float_t)0)) : kz_list_new(0)), (kz_index_ok(to_false, kz_num((kaze_float_t)1)) ? kz_index(to_false, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
-#line 18347
-        KzValue r = kaze_fn_bc_push_bool(st3, kz_num((kaze_float_t)0));
-#line 18348
-        KzValue st4 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
-#line 18349
-        return kaze_fn_bc_patch(st4, (kz_index_ok(to_end, kz_num((kaze_float_t)1)) ? kz_index(to_end, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
-    }
-#line 18350
-    if (kz_is_truthy(kz_eq(op, kz_str("or")))) {
-#line 18351
         KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
-#line 18352
-        KzValue to_rhs = kaze_fn_bc_wide(st1, kz_num((kaze_float_t)21), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
-#line 18353
-        KzValue r = kaze_fn_bc_push_bool((kz_index_ok(to_rhs, kz_num((kaze_float_t)0)) ? kz_index(to_rhs, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)1));
-#line 18354
-        KzValue st2 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
-#line 18355
+#line 18345
+        KzValue to_false = kaze_fn_bc_wide(st1, kz_num((kaze_float_t)21), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
+#line 18346
+        KzValue st2 = kaze_fn_bc_expr((kz_index_ok(to_false, kz_num((kaze_float_t)0)) ? kz_index(to_false, kz_num((kaze_float_t)0)) : kz_list_new(0)), kaze_fn_bc_kid(e, kz_num((kaze_float_t)1)), kz_num((kaze_float_t)0));
+#line 18347
         KzValue to_end = kaze_fn_bc_wide(st2, kz_num((kaze_float_t)20), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
-#line 18356
-        KzValue st3 = kaze_fn_bc_patch((kz_index_ok(to_end, kz_num((kaze_float_t)0)) ? kz_index(to_end, kz_num((kaze_float_t)0)) : kz_list_new(0)), (kz_index_ok(to_rhs, kz_num((kaze_float_t)1)) ? kz_index(to_rhs, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
-#line 18357
-        KzValue st4 = kaze_fn_bc_expr(st3, kaze_fn_bc_kid(e, kz_num((kaze_float_t)1)), kz_num((kaze_float_t)0));
-#line 18358
+#line 18348
+        KzValue st3 = kaze_fn_bc_patch((kz_index_ok(to_end, kz_num((kaze_float_t)0)) ? kz_index(to_end, kz_num((kaze_float_t)0)) : kz_list_new(0)), (kz_index_ok(to_false, kz_num((kaze_float_t)1)) ? kz_index(to_false, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+#line 18349
+        KzValue r = kaze_fn_bc_push_bool(st3, kz_num((kaze_float_t)0));
+#line 18350
+        KzValue st4 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+#line 18351
         return kaze_fn_bc_patch(st4, (kz_index_ok(to_end, kz_num((kaze_float_t)1)) ? kz_index(to_end, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
     }
+#line 18352
+    if (kz_is_truthy(kz_eq(op, kz_str("or")))) {
+#line 18353
+        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
+#line 18354
+        KzValue to_rhs = kaze_fn_bc_wide(st1, kz_num((kaze_float_t)21), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
+#line 18355
+        KzValue r = kaze_fn_bc_push_bool((kz_index_ok(to_rhs, kz_num((kaze_float_t)0)) ? kz_index(to_rhs, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)1));
+#line 18356
+        KzValue st2 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+#line 18357
+        KzValue to_end = kaze_fn_bc_wide(st2, kz_num((kaze_float_t)20), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
+#line 18358
+        KzValue st3 = kaze_fn_bc_patch((kz_index_ok(to_end, kz_num((kaze_float_t)0)) ? kz_index(to_end, kz_num((kaze_float_t)0)) : kz_list_new(0)), (kz_index_ok(to_rhs, kz_num((kaze_float_t)1)) ? kz_index(to_rhs, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
 #line 18359
-    KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
+        KzValue st4 = kaze_fn_bc_expr(st3, kaze_fn_bc_kid(e, kz_num((kaze_float_t)1)), kz_num((kaze_float_t)0));
 #line 18360
-    KzValue st2 = kaze_fn_bc_expr(st1, kaze_fn_bc_kid(e, kz_num((kaze_float_t)1)), kz_num((kaze_float_t)0));
+        return kaze_fn_bc_patch(st4, (kz_index_ok(to_end, kz_num((kaze_float_t)1)) ? kz_index(to_end, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+    }
 #line 18361
+    KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
+#line 18362
+    KzValue st2 = kaze_fn_bc_expr(st1, kaze_fn_bc_kid(e, kz_num((kaze_float_t)1)), kz_num((kaze_float_t)0));
+#line 18363
     return kaze_fn_bc_emit(st2, kaze_fn_bc_bin_op(op), kz_num((kaze_float_t)0));
     return kz_nil();
 }
 
-#line 18366
+#line 18368
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_fallback(KzValue st, KzValue inner, KzValue fb, KzValue line, KzValue root) {
     (void)st;   /* a routine need not use every parameter */
     (void)inner;   /* a routine need not use every parameter */
     (void)fb;   /* a routine need not use every parameter */
     (void)line;   /* a routine need not use every parameter */
     (void)root;   /* a routine need not use every parameter */
-#line 18368
-    KzValue k = kz_get_field(inner, "kind");
-#line 18369
-    if (kz_is_truthy(kz_and(kz_eq(k, kz_str("BIN")), kz_or(kz_eq(kz_get_field(inner, "name"), kz_str("/")), kz_eq(kz_get_field(inner, "name"), kz_str("%")))))) {
 #line 18370
-        KzValue right = kaze_fn_bc_kid(inner, kz_num((kaze_float_t)1));
+    KzValue k = kz_get_field(inner, "kind");
 #line 18371
-        if (kz_is_truthy(kz_and(kz_eq(kz_get_field(right, "kind"), kz_str("NUM")), kz_ne(kaze_fn_bc_num_of(kz_get_field(right, "val_str")), kz_num((kaze_float_t)0))))) {
+    if (kz_is_truthy(kz_and(kz_eq(k, kz_str("BIN")), kz_or(kz_eq(kz_get_field(inner, "name"), kz_str("/")), kz_eq(kz_get_field(inner, "name"), kz_str("%")))))) {
 #line 18372
+        KzValue right = kaze_fn_bc_kid(inner, kz_num((kaze_float_t)1));
+#line 18373
+        if (kz_is_truthy(kz_and(kz_eq(kz_get_field(right, "kind"), kz_str("NUM")), kz_ne(kaze_fn_bc_num_of(kz_get_field(right, "val_str")), kz_num((kaze_float_t)0))))) {
+#line 18374
             return kaze_fn_bc_expr(st, inner, root);
         }
-#line 18373
-        KzValue t = kaze_fn_bc_temp(st);
-#line 18374
-        KzValue st1 = kaze_fn_bc_expr((kz_index_ok(t, kz_num((kaze_float_t)0)) ? kz_index(t, kz_num((kaze_float_t)0)) : kz_list_new(0)), right, kz_num((kaze_float_t)0));
 #line 18375
-        KzValue divisor = (kz_index_ok(t, kz_num((kaze_float_t)1)) ? kz_index(t, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
+        KzValue t = kaze_fn_bc_temp(st);
 #line 18376
-        KzValue st2 = kaze_fn_bc_emit(st1, kz_num((kaze_float_t)2), divisor);
+        KzValue st1 = kaze_fn_bc_expr((kz_index_ok(t, kz_num((kaze_float_t)0)) ? kz_index(t, kz_num((kaze_float_t)0)) : kz_list_new(0)), right, kz_num((kaze_float_t)0));
 #line 18377
-        KzValue st3 = kaze_fn_bc_emit(st2, kz_num((kaze_float_t)1), divisor);
+        KzValue divisor = (kz_index_ok(t, kz_num((kaze_float_t)1)) ? kz_index(t, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
 #line 18378
-        KzValue r = kaze_fn_bc_push_num(st3, kz_num((kaze_float_t)0));
+        KzValue st2 = kaze_fn_bc_emit(st1, kz_num((kaze_float_t)2), divisor);
 #line 18379
-        KzValue st4 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+        KzValue st3 = kaze_fn_bc_emit(st2, kz_num((kaze_float_t)1), divisor);
 #line 18380
-        KzValue to_fb = kaze_fn_bc_wide(st4, kz_num((kaze_float_t)31), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
+        KzValue r = kaze_fn_bc_push_num(st3, kz_num((kaze_float_t)0));
 #line 18381
-        KzValue st5 = kaze_fn_bc_expr((kz_index_ok(to_fb, kz_num((kaze_float_t)0)) ? kz_index(to_fb, kz_num((kaze_float_t)0)) : kz_list_new(0)), kaze_fn_bc_kid(inner, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
+        KzValue st4 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
 #line 18382
-        KzValue st6 = kaze_fn_bc_emit(st5, kz_num((kaze_float_t)1), divisor);
+        KzValue to_fb = kaze_fn_bc_wide(st4, kz_num((kaze_float_t)31), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
 #line 18383
-        KzValue op = kz_num((kaze_float_t)10);
+        KzValue st5 = kaze_fn_bc_expr((kz_index_ok(to_fb, kz_num((kaze_float_t)0)) ? kz_index(to_fb, kz_num((kaze_float_t)0)) : kz_list_new(0)), kaze_fn_bc_kid(inner, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
 #line 18384
-        if (kz_is_truthy(kz_eq(kz_get_field(inner, "name"), kz_str("%")))) {
+        KzValue st6 = kaze_fn_bc_emit(st5, kz_num((kaze_float_t)1), divisor);
 #line 18385
+        KzValue op = kz_num((kaze_float_t)10);
+#line 18386
+        if (kz_is_truthy(kz_eq(kz_get_field(inner, "name"), kz_str("%")))) {
+#line 18387
             op = kz_num((kaze_float_t)11);
         }
-#line 18386
-        KzValue st7 = kaze_fn_bc_emit(st6, op, kz_num((kaze_float_t)0));
-#line 18387
-        KzValue to_end = kaze_fn_bc_wide(st7, kz_num((kaze_float_t)20), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
 #line 18388
-        KzValue st8 = kaze_fn_bc_patch((kz_index_ok(to_end, kz_num((kaze_float_t)0)) ? kz_index(to_end, kz_num((kaze_float_t)0)) : kz_list_new(0)), (kz_index_ok(to_fb, kz_num((kaze_float_t)1)) ? kz_index(to_fb, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+        KzValue st7 = kaze_fn_bc_emit(st6, op, kz_num((kaze_float_t)0));
 #line 18389
-        KzValue st9 = kaze_fn_bc_expr(st8, fb, kz_num((kaze_float_t)0));
+        KzValue to_end = kaze_fn_bc_wide(st7, kz_num((kaze_float_t)20), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
 #line 18390
+        KzValue st8 = kaze_fn_bc_patch((kz_index_ok(to_end, kz_num((kaze_float_t)0)) ? kz_index(to_end, kz_num((kaze_float_t)0)) : kz_list_new(0)), (kz_index_ok(to_fb, kz_num((kaze_float_t)1)) ? kz_index(to_fb, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+#line 18391
+        KzValue st9 = kaze_fn_bc_expr(st8, fb, kz_num((kaze_float_t)0));
+#line 18392
         return kaze_fn_bc_patch(st9, (kz_index_ok(to_end, kz_num((kaze_float_t)1)) ? kz_index(to_end, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
     }
-#line 18391
-    if (kz_is_truthy(kz_eq(k, kz_str("INDEX")))) {
-#line 18392
-        KzValue c = kaze_fn_bc_temp(st);
 #line 18393
-        KzValue i = kaze_fn_bc_temp((kz_index_ok(c, kz_num((kaze_float_t)0)) ? kz_index(c, kz_num((kaze_float_t)0)) : kz_list_new(0)));
+    if (kz_is_truthy(kz_eq(k, kz_str("INDEX")))) {
 #line 18394
-        KzValue coll_slot = (kz_index_ok(c, kz_num((kaze_float_t)1)) ? kz_index(c, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
+        KzValue c = kaze_fn_bc_temp(st);
 #line 18395
-        KzValue idx_slot = (kz_index_ok(i, kz_num((kaze_float_t)1)) ? kz_index(i, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
+        KzValue i = kaze_fn_bc_temp((kz_index_ok(c, kz_num((kaze_float_t)0)) ? kz_index(c, kz_num((kaze_float_t)0)) : kz_list_new(0)));
 #line 18396
-        KzValue st1 = kaze_fn_bc_expr((kz_index_ok(i, kz_num((kaze_float_t)0)) ? kz_index(i, kz_num((kaze_float_t)0)) : kz_list_new(0)), kaze_fn_bc_kid(inner, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
+        KzValue coll_slot = (kz_index_ok(c, kz_num((kaze_float_t)1)) ? kz_index(c, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
 #line 18397
-        KzValue st2 = kaze_fn_bc_emit(st1, kz_num((kaze_float_t)2), coll_slot);
+        KzValue idx_slot = (kz_index_ok(i, kz_num((kaze_float_t)1)) ? kz_index(i, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
 #line 18398
-        KzValue st3 = kaze_fn_bc_expr(st2, kaze_fn_bc_kid(inner, kz_num((kaze_float_t)1)), kz_num((kaze_float_t)0));
+        KzValue st1 = kaze_fn_bc_expr((kz_index_ok(i, kz_num((kaze_float_t)0)) ? kz_index(i, kz_num((kaze_float_t)0)) : kz_list_new(0)), kaze_fn_bc_kid(inner, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
 #line 18399
-        KzValue st4 = kaze_fn_bc_emit(st3, kz_num((kaze_float_t)2), idx_slot);
+        KzValue st2 = kaze_fn_bc_emit(st1, kz_num((kaze_float_t)2), coll_slot);
 #line 18400
-        KzValue st5 = kaze_fn_bc_emit(st4, kz_num((kaze_float_t)1), idx_slot);
+        KzValue st3 = kaze_fn_bc_expr(st2, kaze_fn_bc_kid(inner, kz_num((kaze_float_t)1)), kz_num((kaze_float_t)0));
 #line 18401
-        KzValue r = kaze_fn_bc_push_num(st5, kz_num((kaze_float_t)0));
+        KzValue st4 = kaze_fn_bc_emit(st3, kz_num((kaze_float_t)2), idx_slot);
 #line 18402
-        KzValue st6 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+        KzValue st5 = kaze_fn_bc_emit(st4, kz_num((kaze_float_t)1), idx_slot);
 #line 18403
-        KzValue st7 = kaze_fn_bc_emit(st6, kz_num((kaze_float_t)13), kz_num((kaze_float_t)0));
+        KzValue r = kaze_fn_bc_push_num(st5, kz_num((kaze_float_t)0));
 #line 18404
-        KzValue too_low = kaze_fn_bc_wide(st7, kz_num((kaze_float_t)29), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
+        KzValue st6 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
 #line 18405
-        KzValue st8 = kaze_fn_bc_emit((kz_index_ok(too_low, kz_num((kaze_float_t)0)) ? kz_index(too_low, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)1), idx_slot);
+        KzValue st7 = kaze_fn_bc_emit(st6, kz_num((kaze_float_t)13), kz_num((kaze_float_t)0));
 #line 18406
-        KzValue st9 = kaze_fn_bc_emit(st8, kz_num((kaze_float_t)1), coll_slot);
+        KzValue too_low = kaze_fn_bc_wide(st7, kz_num((kaze_float_t)29), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
 #line 18407
-        KzValue st10 = kaze_fn_bc_emit(st9, kz_num((kaze_float_t)5), kz_num((kaze_float_t)0));
+        KzValue st8 = kaze_fn_bc_emit((kz_index_ok(too_low, kz_num((kaze_float_t)0)) ? kz_index(too_low, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)1), idx_slot);
 #line 18408
-        KzValue st11 = kaze_fn_bc_emit(st10, kz_num((kaze_float_t)16), kz_num((kaze_float_t)0));
+        KzValue st9 = kaze_fn_bc_emit(st8, kz_num((kaze_float_t)1), coll_slot);
 #line 18409
-        KzValue too_high = kaze_fn_bc_wide(st11, kz_num((kaze_float_t)29), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
+        KzValue st10 = kaze_fn_bc_emit(st9, kz_num((kaze_float_t)5), kz_num((kaze_float_t)0));
 #line 18410
-        KzValue st12 = kaze_fn_bc_emit((kz_index_ok(too_high, kz_num((kaze_float_t)0)) ? kz_index(too_high, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)1), coll_slot);
+        KzValue st11 = kaze_fn_bc_emit(st10, kz_num((kaze_float_t)16), kz_num((kaze_float_t)0));
 #line 18411
-        KzValue st13 = kaze_fn_bc_emit(st12, kz_num((kaze_float_t)1), idx_slot);
+        KzValue too_high = kaze_fn_bc_wide(st11, kz_num((kaze_float_t)29), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
 #line 18412
-        KzValue st14 = kaze_fn_bc_emit(st13, kz_num((kaze_float_t)4), kz_num((kaze_float_t)0));
+        KzValue st12 = kaze_fn_bc_emit((kz_index_ok(too_high, kz_num((kaze_float_t)0)) ? kz_index(too_high, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)1), coll_slot);
 #line 18413
-        KzValue to_end = kaze_fn_bc_wide(st14, kz_num((kaze_float_t)20), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
+        KzValue st13 = kaze_fn_bc_emit(st12, kz_num((kaze_float_t)1), idx_slot);
 #line 18414
-        KzValue st15 = kaze_fn_bc_patch((kz_index_ok(to_end, kz_num((kaze_float_t)0)) ? kz_index(to_end, kz_num((kaze_float_t)0)) : kz_list_new(0)), (kz_index_ok(too_low, kz_num((kaze_float_t)1)) ? kz_index(too_low, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+        KzValue st14 = kaze_fn_bc_emit(st13, kz_num((kaze_float_t)4), kz_num((kaze_float_t)0));
 #line 18415
-        KzValue st16 = kaze_fn_bc_patch(st15, (kz_index_ok(too_high, kz_num((kaze_float_t)1)) ? kz_index(too_high, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+        KzValue to_end = kaze_fn_bc_wide(st14, kz_num((kaze_float_t)20), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
 #line 18416
-        KzValue st17 = kaze_fn_bc_expr(st16, fb, kz_num((kaze_float_t)0));
+        KzValue st15 = kaze_fn_bc_patch((kz_index_ok(to_end, kz_num((kaze_float_t)0)) ? kz_index(to_end, kz_num((kaze_float_t)0)) : kz_list_new(0)), (kz_index_ok(too_low, kz_num((kaze_float_t)1)) ? kz_index(too_low, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
 #line 18417
+        KzValue st16 = kaze_fn_bc_patch(st15, (kz_index_ok(too_high, kz_num((kaze_float_t)1)) ? kz_index(too_high, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+#line 18418
+        KzValue st17 = kaze_fn_bc_expr(st16, fb, kz_num((kaze_float_t)0));
+#line 18419
         return kaze_fn_bc_patch(st17, (kz_index_ok(to_end, kz_num((kaze_float_t)1)) ? kz_index(to_end, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
     }
-#line 18418
-    if (kz_is_truthy(kz_eq(k, kz_str("CALL")))) {
-#line 18419
-        if (kz_is_truthy(kz_eq(root, kz_num((kaze_float_t)0)))) {
 #line 18420
+    if (kz_is_truthy(kz_eq(k, kz_str("CALL")))) {
+#line 18421
+        if (kz_is_truthy(kz_eq(root, kz_num((kaze_float_t)0)))) {
+#line 18422
             return kaze_fn_bc_fail(st, kz_add(kz_add(kz_str("line "), line), kz_str(": a capability fallback must be the whole value of its statement; give it a 'let' of its own (or wrap the statement in 'try:')")));
         }
-#line 18421
-        KzValue h = kaze_fn_bc_wide(st, kz_num((kaze_float_t)44), kz_num((kaze_float_t)255), kz_num((kaze_float_t)0));
-#line 18422
-        KzValue st1 = kaze_fn_bc_expr((kz_index_ok(h, kz_num((kaze_float_t)0)) ? kz_index(h, kz_num((kaze_float_t)0)) : kz_list_new(0)), inner, kz_num((kaze_float_t)0));
 #line 18423
-        KzValue st2 = kaze_fn_bc_emit(st1, kz_num((kaze_float_t)45), kz_num((kaze_float_t)0));
+        KzValue h = kaze_fn_bc_wide(st, kz_num((kaze_float_t)44), kz_num((kaze_float_t)255), kz_num((kaze_float_t)0));
 #line 18424
-        KzValue to_end = kaze_fn_bc_wide(st2, kz_num((kaze_float_t)20), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
+        KzValue st1 = kaze_fn_bc_expr((kz_index_ok(h, kz_num((kaze_float_t)0)) ? kz_index(h, kz_num((kaze_float_t)0)) : kz_list_new(0)), inner, kz_num((kaze_float_t)0));
 #line 18425
-        KzValue st3 = kaze_fn_bc_patch((kz_index_ok(to_end, kz_num((kaze_float_t)0)) ? kz_index(to_end, kz_num((kaze_float_t)0)) : kz_list_new(0)), (kz_index_ok(h, kz_num((kaze_float_t)1)) ? kz_index(h, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+        KzValue st2 = kaze_fn_bc_emit(st1, kz_num((kaze_float_t)45), kz_num((kaze_float_t)0));
 #line 18426
-        KzValue st4 = kaze_fn_bc_expr(st3, fb, kz_num((kaze_float_t)0));
+        KzValue to_end = kaze_fn_bc_wide(st2, kz_num((kaze_float_t)20), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
 #line 18427
+        KzValue st3 = kaze_fn_bc_patch((kz_index_ok(to_end, kz_num((kaze_float_t)0)) ? kz_index(to_end, kz_num((kaze_float_t)0)) : kz_list_new(0)), (kz_index_ok(h, kz_num((kaze_float_t)1)) ? kz_index(h, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+#line 18428
+        KzValue st4 = kaze_fn_bc_expr(st3, fb, kz_num((kaze_float_t)0));
+#line 18429
         return kaze_fn_bc_patch(st4, (kz_index_ok(to_end, kz_num((kaze_float_t)1)) ? kz_index(to_end, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
     }
-#line 18428
+#line 18430
     return kaze_fn_bc_expr(st, inner, root);
     return kz_nil();
 }
 
-#line 18432
+#line 18434
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_jump_if_false(KzValue st, KzValue cond) {
     (void)st;   /* a routine need not use every parameter */
     (void)cond;   /* a routine need not use every parameter */
-#line 18433
-    if (kz_is_truthy(kz_and(kz_eq(kz_get_field(cond, "kind"), kz_str("BIN")), kz_eq(kz_get_field(cond, "name"), kz_str("=="))))) {
-#line 18434
-        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(cond, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
 #line 18435
-        KzValue st2 = kaze_fn_bc_expr(st1, kaze_fn_bc_kid(cond, kz_num((kaze_float_t)1)), kz_num((kaze_float_t)0));
+    if (kz_is_truthy(kz_and(kz_eq(kz_get_field(cond, "kind"), kz_str("BIN")), kz_eq(kz_get_field(cond, "name"), kz_str("=="))))) {
 #line 18436
+        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(cond, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
+#line 18437
+        KzValue st2 = kaze_fn_bc_expr(st1, kaze_fn_bc_kid(cond, kz_num((kaze_float_t)1)), kz_num((kaze_float_t)0));
+#line 18438
         return kaze_fn_bc_wide(st2, kz_num((kaze_float_t)32), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
     }
-#line 18437
-    if (kz_is_truthy(kz_and(kz_eq(kz_get_field(cond, "kind"), kz_str("BIN")), kz_eq(kz_get_field(cond, "name"), kz_str("!="))))) {
-#line 18438
-        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(cond, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
 #line 18439
-        KzValue st2 = kaze_fn_bc_expr(st1, kaze_fn_bc_kid(cond, kz_num((kaze_float_t)1)), kz_num((kaze_float_t)0));
+    if (kz_is_truthy(kz_and(kz_eq(kz_get_field(cond, "kind"), kz_str("BIN")), kz_eq(kz_get_field(cond, "name"), kz_str("!="))))) {
 #line 18440
+        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(cond, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
+#line 18441
+        KzValue st2 = kaze_fn_bc_expr(st1, kaze_fn_bc_kid(cond, kz_num((kaze_float_t)1)), kz_num((kaze_float_t)0));
+#line 18442
         return kaze_fn_bc_wide(st2, kz_num((kaze_float_t)31), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
     }
-#line 18441
+#line 18443
     KzValue st3 = kaze_fn_bc_expr(st, cond, kz_num((kaze_float_t)1));
-#line 18442
+#line 18444
     return kaze_fn_bc_wide(st3, kz_num((kaze_float_t)21), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
     return kz_nil();
 }
 
-#line 18446
+#line 18448
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_stmts(KzValue st, KzValue block) {
     (void)st;   /* a routine need not use every parameter */
     (void)block;   /* a routine need not use every parameter */
-#line 18448
-    KzValue st1 = kaze_fn_bc_push_scope(st);
-#line 18449
-    KzValue st2 = st1;
 #line 18450
+    KzValue st1 = kaze_fn_bc_push_scope(st);
+#line 18451
+    KzValue st2 = st1;
+#line 18452
     {
         KzValue _iter_target = kz_get_field(block, "children");
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue s = _iter_target.as.list->items[_i];
-#line 18451
+#line 18453
                 st2 = kaze_fn_bc_stmt(st2, s);
             }
         }
     }
-#line 18452
+#line 18454
     return kaze_fn_bc_pop_scope(st2);
     return kz_nil();
 }
 
-#line 18454
+#line 18456
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_stmt(KzValue st, KzValue s) {
     (void)st;   /* a routine need not use every parameter */
     (void)s;   /* a routine need not use every parameter */
-#line 18456
-    KzValue k = kz_get_field(s, "kind");
-#line 18457
-    if (kz_is_truthy(kz_eq(k, kz_str("LET")))) {
 #line 18458
-        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(s, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)1));
+    KzValue k = kz_get_field(s, "kind");
 #line 18459
-        KzValue b = kaze_fn_bc_bind(st1, kz_get_field(s, "name"));
+    if (kz_is_truthy(kz_eq(k, kz_str("LET")))) {
 #line 18460
+        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(s, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)1));
+#line 18461
+        KzValue b = kaze_fn_bc_bind(st1, kz_get_field(s, "name"));
+#line 18462
         return kaze_fn_bc_emit((kz_index_ok(b, kz_num((kaze_float_t)0)) ? kz_index(b, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)2), (kz_index_ok(b, kz_num((kaze_float_t)1)) ? kz_index(b, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
     }
-#line 18461
-    if (kz_is_truthy(kz_eq(k, kz_str("SET")))) {
-#line 18462
-        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(s, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)1));
 #line 18463
-        KzValue slot = kaze_fn_bc_resolve((kz_index_ok(st1, kz_num((kaze_float_t)1)) ? kz_index(st1, kz_num((kaze_float_t)1)) : kz_list_new(0)), kz_get_field(s, "name"));
+    if (kz_is_truthy(kz_eq(k, kz_str("SET")))) {
 #line 18464
-        if (kz_is_truthy(kz_lt(slot, kz_num((kaze_float_t)0)))) {
+        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(s, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)1));
 #line 18465
+        KzValue slot = kaze_fn_bc_resolve((kz_index_ok(st1, kz_num((kaze_float_t)1)) ? kz_index(st1, kz_num((kaze_float_t)1)) : kz_list_new(0)), kz_get_field(s, "name"));
+#line 18466
+        if (kz_is_truthy(kz_lt(slot, kz_num((kaze_float_t)0)))) {
+#line 18467
             return kaze_fn_bc_fail(st1, kz_add(kz_add(kz_add(kz_add(kz_str("line "), kaze_fn_bc_num_text(kz_get_field(s, "line"))), kz_str(": '")), kz_get_field(s, "name")), kz_str("' is not defined")));
         }
-#line 18466
+#line 18468
         return kaze_fn_bc_emit(st1, kz_num((kaze_float_t)2), slot);
     }
-#line 18467
-    if (kz_is_truthy(kz_eq(k, kz_str("EXPR")))) {
-#line 18468
-        KzValue e = kaze_fn_bc_kid(s, kz_num((kaze_float_t)0));
 #line 18469
-        KzValue st1 = kaze_fn_bc_expr(st, e, kz_num((kaze_float_t)1));
+    if (kz_is_truthy(kz_eq(k, kz_str("EXPR")))) {
 #line 18470
-        if (kz_is_truthy(kz_and(kz_eq(kz_get_field(e, "kind"), kz_str("CALL")), kz_or(kz_eq(kz_get_field(e, "name"), kz_str("policy.allow")), kz_eq(kz_get_field(e, "name"), kz_str("policy.reject")))))) {
+        KzValue e = kaze_fn_bc_kid(s, kz_num((kaze_float_t)0));
 #line 18471
+        KzValue st1 = kaze_fn_bc_expr(st, e, kz_num((kaze_float_t)1));
+#line 18472
+        if (kz_is_truthy(kz_and(kz_eq(kz_get_field(e, "kind"), kz_str("CALL")), kz_or(kz_eq(kz_get_field(e, "name"), kz_str("policy.allow")), kz_eq(kz_get_field(e, "name"), kz_str("policy.reject")))))) {
+#line 18473
             return kaze_fn_bc_emit(st1, kz_num((kaze_float_t)23), kz_num((kaze_float_t)0));
         }
-#line 18472
+#line 18474
         return kaze_fn_bc_emit(st1, kz_num((kaze_float_t)6), kz_num((kaze_float_t)0));
     }
-#line 18473
-    if (kz_is_truthy(kz_eq(k, kz_str("IF")))) {
-#line 18474
-        KzValue j = kaze_fn_bc_jump_if_false(st, kaze_fn_bc_kid(s, kz_num((kaze_float_t)0)));
 #line 18475
-        KzValue st1 = kaze_fn_bc_stmts((kz_index_ok(j, kz_num((kaze_float_t)0)) ? kz_index(j, kz_num((kaze_float_t)0)) : kz_list_new(0)), kaze_fn_bc_kid(s, kz_num((kaze_float_t)1)));
+    if (kz_is_truthy(kz_eq(k, kz_str("IF")))) {
 #line 18476
-        KzValue other = kaze_fn_bc_kid(s, kz_num((kaze_float_t)2));
+        KzValue j = kaze_fn_bc_jump_if_false(st, kaze_fn_bc_kid(s, kz_num((kaze_float_t)0)));
 #line 18477
-        if (kz_is_truthy(kz_eq(kz_len(kz_get_field(other, "children")), kz_num((kaze_float_t)0)))) {
+        KzValue st1 = kaze_fn_bc_stmts((kz_index_ok(j, kz_num((kaze_float_t)0)) ? kz_index(j, kz_num((kaze_float_t)0)) : kz_list_new(0)), kaze_fn_bc_kid(s, kz_num((kaze_float_t)1)));
 #line 18478
+        KzValue other = kaze_fn_bc_kid(s, kz_num((kaze_float_t)2));
+#line 18479
+        if (kz_is_truthy(kz_eq(kz_len(kz_get_field(other, "children")), kz_num((kaze_float_t)0)))) {
+#line 18480
             return kaze_fn_bc_patch(st1, (kz_index_ok(j, kz_num((kaze_float_t)1)) ? kz_index(j, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
         }
-#line 18479
-        KzValue to_end = kaze_fn_bc_wide(st1, kz_num((kaze_float_t)20), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
-#line 18480
-        KzValue st2 = kaze_fn_bc_patch((kz_index_ok(to_end, kz_num((kaze_float_t)0)) ? kz_index(to_end, kz_num((kaze_float_t)0)) : kz_list_new(0)), (kz_index_ok(j, kz_num((kaze_float_t)1)) ? kz_index(j, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
 #line 18481
-        KzValue st3 = kaze_fn_bc_stmts(st2, other);
+        KzValue to_end = kaze_fn_bc_wide(st1, kz_num((kaze_float_t)20), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
 #line 18482
+        KzValue st2 = kaze_fn_bc_patch((kz_index_ok(to_end, kz_num((kaze_float_t)0)) ? kz_index(to_end, kz_num((kaze_float_t)0)) : kz_list_new(0)), (kz_index_ok(j, kz_num((kaze_float_t)1)) ? kz_index(j, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+#line 18483
+        KzValue st3 = kaze_fn_bc_stmts(st2, other);
+#line 18484
         return kaze_fn_bc_patch(st3, (kz_index_ok(to_end, kz_num((kaze_float_t)1)) ? kz_index(to_end, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
     }
-#line 18483
+#line 18485
     if (kz_is_truthy(kz_eq(k, kz_str("WHILE")))) {
-#line 18484
+#line 18486
         return kaze_fn_bc_while(st, s);
     }
-#line 18485
+#line 18487
     if (kz_is_truthy(kz_eq(k, kz_str("FOR_EACH")))) {
-#line 18486
+#line 18488
         return kaze_fn_bc_for_each(st, s);
     }
-#line 18487
+#line 18489
     if (kz_is_truthy(kz_eq(k, kz_str("TRY")))) {
-#line 18488
+#line 18490
         return kaze_fn_bc_try(st, s);
     }
-#line 18489
-    if (kz_is_truthy(kz_eq(k, kz_str("GUARD")))) {
-#line 18490
-        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(s, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)1));
 #line 18491
-        KzValue held = kaze_fn_bc_wide(st1, kz_num((kaze_float_t)29), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
+    if (kz_is_truthy(kz_eq(k, kz_str("GUARD")))) {
 #line 18492
-        KzValue r = kaze_fn_bc_push_text((kz_index_ok(held, kz_num((kaze_float_t)0)) ? kz_index(held, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_add(kz_add(kz_str("E_KAZE_GUARD: the invariant at line "), kaze_fn_bc_num_text(kz_get_field(s, "line"))), kz_str(" is false")));
+        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(s, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)1));
 #line 18493
-        KzValue st2 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)27), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+        KzValue held = kaze_fn_bc_wide(st1, kz_num((kaze_float_t)29), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
 #line 18494
+        KzValue r = kaze_fn_bc_push_text((kz_index_ok(held, kz_num((kaze_float_t)0)) ? kz_index(held, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_add(kz_add(kz_str("E_KAZE_GUARD: the invariant at line "), kaze_fn_bc_num_text(kz_get_field(s, "line"))), kz_str(" is false")));
+#line 18495
+        KzValue st2 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)27), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+#line 18496
         return kaze_fn_bc_patch(st2, (kz_index_ok(held, kz_num((kaze_float_t)1)) ? kz_index(held, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
     }
-#line 18495
+#line 18497
     if (kz_is_truthy(kz_eq(k, kz_str("RETURN")))) {
-#line 18496
+#line 18498
         return kaze_fn_bc_return(st, s);
     }
-#line 18497
+#line 18499
     return kaze_fn_bc_fail(st, kz_add(kz_add(kz_add(kz_add(kz_str("line "), kaze_fn_bc_num_text(kz_get_field(s, "line"))), kz_str(": ")), k), kz_str(" is not lowered by the minimal bytecode writer")));
     return kz_nil();
 }
 
-#line 18499
+#line 18501
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_while(KzValue st, KzValue s) {
     (void)st;   /* a routine need not use every parameter */
     (void)s;   /* a routine need not use every parameter */
-#line 18501
-    KzValue cond = kaze_fn_bc_kid(s, kz_num((kaze_float_t)0));
-#line 18502
-    KzValue body = kaze_fn_bc_kid(s, kz_num((kaze_float_t)1));
 #line 18503
-    KzValue bound_node = kaze_fn_bc_kid(s, kz_num((kaze_float_t)2));
+    KzValue cond = kaze_fn_bc_kid(s, kz_num((kaze_float_t)0));
 #line 18504
-    KzValue bound_text = kz_get_field(bound_node, "val_str");
+    KzValue body = kaze_fn_bc_kid(s, kz_num((kaze_float_t)1));
 #line 18505
-    KzValue limited = kz_num((kaze_float_t)1);
+    KzValue bound_node = kaze_fn_bc_kid(s, kz_num((kaze_float_t)2));
 #line 18506
-    if (kz_is_truthy(kz_or(kz_eq(bound_text, kz_str("")), kz_eq(bound_text, kz_str("?"))))) {
+    KzValue bound_text = kz_get_field(bound_node, "val_str");
 #line 18507
+    KzValue limited = kz_num((kaze_float_t)1);
+#line 18508
+    if (kz_is_truthy(kz_or(kz_eq(bound_text, kz_str("")), kz_eq(bound_text, kz_str("?"))))) {
+#line 18509
         limited = kz_num((kaze_float_t)0);
     }
-#line 18508
-    KzValue st1 = st;
-#line 18509
-    KzValue counter = kz_sub(kz_num((kaze_float_t)0), kz_num((kaze_float_t)1));
 #line 18510
-    if (kz_is_truthy(kz_eq(limited, kz_num((kaze_float_t)1)))) {
+    KzValue st1 = st;
 #line 18511
-        KzValue t = kaze_fn_bc_temp(st1);
+    KzValue counter = kz_sub(kz_num((kaze_float_t)0), kz_num((kaze_float_t)1));
 #line 18512
-        st1 = (kz_index_ok(t, kz_num((kaze_float_t)0)) ? kz_index(t, kz_num((kaze_float_t)0)) : kz_list_new(0));
+    if (kz_is_truthy(kz_eq(limited, kz_num((kaze_float_t)1)))) {
 #line 18513
-        counter = (kz_index_ok(t, kz_num((kaze_float_t)1)) ? kz_index(t, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
+        KzValue t = kaze_fn_bc_temp(st1);
 #line 18514
-        KzValue r = kaze_fn_bc_push_num(st1, kz_num((kaze_float_t)0));
+        st1 = (kz_index_ok(t, kz_num((kaze_float_t)0)) ? kz_index(t, kz_num((kaze_float_t)0)) : kz_list_new(0));
 #line 18515
-        KzValue st2 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+        counter = (kz_index_ok(t, kz_num((kaze_float_t)1)) ? kz_index(t, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
 #line 18516
+        KzValue r = kaze_fn_bc_push_num(st1, kz_num((kaze_float_t)0));
+#line 18517
+        KzValue st2 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+#line 18518
         st1 = kaze_fn_bc_emit(st2, kz_num((kaze_float_t)2), counter);
     }
-#line 18517
-    KzValue head = kaze_fn_bc_mark(st1);
-#line 18518
-    st1 = kaze_fn_bc_wide1(st1, kz_num((kaze_float_t)26), kz_num((kaze_float_t)0), kz_get_field(s, "line"));
 #line 18519
-    KzValue to_trap = kz_sub(kz_num((kaze_float_t)0), kz_num((kaze_float_t)1));
+    KzValue head = kaze_fn_bc_mark(st1);
 #line 18520
-    if (kz_is_truthy(kz_eq(limited, kz_num((kaze_float_t)1)))) {
+    st1 = kaze_fn_bc_wide1(st1, kz_num((kaze_float_t)26), kz_num((kaze_float_t)0), kz_get_field(s, "line"));
 #line 18521
-        KzValue st2 = kaze_fn_bc_emit(st1, kz_num((kaze_float_t)1), counter);
+    KzValue to_trap = kz_sub(kz_num((kaze_float_t)0), kz_num((kaze_float_t)1));
 #line 18522
-        KzValue r = kaze_fn_bc_push_num(st2, kaze_fn_bc_num_of(bound_text));
+    if (kz_is_truthy(kz_eq(limited, kz_num((kaze_float_t)1)))) {
 #line 18523
-        KzValue st3 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+        KzValue st2 = kaze_fn_bc_emit(st1, kz_num((kaze_float_t)1), counter);
 #line 18524
-        KzValue st4 = kaze_fn_bc_emit(st3, kz_num((kaze_float_t)16), kz_num((kaze_float_t)0));
+        KzValue r = kaze_fn_bc_push_num(st2, kaze_fn_bc_num_of(bound_text));
 #line 18525
-        KzValue j = kaze_fn_bc_wide(st4, kz_num((kaze_float_t)29), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
+        KzValue st3 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
 #line 18526
-        st1 = (kz_index_ok(j, kz_num((kaze_float_t)0)) ? kz_index(j, kz_num((kaze_float_t)0)) : kz_list_new(0));
+        KzValue st4 = kaze_fn_bc_emit(st3, kz_num((kaze_float_t)16), kz_num((kaze_float_t)0));
 #line 18527
+        KzValue j = kaze_fn_bc_wide(st4, kz_num((kaze_float_t)29), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
+#line 18528
+        st1 = (kz_index_ok(j, kz_num((kaze_float_t)0)) ? kz_index(j, kz_num((kaze_float_t)0)) : kz_list_new(0));
+#line 18529
         to_trap = (kz_index_ok(j, kz_num((kaze_float_t)1)) ? kz_index(j, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
     }
-#line 18528
-    KzValue jf = kaze_fn_bc_jump_if_false(st1, cond);
-#line 18529
-    KzValue to_end = (kz_index_ok(jf, kz_num((kaze_float_t)1)) ? kz_index(jf, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
 #line 18530
-    KzValue st5 = (kz_index_ok(jf, kz_num((kaze_float_t)0)) ? kz_index(jf, kz_num((kaze_float_t)0)) : kz_list_new(0));
+    KzValue jf = kaze_fn_bc_jump_if_false(st1, cond);
 #line 18531
+    KzValue to_end = (kz_index_ok(jf, kz_num((kaze_float_t)1)) ? kz_index(jf, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
+#line 18532
+    KzValue st5 = (kz_index_ok(jf, kz_num((kaze_float_t)0)) ? kz_index(jf, kz_num((kaze_float_t)0)) : kz_list_new(0));
+#line 18533
     {
         KzValue _iter_target = kz_get_field(body, "children");
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue b = _iter_target.as.list->items[_i];
-#line 18532
+#line 18534
                 st5 = kaze_fn_bc_stmt(st5, b);
             }
         }
     }
-#line 18533
-    KzValue st6 = st5;
-#line 18534
-    if (kz_is_truthy(kz_eq(limited, kz_num((kaze_float_t)1)))) {
 #line 18535
-        KzValue st7 = kaze_fn_bc_emit(st6, kz_num((kaze_float_t)1), counter);
+    KzValue st6 = st5;
 #line 18536
-        KzValue r = kaze_fn_bc_push_num(st7, kz_num((kaze_float_t)1));
+    if (kz_is_truthy(kz_eq(limited, kz_num((kaze_float_t)1)))) {
 #line 18537
-        KzValue st8 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+        KzValue st7 = kaze_fn_bc_emit(st6, kz_num((kaze_float_t)1), counter);
 #line 18538
-        KzValue st9 = kaze_fn_bc_emit(st8, kz_num((kaze_float_t)7), kz_num((kaze_float_t)0));
+        KzValue r = kaze_fn_bc_push_num(st7, kz_num((kaze_float_t)1));
 #line 18539
+        KzValue st8 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+#line 18540
+        KzValue st9 = kaze_fn_bc_emit(st8, kz_num((kaze_float_t)7), kz_num((kaze_float_t)0));
+#line 18541
         st6 = kaze_fn_bc_emit(st9, kz_num((kaze_float_t)2), counter);
     }
-#line 18540
-    KzValue st10 = kaze_fn_bc_jump_back(st6, head);
-#line 18541
-    if (kz_is_truthy(kz_eq(limited, kz_num((kaze_float_t)0)))) {
 #line 18542
+    KzValue st10 = kaze_fn_bc_jump_back(st6, head);
+#line 18543
+    if (kz_is_truthy(kz_eq(limited, kz_num((kaze_float_t)0)))) {
+#line 18544
         return kaze_fn_bc_patch(st10, to_end);
     }
-#line 18543
-    KzValue over = kaze_fn_bc_wide(st10, kz_num((kaze_float_t)20), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
-#line 18544
-    KzValue st11 = kaze_fn_bc_patch((kz_index_ok(over, kz_num((kaze_float_t)0)) ? kz_index(over, kz_num((kaze_float_t)0)) : kz_list_new(0)), to_trap);
 #line 18545
-    KzValue r = kaze_fn_bc_push_text(st11, kz_add(kz_add(kz_add(kz_add(kz_str("E_KAZE_LOOP_BOUND: the loop at line "), kaze_fn_bc_num_text(kz_get_field(s, "line"))), kz_str(" ran past its declared bound of ")), bound_text), kz_str(" iterations")));
+    KzValue over = kaze_fn_bc_wide(st10, kz_num((kaze_float_t)20), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
 #line 18546
-    KzValue st12 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)27), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+    KzValue st11 = kaze_fn_bc_patch((kz_index_ok(over, kz_num((kaze_float_t)0)) ? kz_index(over, kz_num((kaze_float_t)0)) : kz_list_new(0)), to_trap);
 #line 18547
-    KzValue st13 = kaze_fn_bc_emit(st12, kz_num((kaze_float_t)25), kz_num((kaze_float_t)0));
+    KzValue r = kaze_fn_bc_push_text(st11, kz_add(kz_add(kz_add(kz_add(kz_str("E_KAZE_LOOP_BOUND: the loop at line "), kaze_fn_bc_num_text(kz_get_field(s, "line"))), kz_str(" ran past its declared bound of ")), bound_text), kz_str(" iterations")));
 #line 18548
-    KzValue st14 = kaze_fn_bc_patch(st13, (kz_index_ok(over, kz_num((kaze_float_t)1)) ? kz_index(over, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+    KzValue st12 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)27), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
 #line 18549
+    KzValue st13 = kaze_fn_bc_emit(st12, kz_num((kaze_float_t)25), kz_num((kaze_float_t)0));
+#line 18550
+    KzValue st14 = kaze_fn_bc_patch(st13, (kz_index_ok(over, kz_num((kaze_float_t)1)) ? kz_index(over, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+#line 18551
     return kaze_fn_bc_patch(st14, to_end);
     return kz_nil();
 }
 
-#line 18551
+#line 18553
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_for_each(KzValue st, KzValue s) {
     (void)st;   /* a routine need not use every parameter */
     (void)s;   /* a routine need not use every parameter */
-#line 18553
-    KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(s, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
-#line 18554
-    KzValue t1 = kaze_fn_bc_temp(st1);
 #line 18555
-    KzValue list_slot = (kz_index_ok(t1, kz_num((kaze_float_t)1)) ? kz_index(t1, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
+    KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(s, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
 #line 18556
-    KzValue st2 = kaze_fn_bc_emit((kz_index_ok(t1, kz_num((kaze_float_t)0)) ? kz_index(t1, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)2), list_slot);
+    KzValue t1 = kaze_fn_bc_temp(st1);
 #line 18557
-    KzValue r0 = kaze_fn_bc_push_num(st2, kz_num((kaze_float_t)0));
+    KzValue list_slot = (kz_index_ok(t1, kz_num((kaze_float_t)1)) ? kz_index(t1, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
 #line 18558
-    KzValue st3 = kaze_fn_bc_wide1((kz_index_ok(r0, kz_num((kaze_float_t)0)) ? kz_index(r0, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r0, kz_num((kaze_float_t)1)) ? kz_index(r0, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+    KzValue st2 = kaze_fn_bc_emit((kz_index_ok(t1, kz_num((kaze_float_t)0)) ? kz_index(t1, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)2), list_slot);
 #line 18559
-    KzValue t2 = kaze_fn_bc_temp(st3);
+    KzValue r0 = kaze_fn_bc_push_num(st2, kz_num((kaze_float_t)0));
 #line 18560
-    KzValue idx_slot = (kz_index_ok(t2, kz_num((kaze_float_t)1)) ? kz_index(t2, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
+    KzValue st3 = kaze_fn_bc_wide1((kz_index_ok(r0, kz_num((kaze_float_t)0)) ? kz_index(r0, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r0, kz_num((kaze_float_t)1)) ? kz_index(r0, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
 #line 18561
-    KzValue st4 = kaze_fn_bc_emit((kz_index_ok(t2, kz_num((kaze_float_t)0)) ? kz_index(t2, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)2), idx_slot);
+    KzValue t2 = kaze_fn_bc_temp(st3);
 #line 18562
-    KzValue head = kaze_fn_bc_mark(st4);
+    KzValue idx_slot = (kz_index_ok(t2, kz_num((kaze_float_t)1)) ? kz_index(t2, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
 #line 18563
-    KzValue st5 = kaze_fn_bc_wide1(st4, kz_num((kaze_float_t)26), kz_num((kaze_float_t)0), kz_get_field(s, "line"));
+    KzValue st4 = kaze_fn_bc_emit((kz_index_ok(t2, kz_num((kaze_float_t)0)) ? kz_index(t2, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)2), idx_slot);
 #line 18564
-    KzValue st6 = kaze_fn_bc_emit(st5, kz_num((kaze_float_t)1), list_slot);
+    KzValue head = kaze_fn_bc_mark(st4);
 #line 18565
-    KzValue st7 = kaze_fn_bc_emit(st6, kz_num((kaze_float_t)5), kz_num((kaze_float_t)0));
+    KzValue st5 = kaze_fn_bc_wide1(st4, kz_num((kaze_float_t)26), kz_num((kaze_float_t)0), kz_get_field(s, "line"));
 #line 18566
-    KzValue st8 = kaze_fn_bc_emit(st7, kz_num((kaze_float_t)1), idx_slot);
+    KzValue st6 = kaze_fn_bc_emit(st5, kz_num((kaze_float_t)1), list_slot);
 #line 18567
-    KzValue st9 = kaze_fn_bc_emit(st8, kz_num((kaze_float_t)14), kz_num((kaze_float_t)0));
+    KzValue st7 = kaze_fn_bc_emit(st6, kz_num((kaze_float_t)5), kz_num((kaze_float_t)0));
 #line 18568
-    KzValue j = kaze_fn_bc_wide(st9, kz_num((kaze_float_t)29), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
+    KzValue st8 = kaze_fn_bc_emit(st7, kz_num((kaze_float_t)1), idx_slot);
 #line 18569
-    KzValue st10 = kaze_fn_bc_push_scope((kz_index_ok(j, kz_num((kaze_float_t)0)) ? kz_index(j, kz_num((kaze_float_t)0)) : kz_list_new(0)));
+    KzValue st9 = kaze_fn_bc_emit(st8, kz_num((kaze_float_t)14), kz_num((kaze_float_t)0));
 #line 18570
-    KzValue b = kaze_fn_bc_bind(st10, kz_get_field(s, "name"));
+    KzValue j = kaze_fn_bc_wide(st9, kz_num((kaze_float_t)29), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
 #line 18571
-    KzValue st11 = kaze_fn_bc_emit((kz_index_ok(b, kz_num((kaze_float_t)0)) ? kz_index(b, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)1), list_slot);
+    KzValue st10 = kaze_fn_bc_push_scope((kz_index_ok(j, kz_num((kaze_float_t)0)) ? kz_index(j, kz_num((kaze_float_t)0)) : kz_list_new(0)));
 #line 18572
-    KzValue st12 = kaze_fn_bc_emit(st11, kz_num((kaze_float_t)1), idx_slot);
+    KzValue b = kaze_fn_bc_bind(st10, kz_get_field(s, "name"));
 #line 18573
-    KzValue st13 = kaze_fn_bc_emit(st12, kz_num((kaze_float_t)4), kz_num((kaze_float_t)0));
+    KzValue st11 = kaze_fn_bc_emit((kz_index_ok(b, kz_num((kaze_float_t)0)) ? kz_index(b, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)1), list_slot);
 #line 18574
-    KzValue st14 = kaze_fn_bc_emit(st13, kz_num((kaze_float_t)2), (kz_index_ok(b, kz_num((kaze_float_t)1)) ? kz_index(b, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+    KzValue st12 = kaze_fn_bc_emit(st11, kz_num((kaze_float_t)1), idx_slot);
 #line 18575
-    KzValue st15 = st14;
+    KzValue st13 = kaze_fn_bc_emit(st12, kz_num((kaze_float_t)4), kz_num((kaze_float_t)0));
 #line 18576
-    KzValue body_block = kaze_fn_bc_kid(s, kz_num((kaze_float_t)1));
+    KzValue st14 = kaze_fn_bc_emit(st13, kz_num((kaze_float_t)2), (kz_index_ok(b, kz_num((kaze_float_t)1)) ? kz_index(b, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
 #line 18577
+    KzValue st15 = st14;
+#line 18578
+    KzValue body_block = kaze_fn_bc_kid(s, kz_num((kaze_float_t)1));
+#line 18579
     {
         KzValue _iter_target = kz_get_field(body_block, "children");
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue x = _iter_target.as.list->items[_i];
-#line 18578
+#line 18580
                 st15 = kaze_fn_bc_stmt(st15, x);
             }
         }
     }
-#line 18579
-    KzValue st16 = kaze_fn_bc_pop_scope(st15);
-#line 18580
-    KzValue st17 = kaze_fn_bc_emit(st16, kz_num((kaze_float_t)1), idx_slot);
 #line 18581
-    KzValue r1 = kaze_fn_bc_push_num(st17, kz_num((kaze_float_t)1));
+    KzValue st16 = kaze_fn_bc_pop_scope(st15);
 #line 18582
-    KzValue st18 = kaze_fn_bc_wide1((kz_index_ok(r1, kz_num((kaze_float_t)0)) ? kz_index(r1, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r1, kz_num((kaze_float_t)1)) ? kz_index(r1, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+    KzValue st17 = kaze_fn_bc_emit(st16, kz_num((kaze_float_t)1), idx_slot);
 #line 18583
-    KzValue st19 = kaze_fn_bc_emit(st18, kz_num((kaze_float_t)7), kz_num((kaze_float_t)0));
+    KzValue r1 = kaze_fn_bc_push_num(st17, kz_num((kaze_float_t)1));
 #line 18584
-    KzValue st20 = kaze_fn_bc_emit(st19, kz_num((kaze_float_t)2), idx_slot);
+    KzValue st18 = kaze_fn_bc_wide1((kz_index_ok(r1, kz_num((kaze_float_t)0)) ? kz_index(r1, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r1, kz_num((kaze_float_t)1)) ? kz_index(r1, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
 #line 18585
-    KzValue st21 = kaze_fn_bc_jump_back(st20, head);
+    KzValue st19 = kaze_fn_bc_emit(st18, kz_num((kaze_float_t)7), kz_num((kaze_float_t)0));
 #line 18586
+    KzValue st20 = kaze_fn_bc_emit(st19, kz_num((kaze_float_t)2), idx_slot);
+#line 18587
+    KzValue st21 = kaze_fn_bc_jump_back(st20, head);
+#line 18588
     return kaze_fn_bc_patch(st21, (kz_index_ok(j, kz_num((kaze_float_t)1)) ? kz_index(j, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
     return kz_nil();
 }
 
-#line 18588
+#line 18590
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_try(KzValue st, KzValue s) {
     (void)st;   /* a routine need not use every parameter */
     (void)s;   /* a routine need not use every parameter */
-#line 18590
-    KzValue err = kz_get_field(s, "name");
-#line 18591
-    KzValue st1 = st;
 #line 18592
-    KzValue slot = kz_num((kaze_float_t)255);
+    KzValue err = kz_get_field(s, "name");
 #line 18593
-    if (kz_is_truthy(kz_gt(kz_len(err), kz_num((kaze_float_t)0)))) {
+    KzValue st1 = st;
 #line 18594
-        KzValue t = kaze_fn_bc_temp(st1);
+    KzValue slot = kz_num((kaze_float_t)255);
 #line 18595
-        st1 = (kz_index_ok(t, kz_num((kaze_float_t)0)) ? kz_index(t, kz_num((kaze_float_t)0)) : kz_list_new(0));
+    if (kz_is_truthy(kz_gt(kz_len(err), kz_num((kaze_float_t)0)))) {
 #line 18596
+        KzValue t = kaze_fn_bc_temp(st1);
+#line 18597
+        st1 = (kz_index_ok(t, kz_num((kaze_float_t)0)) ? kz_index(t, kz_num((kaze_float_t)0)) : kz_list_new(0));
+#line 18598
         slot = (kz_index_ok(t, kz_num((kaze_float_t)1)) ? kz_index(t, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
     }
-#line 18597
-    KzValue h = kaze_fn_bc_wide(st1, kz_num((kaze_float_t)44), slot, kz_num((kaze_float_t)0));
-#line 18598
-    KzValue st2 = kaze_fn_bc_stmts((kz_index_ok(h, kz_num((kaze_float_t)0)) ? kz_index(h, kz_num((kaze_float_t)0)) : kz_list_new(0)), kaze_fn_bc_kid(s, kz_num((kaze_float_t)0)));
 #line 18599
-    KzValue st3 = kaze_fn_bc_emit(st2, kz_num((kaze_float_t)45), kz_num((kaze_float_t)0));
+    KzValue h = kaze_fn_bc_wide(st1, kz_num((kaze_float_t)44), slot, kz_num((kaze_float_t)0));
 #line 18600
-    KzValue to_end = kaze_fn_bc_wide(st3, kz_num((kaze_float_t)20), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
+    KzValue st2 = kaze_fn_bc_stmts((kz_index_ok(h, kz_num((kaze_float_t)0)) ? kz_index(h, kz_num((kaze_float_t)0)) : kz_list_new(0)), kaze_fn_bc_kid(s, kz_num((kaze_float_t)0)));
 #line 18601
-    KzValue st4 = kaze_fn_bc_patch((kz_index_ok(to_end, kz_num((kaze_float_t)0)) ? kz_index(to_end, kz_num((kaze_float_t)0)) : kz_list_new(0)), (kz_index_ok(h, kz_num((kaze_float_t)1)) ? kz_index(h, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+    KzValue st3 = kaze_fn_bc_emit(st2, kz_num((kaze_float_t)45), kz_num((kaze_float_t)0));
 #line 18602
-    KzValue st5 = kaze_fn_bc_push_scope(st4);
+    KzValue to_end = kaze_fn_bc_wide(st3, kz_num((kaze_float_t)20), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
 #line 18603
-    KzValue st6 = st5;
+    KzValue st4 = kaze_fn_bc_patch((kz_index_ok(to_end, kz_num((kaze_float_t)0)) ? kz_index(to_end, kz_num((kaze_float_t)0)) : kz_list_new(0)), (kz_index_ok(h, kz_num((kaze_float_t)1)) ? kz_index(h, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
 #line 18604
-    if (kz_is_truthy(kz_gt(kz_len(err), kz_num((kaze_float_t)0)))) {
+    KzValue st5 = kaze_fn_bc_push_scope(st4);
 #line 18605
+    KzValue st6 = st5;
+#line 18606
+    if (kz_is_truthy(kz_gt(kz_len(err), kz_num((kaze_float_t)0)))) {
+#line 18607
         st6 = kaze_fn_bc_bind_named(st5, err, slot);
     }
-#line 18606
-    KzValue st7 = kaze_fn_bc_stmts(st6, kaze_fn_bc_kid(s, kz_num((kaze_float_t)1)));
-#line 18607
-    KzValue st8 = kaze_fn_bc_pop_scope(st7);
 #line 18608
+    KzValue st7 = kaze_fn_bc_stmts(st6, kaze_fn_bc_kid(s, kz_num((kaze_float_t)1)));
+#line 18609
+    KzValue st8 = kaze_fn_bc_pop_scope(st7);
+#line 18610
     return kaze_fn_bc_patch(st8, (kz_index_ok(to_end, kz_num((kaze_float_t)1)) ? kz_index(to_end, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
     return kz_nil();
 }
 
-#line 18610
+#line 18612
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_return(KzValue st, KzValue s) {
     (void)st;   /* a routine need not use every parameter */
     (void)s;   /* a routine need not use every parameter */
-#line 18611
+#line 18613
     if (kz_is_truthy(kz_eq(kz_len(kz_get_field(s, "children")), kz_num((kaze_float_t)0)))) {
-#line 18612
+#line 18614
         return kaze_fn_bc_emit(st, kz_num((kaze_float_t)25), kz_num((kaze_float_t)0));
     }
-#line 18613
-    KzValue t = kaze_fn_bc_temp(st);
-#line 18614
-    KzValue st1 = kaze_fn_bc_expr((kz_index_ok(t, kz_num((kaze_float_t)0)) ? kz_index(t, kz_num((kaze_float_t)0)) : kz_list_new(0)), kaze_fn_bc_kid(s, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)1));
 #line 18615
-    KzValue slot = (kz_index_ok(t, kz_num((kaze_float_t)1)) ? kz_index(t, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
+    KzValue t = kaze_fn_bc_temp(st);
 #line 18616
-    KzValue st2 = kaze_fn_bc_emit(st1, kz_num((kaze_float_t)2), slot);
+    KzValue st1 = kaze_fn_bc_expr((kz_index_ok(t, kz_num((kaze_float_t)0)) ? kz_index(t, kz_num((kaze_float_t)0)) : kz_list_new(0)), kaze_fn_bc_kid(s, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)1));
 #line 18617
-    KzValue st3 = kaze_fn_bc_exit_assertions(st2, slot);
+    KzValue slot = (kz_index_ok(t, kz_num((kaze_float_t)1)) ? kz_index(t, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
 #line 18618
-    KzValue st4 = kaze_fn_bc_emit(st3, kz_num((kaze_float_t)1), slot);
+    KzValue st2 = kaze_fn_bc_emit(st1, kz_num((kaze_float_t)2), slot);
 #line 18619
+    KzValue st3 = kaze_fn_bc_exit_assertions(st2, slot);
+#line 18620
+    KzValue st4 = kaze_fn_bc_emit(st3, kz_num((kaze_float_t)1), slot);
+#line 18621
     return kaze_fn_bc_emit(st4, kz_num((kaze_float_t)24), kz_num((kaze_float_t)0));
     return kz_nil();
 }
 
-#line 18621
+#line 18623
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_entry_assertions(KzValue st, KzValue contracts) {
     (void)st;   /* a routine need not use every parameter */
     (void)contracts;   /* a routine need not use every parameter */
-#line 18622
+#line 18624
     KzValue st1 = st;
-#line 18623
+#line 18625
     {
         KzValue _iter_target = contracts;
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue c = _iter_target.as.list->items[_i];
-#line 18624
-                if (kz_is_truthy(kz_and(kz_eq(kz_get_field(c, "kind"), kz_str("CONTRACT")), kz_eq(kz_get_field(c, "name"), kz_str("requires"))))) {
-#line 18625
-                    KzValue st2 = kaze_fn_bc_expr(st1, kaze_fn_bc_kid(c, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)1));
 #line 18626
-                    KzValue held = kaze_fn_bc_wide(st2, kz_num((kaze_float_t)29), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
+                if (kz_is_truthy(kz_and(kz_eq(kz_get_field(c, "kind"), kz_str("CONTRACT")), kz_eq(kz_get_field(c, "name"), kz_str("requires"))))) {
 #line 18627
-                    KzValue r = kaze_fn_bc_push_text((kz_index_ok(held, kz_num((kaze_float_t)0)) ? kz_index(held, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_add(kz_add(kz_str("E_KAZE_CONTRACT: the requires clause at line "), kaze_fn_bc_num_text(kz_get_field(c, "line"))), kz_str(" is false for these arguments")));
+                    KzValue st2 = kaze_fn_bc_expr(st1, kaze_fn_bc_kid(c, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)1));
 #line 18628
-                    KzValue st3 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)27), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+                    KzValue held = kaze_fn_bc_wide(st2, kz_num((kaze_float_t)29), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
 #line 18629
+                    KzValue r = kaze_fn_bc_push_text((kz_index_ok(held, kz_num((kaze_float_t)0)) ? kz_index(held, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_add(kz_add(kz_str("E_KAZE_CONTRACT: the requires clause at line "), kaze_fn_bc_num_text(kz_get_field(c, "line"))), kz_str(" is false for these arguments")));
+#line 18630
+                    KzValue st3 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)27), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+#line 18631
                     st1 = kaze_fn_bc_patch(st3, (kz_index_ok(held, kz_num((kaze_float_t)1)) ? kz_index(held, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
                 }
             }
         }
     }
-#line 18630
+#line 18632
     return st1;
     return kz_nil();
 }
 
-#line 18632
+#line 18634
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_exit_assertions(KzValue st, KzValue slot) {
     (void)st;   /* a routine need not use every parameter */
     (void)slot;   /* a routine need not use every parameter */
-#line 18633
+#line 18635
     KzValue st1 = st;
-#line 18634
+#line 18636
     {
         KzValue _iter_target = (kz_index_ok(st, kz_num((kaze_float_t)8)) ? kz_index(st, kz_num((kaze_float_t)8)) : kz_list_new(0));
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue c = _iter_target.as.list->items[_i];
-#line 18635
-                if (kz_is_truthy(kz_and(kz_eq(kz_get_field(c, "kind"), kz_str("CONTRACT")), kz_eq(kz_get_field(c, "name"), kz_str("ensures"))))) {
-#line 18636
-                    KzValue st2 = kaze_fn_bc_push_scope(st1);
 #line 18637
-                    KzValue st3 = kaze_fn_bc_bind_named(st2, kz_str("result"), slot);
+                if (kz_is_truthy(kz_and(kz_eq(kz_get_field(c, "kind"), kz_str("CONTRACT")), kz_eq(kz_get_field(c, "name"), kz_str("ensures"))))) {
 #line 18638
-                    KzValue st4 = kaze_fn_bc_expr(st3, kaze_fn_bc_kid(c, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)1));
+                    KzValue st2 = kaze_fn_bc_push_scope(st1);
 #line 18639
-                    KzValue st5 = kaze_fn_bc_pop_scope(st4);
+                    KzValue st3 = kaze_fn_bc_bind_named(st2, kz_str("result"), slot);
 #line 18640
-                    KzValue held = kaze_fn_bc_wide(st5, kz_num((kaze_float_t)29), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
+                    KzValue st4 = kaze_fn_bc_expr(st3, kaze_fn_bc_kid(c, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)1));
 #line 18641
-                    KzValue r = kaze_fn_bc_push_text((kz_index_ok(held, kz_num((kaze_float_t)0)) ? kz_index(held, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_add(kz_add(kz_str("E_KAZE_CONTRACT: the ensures clause at line "), kaze_fn_bc_num_text(kz_get_field(c, "line"))), kz_str(" is false for this result")));
+                    KzValue st5 = kaze_fn_bc_pop_scope(st4);
 #line 18642
-                    KzValue st6 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)27), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+                    KzValue held = kaze_fn_bc_wide(st5, kz_num((kaze_float_t)29), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
 #line 18643
+                    KzValue r = kaze_fn_bc_push_text((kz_index_ok(held, kz_num((kaze_float_t)0)) ? kz_index(held, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_add(kz_add(kz_str("E_KAZE_CONTRACT: the ensures clause at line "), kaze_fn_bc_num_text(kz_get_field(c, "line"))), kz_str(" is false for this result")));
+#line 18644
+                    KzValue st6 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)27), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+#line 18645
                     st1 = kaze_fn_bc_patch(st6, (kz_index_ok(held, kz_num((kaze_float_t)1)) ? kz_index(held, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
                 }
             }
         }
     }
-#line 18644
+#line 18646
     return st1;
     return kz_nil();
 }
 
-#line 18650
+#line 18652
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_hook_name(KzValue kind, KzValue serial) {
     (void)kind;   /* a routine need not use every parameter */
     (void)serial;   /* a routine need not use every parameter */
-#line 18651
+#line 18653
     if (kz_is_truthy(kz_eq(kind, kz_str("WHEN")))) {
-#line 18652
+#line 18654
         return kz_add(kz_str("when-"), kaze_fn_bc_num_text(serial));
     }
-#line 18653
+#line 18655
     return kz_add(kz_str("every-"), kaze_fn_bc_num_text(serial));
     return kz_nil();
 }
 
-#line 18655
+#line 18657
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_tag_of(KzValue kind) {
     (void)kind;   /* a routine need not use every parameter */
-#line 18656
+#line 18658
     if (kz_is_truthy(kz_eq(kind, kz_str("CHECK")))) {
-#line 18657
+#line 18659
         return kz_num((kaze_float_t)1);
     }
-#line 18658
+#line 18660
     if (kz_is_truthy(kz_eq(kind, kz_str("FILTER")))) {
-#line 18659
+#line 18661
         return kz_num((kaze_float_t)2);
     }
-#line 18660
+#line 18662
     if (kz_is_truthy(kz_eq(kind, kz_str("WHEN")))) {
-#line 18661
+#line 18663
         return kz_num((kaze_float_t)3);
     }
-#line 18662
+#line 18664
     if (kz_is_truthy(kz_eq(kind, kz_str("EVERY")))) {
-#line 18663
+#line 18665
         return kz_num((kaze_float_t)4);
     }
-#line 18664
+#line 18666
     return kz_num((kaze_float_t)0);
     return kz_nil();
 }
 
-#line 18666
+#line 18668
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_period_of(KzValue item) {
     (void)item;   /* a routine need not use every parameter */
-#line 18667
-    if (kz_is_truthy(kz_ne(kz_get_field(item, "kind"), kz_str("EVERY")))) {
-#line 18668
-        return kz_num((kaze_float_t)0);
-    }
 #line 18669
-    KzValue d = kaze_fn_bc_kid(item, kz_num((kaze_float_t)0));
+    if (kz_is_truthy(kz_ne(kz_get_field(item, "kind"), kz_str("EVERY")))) {
 #line 18670
-    if (kz_is_truthy(kz_ne(kz_get_field(d, "kind"), kz_str("NUM")))) {
-#line 18671
         return kz_num((kaze_float_t)0);
     }
+#line 18671
+    KzValue d = kaze_fn_bc_kid(item, kz_num((kaze_float_t)0));
 #line 18672
+    if (kz_is_truthy(kz_ne(kz_get_field(d, "kind"), kz_str("NUM")))) {
+#line 18673
+        return kz_num((kaze_float_t)0);
+    }
+#line 18674
     return kz_mul(kz_mul(kaze_fn_bc_num_of(kz_get_field(d, "val_str")), kaze_fn_bc_unit_scale(kz_get_field(d, "name"))), kz_num((kaze_float_t)1000));
     return kz_nil();
 }
 
-#line 18674
+#line 18676
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_is_routine_kind(KzValue kind) {
     (void)kind;   /* a routine need not use every parameter */
-#line 18675
+#line 18677
     if (kz_is_truthy(kz_or(kz_or(kz_eq(kind, kz_str("ACTION")), kz_eq(kind, kz_str("CHECK"))), kz_eq(kind, kz_str("FILTER"))))) {
-#line 18676
+#line 18678
         return kz_num((kaze_float_t)1);
     }
-#line 18677
+#line 18679
     return kz_num((kaze_float_t)0);
     return kz_nil();
 }
 
-#line 18686
+#line 18688
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_eval_num(KzValue e, KzValue env) {
     (void)e;   /* a routine need not use every parameter */
     (void)env;   /* a routine need not use every parameter */
-#line 18688
-    KzValue k = kz_get_field(e, "kind");
-#line 18689
-    if (kz_is_truthy(kz_eq(k, kz_str("NUM")))) {
 #line 18690
+    KzValue k = kz_get_field(e, "kind");
+#line 18691
+    if (kz_is_truthy(kz_eq(k, kz_str("NUM")))) {
+#line 18692
         return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_add(kz_mul(kaze_fn_bc_num_of(kz_get_field(e, "val_str")), kaze_fn_bc_unit_scale(kz_get_field(e, "name"))), kaze_fn_bc_unit_offset(kz_get_field(e, "name"))) });
     }
-#line 18691
-    if (kz_is_truthy(kz_eq(k, kz_str("IDENT")))) {
-#line 18692
-        KzValue i = kz_num((kaze_float_t)0);
 #line 18693
-        KzValue n = kz_len(env);
+    if (kz_is_truthy(kz_eq(k, kz_str("IDENT")))) {
 #line 18694
-        { long _kz_loop_l18694 = 0;
-            while (kz_is_truthy(kz_lt(i, n))) {
-                if (_kz_loop_l18694 >= 64L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
-                _kz_loop_l18694 = _kz_loop_l18694 + 1;
+        KzValue i = kz_num((kaze_float_t)0);
 #line 18695
-                KzValue pair = (kz_index_ok(env, i) ? kz_index(env, i) : kz_list_from_at(__func__, 2, (KzValue[]){ kz_str(""), kz_num((kaze_float_t)0) }));
+        KzValue n = kz_len(env);
 #line 18696
-                if (kz_is_truthy(kz_eq((kz_index_ok(pair, kz_num((kaze_float_t)0)) ? kz_index(pair, kz_num((kaze_float_t)0)) : kz_str("")), kz_get_field(e, "name")))) {
+        { long _kz_loop_l18696 = 0;
+            while (kz_is_truthy(kz_lt(i, n))) {
+                if (_kz_loop_l18696 >= 64L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
+                _kz_loop_l18696 = _kz_loop_l18696 + 1;
 #line 18697
+                KzValue pair = (kz_index_ok(env, i) ? kz_index(env, i) : kz_list_from_at(__func__, 2, (KzValue[]){ kz_str(""), kz_num((kaze_float_t)0) }));
+#line 18698
+                if (kz_is_truthy(kz_eq((kz_index_ok(pair, kz_num((kaze_float_t)0)) ? kz_index(pair, kz_num((kaze_float_t)0)) : kz_str("")), kz_get_field(e, "name")))) {
+#line 18699
                     return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), (kz_index_ok(pair, kz_num((kaze_float_t)1)) ? kz_index(pair, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)) });
                 }
-#line 18698
+#line 18700
                 i = kz_add(i, kz_num((kaze_float_t)1));
             }
         }
-#line 18699
+#line 18701
         return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)0), kz_num((kaze_float_t)0) });
     }
-#line 18700
-    if (kz_is_truthy(kz_eq(k, kz_str("BIN")))) {
-#line 18701
-        KzValue op = kz_get_field(e, "name");
 #line 18702
-        if (kz_is_truthy(kz_or(kz_or(kz_or(kz_or(kz_eq(op, kz_str("+")), kz_eq(op, kz_str("-"))), kz_eq(op, kz_str("*"))), kz_eq(op, kz_str("/"))), kz_eq(op, kz_str("%"))))) {
+    if (kz_is_truthy(kz_eq(k, kz_str("BIN")))) {
 #line 18703
-            KzValue l = kaze_fn_bc_eval_num(kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), env);
+        KzValue op = kz_get_field(e, "name");
 #line 18704
-            KzValue r = kaze_fn_bc_eval_num(kaze_fn_bc_kid(e, kz_num((kaze_float_t)1)), env);
+        if (kz_is_truthy(kz_or(kz_or(kz_or(kz_or(kz_eq(op, kz_str("+")), kz_eq(op, kz_str("-"))), kz_eq(op, kz_str("*"))), kz_eq(op, kz_str("/"))), kz_eq(op, kz_str("%"))))) {
 #line 18705
-            if (kz_is_truthy(kz_or(kz_eq((kz_index_ok(l, kz_num((kaze_float_t)0)) ? kz_index(l, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0)), kz_eq((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0))))) {
+            KzValue l = kaze_fn_bc_eval_num(kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), env);
 #line 18706
+            KzValue r = kaze_fn_bc_eval_num(kaze_fn_bc_kid(e, kz_num((kaze_float_t)1)), env);
+#line 18707
+            if (kz_is_truthy(kz_or(kz_eq((kz_index_ok(l, kz_num((kaze_float_t)0)) ? kz_index(l, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0)), kz_eq((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0))))) {
+#line 18708
                 return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)0), kz_num((kaze_float_t)0) });
             }
-#line 18707
-            KzValue a = (kz_index_ok(l, kz_num((kaze_float_t)1)) ? kz_index(l, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
-#line 18708
-            KzValue b = (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
 #line 18709
-            if (kz_is_truthy(kz_eq(op, kz_str("+")))) {
+            KzValue a = (kz_index_ok(l, kz_num((kaze_float_t)1)) ? kz_index(l, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
 #line 18710
+            KzValue b = (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
+#line 18711
+            if (kz_is_truthy(kz_eq(op, kz_str("+")))) {
+#line 18712
                 return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_add(a, b) });
             }
-#line 18711
+#line 18713
             if (kz_is_truthy(kz_eq(op, kz_str("-")))) {
-#line 18712
+#line 18714
                 return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_sub(a, b) });
             }
-#line 18713
+#line 18715
             if (kz_is_truthy(kz_eq(op, kz_str("*")))) {
-#line 18714
+#line 18716
                 return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_mul(a, b) });
             }
-#line 18715
+#line 18717
             if (kz_is_truthy(kz_eq(b, kz_num((kaze_float_t)0)))) {
-#line 18716
+#line 18718
                 return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)0), kz_num((kaze_float_t)0) });
             }
-#line 18717
+#line 18719
             if (kz_is_truthy(kz_eq(op, kz_str("/")))) {
-#line 18718
+#line 18720
                 return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), (kz_div_ok(a, b) ? kz_div(a, b) : kz_num((kaze_float_t)0)) });
             }
-#line 18719
+#line 18721
             return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), (kz_mod_ok(a, b) ? kz_mod(a, b) : kz_num((kaze_float_t)0)) });
         }
     }
-#line 18720
+#line 18722
     return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)0), kz_num((kaze_float_t)0) });
     return kz_nil();
 }
 
-#line 18722
+#line 18724
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_eval_clause(KzValue e, KzValue env) {
     (void)e;   /* a routine need not use every parameter */
     (void)env;   /* a routine need not use every parameter */
-#line 18724
-    KzValue k = kz_get_field(e, "kind");
-#line 18725
-    if (kz_is_truthy(kz_eq(k, kz_str("BOOL")))) {
 #line 18726
-        KzValue v = kz_num((kaze_float_t)0);
+    KzValue k = kz_get_field(e, "kind");
 #line 18727
-        if (kz_is_truthy(kz_eq(kz_get_field(e, "val_str"), kz_str("true")))) {
+    if (kz_is_truthy(kz_eq(k, kz_str("BOOL")))) {
 #line 18728
+        KzValue v = kz_num((kaze_float_t)0);
+#line 18729
+        if (kz_is_truthy(kz_eq(kz_get_field(e, "val_str"), kz_str("true")))) {
+#line 18730
             v = kz_num((kaze_float_t)1);
         }
-#line 18729
+#line 18731
         return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), v });
     }
-#line 18730
-    if (kz_is_truthy(kz_and(kz_eq(k, kz_str("BIN")), kz_eq(kz_get_field(e, "name"), kz_str("not"))))) {
-#line 18731
-        KzValue r = kaze_fn_bc_eval_clause(kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), env);
 #line 18732
-        if (kz_is_truthy(kz_eq((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0)))) {
+    if (kz_is_truthy(kz_and(kz_eq(k, kz_str("BIN")), kz_eq(kz_get_field(e, "name"), kz_str("not"))))) {
 #line 18733
+        KzValue r = kaze_fn_bc_eval_clause(kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), env);
+#line 18734
+        if (kz_is_truthy(kz_eq((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0)))) {
+#line 18735
             return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)0), kz_num((kaze_float_t)0) });
         }
-#line 18734
+#line 18736
         return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_sub(kz_num((kaze_float_t)1), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0))) });
     }
-#line 18735
-    if (kz_is_truthy(kz_and(kz_eq(k, kz_str("BIN")), kz_or(kz_eq(kz_get_field(e, "name"), kz_str("and")), kz_eq(kz_get_field(e, "name"), kz_str("or")))))) {
-#line 18736
-        KzValue l = kaze_fn_bc_eval_clause(kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), env);
 #line 18737
-        KzValue r = kaze_fn_bc_eval_clause(kaze_fn_bc_kid(e, kz_num((kaze_float_t)1)), env);
+    if (kz_is_truthy(kz_and(kz_eq(k, kz_str("BIN")), kz_or(kz_eq(kz_get_field(e, "name"), kz_str("and")), kz_eq(kz_get_field(e, "name"), kz_str("or")))))) {
 #line 18738
-        if (kz_is_truthy(kz_or(kz_eq((kz_index_ok(l, kz_num((kaze_float_t)0)) ? kz_index(l, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0)), kz_eq((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0))))) {
+        KzValue l = kaze_fn_bc_eval_clause(kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), env);
 #line 18739
+        KzValue r = kaze_fn_bc_eval_clause(kaze_fn_bc_kid(e, kz_num((kaze_float_t)1)), env);
+#line 18740
+        if (kz_is_truthy(kz_or(kz_eq((kz_index_ok(l, kz_num((kaze_float_t)0)) ? kz_index(l, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0)), kz_eq((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0))))) {
+#line 18741
             return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)0), kz_num((kaze_float_t)0) });
         }
-#line 18740
-        KzValue a = (kz_index_ok(l, kz_num((kaze_float_t)1)) ? kz_index(l, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
-#line 18741
-        KzValue b = (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
 #line 18742
-        if (kz_is_truthy(kz_eq(kz_get_field(e, "name"), kz_str("and")))) {
+        KzValue a = (kz_index_ok(l, kz_num((kaze_float_t)1)) ? kz_index(l, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
 #line 18743
-            if (kz_is_truthy(kz_and(kz_eq(a, kz_num((kaze_float_t)1)), kz_eq(b, kz_num((kaze_float_t)1))))) {
+        KzValue b = (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
 #line 18744
+        if (kz_is_truthy(kz_eq(kz_get_field(e, "name"), kz_str("and")))) {
+#line 18745
+            if (kz_is_truthy(kz_and(kz_eq(a, kz_num((kaze_float_t)1)), kz_eq(b, kz_num((kaze_float_t)1))))) {
+#line 18746
                 return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)1) });
             }
-#line 18745
-            return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)0) });
-        }
-#line 18746
-        if (kz_is_truthy(kz_or(kz_eq(a, kz_num((kaze_float_t)1)), kz_eq(b, kz_num((kaze_float_t)1))))) {
 #line 18747
-            return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)1) });
+            return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)0) });
         }
 #line 18748
-        return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)0) });
-    }
+        if (kz_is_truthy(kz_or(kz_eq(a, kz_num((kaze_float_t)1)), kz_eq(b, kz_num((kaze_float_t)1))))) {
 #line 18749
-    if (kz_is_truthy(kz_and(kz_eq(k, kz_str("BIN")), kz_or(kz_or(kz_or(kz_or(kz_or(kz_eq(kz_get_field(e, "name"), kz_str("<")), kz_eq(kz_get_field(e, "name"), kz_str("<="))), kz_eq(kz_get_field(e, "name"), kz_str(">"))), kz_eq(kz_get_field(e, "name"), kz_str(">="))), kz_eq(kz_get_field(e, "name"), kz_str("=="))), kz_eq(kz_get_field(e, "name"), kz_str("!=")))))) {
-#line 18750
-        KzValue l = kaze_fn_bc_eval_num(kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), env);
-#line 18751
-        KzValue r = kaze_fn_bc_eval_num(kaze_fn_bc_kid(e, kz_num((kaze_float_t)1)), env);
-#line 18752
-        if (kz_is_truthy(kz_or(kz_eq((kz_index_ok(l, kz_num((kaze_float_t)0)) ? kz_index(l, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0)), kz_eq((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0))))) {
-#line 18753
-            return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)0), kz_num((kaze_float_t)0) });
-        }
-#line 18754
-        KzValue a = (kz_index_ok(l, kz_num((kaze_float_t)1)) ? kz_index(l, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
-#line 18755
-        KzValue b = (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
-#line 18756
-        if (kz_is_truthy(kz_eq(kz_get_field(e, "name"), kz_str("<")))) {
-#line 18757
-            if (kz_is_truthy(kz_lt(a, b))) {
-#line 18758
-                return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)1) });
-            }
-#line 18759
-            return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)0) });
-        }
-#line 18760
-        if (kz_is_truthy(kz_eq(kz_get_field(e, "name"), kz_str("<=")))) {
-#line 18761
-            if (kz_is_truthy(kz_le(a, b))) {
-#line 18762
-                return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)1) });
-            }
-#line 18763
-            return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)0) });
-        }
-#line 18764
-        if (kz_is_truthy(kz_eq(kz_get_field(e, "name"), kz_str(">")))) {
-#line 18765
-            if (kz_is_truthy(kz_gt(a, b))) {
-#line 18766
-                return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)1) });
-            }
-#line 18767
-            return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)0) });
-        }
-#line 18768
-        if (kz_is_truthy(kz_eq(kz_get_field(e, "name"), kz_str(">=")))) {
-#line 18769
-            if (kz_is_truthy(kz_ge(a, b))) {
-#line 18770
-                return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)1) });
-            }
-#line 18771
-            return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)0) });
-        }
-#line 18772
-        if (kz_is_truthy(kz_eq(kz_get_field(e, "name"), kz_str("==")))) {
-#line 18773
-            if (kz_is_truthy(kz_eq(a, b))) {
-#line 18774
-                return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)1) });
-            }
-#line 18775
-            return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)0) });
-        }
-#line 18776
-        if (kz_is_truthy(kz_ne(a, b))) {
-#line 18777
             return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)1) });
         }
-#line 18778
+#line 18750
         return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)0) });
     }
+#line 18751
+    if (kz_is_truthy(kz_and(kz_eq(k, kz_str("BIN")), kz_or(kz_or(kz_or(kz_or(kz_or(kz_eq(kz_get_field(e, "name"), kz_str("<")), kz_eq(kz_get_field(e, "name"), kz_str("<="))), kz_eq(kz_get_field(e, "name"), kz_str(">"))), kz_eq(kz_get_field(e, "name"), kz_str(">="))), kz_eq(kz_get_field(e, "name"), kz_str("=="))), kz_eq(kz_get_field(e, "name"), kz_str("!=")))))) {
+#line 18752
+        KzValue l = kaze_fn_bc_eval_num(kaze_fn_bc_kid(e, kz_num((kaze_float_t)0)), env);
+#line 18753
+        KzValue r = kaze_fn_bc_eval_num(kaze_fn_bc_kid(e, kz_num((kaze_float_t)1)), env);
+#line 18754
+        if (kz_is_truthy(kz_or(kz_eq((kz_index_ok(l, kz_num((kaze_float_t)0)) ? kz_index(l, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0)), kz_eq((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0))))) {
+#line 18755
+            return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)0), kz_num((kaze_float_t)0) });
+        }
+#line 18756
+        KzValue a = (kz_index_ok(l, kz_num((kaze_float_t)1)) ? kz_index(l, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
+#line 18757
+        KzValue b = (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0));
+#line 18758
+        if (kz_is_truthy(kz_eq(kz_get_field(e, "name"), kz_str("<")))) {
+#line 18759
+            if (kz_is_truthy(kz_lt(a, b))) {
+#line 18760
+                return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)1) });
+            }
+#line 18761
+            return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)0) });
+        }
+#line 18762
+        if (kz_is_truthy(kz_eq(kz_get_field(e, "name"), kz_str("<=")))) {
+#line 18763
+            if (kz_is_truthy(kz_le(a, b))) {
+#line 18764
+                return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)1) });
+            }
+#line 18765
+            return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)0) });
+        }
+#line 18766
+        if (kz_is_truthy(kz_eq(kz_get_field(e, "name"), kz_str(">")))) {
+#line 18767
+            if (kz_is_truthy(kz_gt(a, b))) {
+#line 18768
+                return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)1) });
+            }
+#line 18769
+            return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)0) });
+        }
+#line 18770
+        if (kz_is_truthy(kz_eq(kz_get_field(e, "name"), kz_str(">=")))) {
+#line 18771
+            if (kz_is_truthy(kz_ge(a, b))) {
+#line 18772
+                return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)1) });
+            }
+#line 18773
+            return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)0) });
+        }
+#line 18774
+        if (kz_is_truthy(kz_eq(kz_get_field(e, "name"), kz_str("==")))) {
+#line 18775
+            if (kz_is_truthy(kz_eq(a, b))) {
+#line 18776
+                return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)1) });
+            }
+#line 18777
+            return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)0) });
+        }
+#line 18778
+        if (kz_is_truthy(kz_ne(a, b))) {
 #line 18779
+            return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)1) });
+        }
+#line 18780
+        return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)1), kz_num((kaze_float_t)0) });
+    }
+#line 18781
     return kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)0), kz_num((kaze_float_t)0) });
     return kz_nil();
 }
 
-#line 18782
+#line 18784
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_proves_call(KzValue callee, KzValue args) {
     (void)callee;   /* a routine need not use every parameter */
     (void)args;   /* a routine need not use every parameter */
-#line 18783
-    KzValue params_node = kaze_fn_bc_kid(callee, kz_num((kaze_float_t)0));
-#line 18784
-    KzValue params = kz_get_field(params_node, "children");
 #line 18785
-    if (kz_is_truthy(kz_ne(kz_len(params), kz_len(args)))) {
+    KzValue params_node = kaze_fn_bc_kid(callee, kz_num((kaze_float_t)0));
 #line 18786
+    KzValue params = kz_get_field(params_node, "children");
+#line 18787
+    if (kz_is_truthy(kz_ne(kz_len(params), kz_len(args)))) {
+#line 18788
         return kz_num((kaze_float_t)0);
     }
-#line 18787
-    KzValue env = kz_list_new(0);
-#line 18788
-    KzValue i = kz_num((kaze_float_t)0);
 #line 18789
-    { long _kz_loop_l18789 = 0;
-        while (kz_is_truthy(kz_lt(i, kz_len(params)))) {
-            if (_kz_loop_l18789 >= 64L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
-            _kz_loop_l18789 = _kz_loop_l18789 + 1;
+    KzValue env = kz_list_new(0);
 #line 18790
-            KzValue p = (kz_index_ok(params, i) ? kz_index(params, i) : kaze_fn_none_node());
+    KzValue i = kz_num((kaze_float_t)0);
 #line 18791
-            KzValue a = (kz_index_ok(args, i) ? kz_index(args, i) : kaze_fn_none_node());
+    { long _kz_loop_l18791 = 0;
+        while (kz_is_truthy(kz_lt(i, kz_len(params)))) {
+            if (_kz_loop_l18791 >= 64L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
+            _kz_loop_l18791 = _kz_loop_l18791 + 1;
 #line 18792
-            if (kz_is_truthy(kz_ne(kz_get_field(a, "kind"), kz_str("NUM")))) {
+            KzValue p = (kz_index_ok(params, i) ? kz_index(params, i) : kaze_fn_none_node());
 #line 18793
+            KzValue a = (kz_index_ok(args, i) ? kz_index(args, i) : kaze_fn_none_node());
+#line 18794
+            if (kz_is_truthy(kz_ne(kz_get_field(a, "kind"), kz_str("NUM")))) {
+#line 18795
                 return kz_num((kaze_float_t)0);
             }
-#line 18794
+#line 18796
             env = kz_add(env, kz_list_from_at(__func__, 1, (KzValue[]){ kz_list_from_at(__func__, 2, (KzValue[]){ kz_get_field(p, "name"), kz_add(kz_mul(kaze_fn_bc_num_of(kz_get_field(a, "val_str")), kaze_fn_bc_unit_scale(kz_get_field(a, "name"))), kaze_fn_bc_unit_offset(kz_get_field(a, "name"))) }) }));
-#line 18795
+#line 18797
             i = kz_add(i, kz_num((kaze_float_t)1));
         }
     }
-#line 18796
+#line 18798
     KzValue cnode = kaze_fn_bc_kid(callee, kz_num((kaze_float_t)1));
-#line 18797
+#line 18799
     {
         KzValue _iter_target = kz_get_field(cnode, "children");
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue c = _iter_target.as.list->items[_i];
-#line 18798
-                if (kz_is_truthy(kz_and(kz_eq(kz_get_field(c, "kind"), kz_str("CONTRACT")), kz_eq(kz_get_field(c, "name"), kz_str("requires"))))) {
-#line 18799
-                    KzValue r = kaze_fn_bc_eval_clause(kaze_fn_bc_kid(c, kz_num((kaze_float_t)0)), env);
 #line 18800
-                    if (kz_is_truthy(kz_or(kz_eq((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0)), kz_ne((kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)), kz_num((kaze_float_t)1))))) {
+                if (kz_is_truthy(kz_and(kz_eq(kz_get_field(c, "kind"), kz_str("CONTRACT")), kz_eq(kz_get_field(c, "name"), kz_str("requires"))))) {
 #line 18801
+                    KzValue r = kaze_fn_bc_eval_clause(kaze_fn_bc_kid(c, kz_num((kaze_float_t)0)), env);
+#line 18802
+                    if (kz_is_truthy(kz_or(kz_eq((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0)), kz_ne((kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)), kz_num((kaze_float_t)1))))) {
+#line 18803
                         return kz_num((kaze_float_t)0);
                     }
                 }
             }
         }
     }
-#line 18802
+#line 18804
     return kz_num((kaze_float_t)1);
     return kz_nil();
 }
 
-#line 18804
+#line 18806
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_walk_calls_expr(KzValue e, KzValue callee, KzValue sites, KzValue proved) {
     (void)e;   /* a routine need not use every parameter */
     (void)callee;   /* a routine need not use every parameter */
     (void)sites;   /* a routine need not use every parameter */
     (void)proved;   /* a routine need not use every parameter */
-#line 18806
-    KzValue s = sites;
-#line 18807
-    KzValue p = proved;
 #line 18808
-    if (kz_is_truthy(kz_and(kz_eq(kz_get_field(e, "kind"), kz_str("CALL")), kz_eq(kaze_fn_bc_has_named(kz_get_field(e, "children")), kz_num((kaze_float_t)0))))) {
+    KzValue s = sites;
 #line 18809
-        if (kz_is_truthy(kz_and(kz_eq(kz_len(kaze_fn_bc_tail(kz_get_field(e, "name"))), kz_num((kaze_float_t)0)), kz_eq(kz_get_field(e, "name"), kz_get_field(callee, "name"))))) {
+    KzValue p = proved;
 #line 18810
-            s = kz_add(s, kz_num((kaze_float_t)1));
+    if (kz_is_truthy(kz_and(kz_eq(kz_get_field(e, "kind"), kz_str("CALL")), kz_eq(kaze_fn_bc_has_named(kz_get_field(e, "children")), kz_num((kaze_float_t)0))))) {
 #line 18811
-            if (kz_is_truthy(kz_eq(kaze_fn_bc_proves_call(callee, kz_get_field(e, "children")), kz_num((kaze_float_t)0)))) {
+        if (kz_is_truthy(kz_and(kz_eq(kz_len(kaze_fn_bc_tail(kz_get_field(e, "name"))), kz_num((kaze_float_t)0)), kz_eq(kz_get_field(e, "name"), kz_get_field(callee, "name"))))) {
 #line 18812
+            s = kz_add(s, kz_num((kaze_float_t)1));
+#line 18813
+            if (kz_is_truthy(kz_eq(kaze_fn_bc_proves_call(callee, kz_get_field(e, "children")), kz_num((kaze_float_t)0)))) {
+#line 18814
                 p = kz_num((kaze_float_t)0);
             }
         }
     }
-#line 18813
+#line 18815
     {
         KzValue _iter_target = kz_get_field(e, "children");
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue c = _iter_target.as.list->items[_i];
-#line 18814
-                KzValue r = kaze_fn_bc_walk_calls_expr(c, callee, s, p);
-#line 18815
-                s = (kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0));
 #line 18816
+                KzValue r = kaze_fn_bc_walk_calls_expr(c, callee, s, p);
+#line 18817
+                s = (kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0));
+#line 18818
                 p = (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)1));
             }
         }
     }
-#line 18817
+#line 18819
     return kz_list_from_at(__func__, 2, (KzValue[]){ s, p });
     return kz_nil();
 }
 
-#line 18819
+#line 18821
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_walk_calls(KzValue stmts, KzValue callee, KzValue sites, KzValue proved) {
     (void)stmts;   /* a routine need not use every parameter */
     (void)callee;   /* a routine need not use every parameter */
     (void)sites;   /* a routine need not use every parameter */
     (void)proved;   /* a routine need not use every parameter */
-#line 18821
-    KzValue s = sites;
-#line 18822
-    KzValue p = proved;
 #line 18823
+    KzValue s = sites;
+#line 18824
+    KzValue p = proved;
+#line 18825
     {
         KzValue _iter_target = stmts;
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue st = _iter_target.as.list->items[_i];
-#line 18824
+#line 18826
                 {
                     KzValue _iter_target = kz_get_field(st, "children");
                     if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
                         size_t _len = _iter_target.as.list->len;
                         for (size_t _i = 0; _i < _len; _i++) {
                             KzValue c = _iter_target.as.list->items[_i];
-#line 18825
-                            if (kz_is_truthy(kz_eq(kz_get_field(c, "kind"), kz_str("BLOCK")))) {
-#line 18826
-                                KzValue r = kaze_fn_bc_walk_calls(kz_get_field(c, "children"), callee, s, p);
 #line 18827
-                                s = (kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0));
+                            if (kz_is_truthy(kz_eq(kz_get_field(c, "kind"), kz_str("BLOCK")))) {
 #line 18828
+                                KzValue r = kaze_fn_bc_walk_calls(kz_get_field(c, "children"), callee, s, p);
+#line 18829
+                                s = (kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0));
+#line 18830
                                 p = (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)1));
                             } else {
-#line 18830
-                                KzValue r2 = kaze_fn_bc_walk_calls_expr(c, callee, s, p);
-#line 18831
-                                s = (kz_index_ok(r2, kz_num((kaze_float_t)0)) ? kz_index(r2, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0));
 #line 18832
+                                KzValue r2 = kaze_fn_bc_walk_calls_expr(c, callee, s, p);
+#line 18833
+                                s = (kz_index_ok(r2, kz_num((kaze_float_t)0)) ? kz_index(r2, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0));
+#line 18834
                                 p = (kz_index_ok(r2, kz_num((kaze_float_t)1)) ? kz_index(r2, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)1));
                             }
                         }
@@ -46863,223 +46868,223 @@ KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_walk_calls(KzValue stmts, KzValue call
             }
         }
     }
-#line 18833
+#line 18835
     return kz_list_from_at(__func__, 2, (KzValue[]){ s, p });
     return kz_nil();
 }
 
-#line 18835
+#line 18837
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_body_of(KzValue item) {
     (void)item;   /* a routine need not use every parameter */
-#line 18836
-    if (kz_is_truthy(kz_eq(kaze_fn_bc_is_routine_kind(kz_get_field(item, "kind")), kz_num((kaze_float_t)1)))) {
-#line 18837
-        KzValue body = kaze_fn_bc_kid(item, kz_num((kaze_float_t)2));
 #line 18838
+    if (kz_is_truthy(kz_eq(kaze_fn_bc_is_routine_kind(kz_get_field(item, "kind")), kz_num((kaze_float_t)1)))) {
+#line 18839
+        KzValue body = kaze_fn_bc_kid(item, kz_num((kaze_float_t)2));
+#line 18840
         return kz_get_field(body, "children");
     }
-#line 18839
-    if (kz_is_truthy(kz_or(kz_eq(kz_get_field(item, "kind"), kz_str("WHEN")), kz_eq(kz_get_field(item, "kind"), kz_str("EVERY"))))) {
-#line 18840
-        KzValue hook_body = kaze_fn_bc_kid(item, kz_num((kaze_float_t)1));
 #line 18841
+    if (kz_is_truthy(kz_or(kz_eq(kz_get_field(item, "kind"), kz_str("WHEN")), kz_eq(kz_get_field(item, "kind"), kz_str("EVERY"))))) {
+#line 18842
+        KzValue hook_body = kaze_fn_bc_kid(item, kz_num((kaze_float_t)1));
+#line 18843
         return kz_get_field(hook_body, "children");
     }
-#line 18842
+#line 18844
     return kz_list_new(0);
     return kz_nil();
 }
 
-#line 18844
+#line 18846
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_requires_proved(KzValue items, KzValue item) {
     (void)items;   /* a routine need not use every parameter */
     (void)item;   /* a routine need not use every parameter */
-#line 18845
-    KzValue cnode = kaze_fn_bc_kid(item, kz_num((kaze_float_t)1));
-#line 18846
-    KzValue asked = kz_num((kaze_float_t)0);
 #line 18847
+    KzValue cnode = kaze_fn_bc_kid(item, kz_num((kaze_float_t)1));
+#line 18848
+    KzValue asked = kz_num((kaze_float_t)0);
+#line 18849
     {
         KzValue _iter_target = kz_get_field(cnode, "children");
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue c = _iter_target.as.list->items[_i];
-#line 18848
+#line 18850
                 if (kz_is_truthy(kz_and(kz_eq(kz_get_field(c, "kind"), kz_str("CONTRACT")), kz_eq(kz_get_field(c, "name"), kz_str("requires"))))) {
-#line 18849
+#line 18851
                     asked = kz_num((kaze_float_t)1);
                 }
             }
         }
     }
-#line 18850
+#line 18852
     if (kz_is_truthy(kz_eq(asked, kz_num((kaze_float_t)0)))) {
-#line 18851
+#line 18853
         return kz_num((kaze_float_t)1);
     }
-#line 18852
-    KzValue s = kz_num((kaze_float_t)0);
-#line 18853
-    KzValue p = kz_num((kaze_float_t)1);
 #line 18854
+    KzValue s = kz_num((kaze_float_t)0);
+#line 18855
+    KzValue p = kz_num((kaze_float_t)1);
+#line 18856
     {
         KzValue _iter_target = items;
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue caller = _iter_target.as.list->items[_i];
-#line 18855
-                KzValue body = kaze_fn_bc_body_of(caller);
-#line 18856
-                KzValue r = kaze_fn_bc_walk_calls(body, item, s, p);
 #line 18857
-                s = (kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0));
+                KzValue body = kaze_fn_bc_body_of(caller);
 #line 18858
+                KzValue r = kaze_fn_bc_walk_calls(body, item, s, p);
+#line 18859
+                s = (kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0));
+#line 18860
                 p = (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)1));
             }
         }
     }
-#line 18859
+#line 18861
     if (kz_is_truthy(kz_and(kz_gt(s, kz_num((kaze_float_t)0)), kz_eq(p, kz_num((kaze_float_t)1))))) {
-#line 18860
+#line 18862
         return kz_num((kaze_float_t)1);
     }
-#line 18861
+#line 18863
     return kz_num((kaze_float_t)0);
     return kz_nil();
 }
 
-#line 18863
+#line 18865
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_item(KzValue st, KzValue item, KzValue items_nodes) {
     (void)st;   /* a routine need not use every parameter */
     (void)item;   /* a routine need not use every parameter */
     (void)items_nodes;   /* a routine need not use every parameter */
-#line 18864
-    KzValue kind = kz_get_field(item, "kind");
-#line 18865
-    if (kz_is_truthy(kz_eq(kind, kz_str("RECORD")))) {
 #line 18866
-        KzValue fields = kz_get_field(item, "children");
+    KzValue kind = kz_get_field(item, "kind");
 #line 18867
-        KzValue st1 = st;
+    if (kz_is_truthy(kz_eq(kind, kz_str("RECORD")))) {
 #line 18868
-        KzValue i = kz_num((kaze_float_t)0);
+        KzValue fields = kz_get_field(item, "children");
 #line 18869
-        { long _kz_loop_l18869 = 0;
-            while (kz_is_truthy(kz_lt(i, kz_len(fields)))) {
-                if (_kz_loop_l18869 >= 256L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
-                _kz_loop_l18869 = _kz_loop_l18869 + 1;
+        KzValue st1 = st;
 #line 18870
-                KzValue f = (kz_index_ok(fields, i) ? kz_index(fields, i) : kaze_fn_none_node());
+        KzValue i = kz_num((kaze_float_t)0);
 #line 18871
-                KzValue r = kaze_fn_bc_push_text(st1, kz_get_field(f, "name"));
+        { long _kz_loop_l18871 = 0;
+            while (kz_is_truthy(kz_lt(i, kz_len(fields)))) {
+                if (_kz_loop_l18871 >= 256L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
+                _kz_loop_l18871 = _kz_loop_l18871 + 1;
 #line 18872
-                KzValue st2 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+                KzValue f = (kz_index_ok(fields, i) ? kz_index(fields, i) : kaze_fn_none_node());
 #line 18873
-                st1 = kaze_fn_bc_emit(st2, kz_num((kaze_float_t)1), i);
+                KzValue r = kaze_fn_bc_push_text(st1, kz_get_field(f, "name"));
 #line 18874
+                KzValue st2 = kaze_fn_bc_wide1((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_list_new(0)), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0), (kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+#line 18875
+                st1 = kaze_fn_bc_emit(st2, kz_num((kaze_float_t)1), i);
+#line 18876
                 i = kz_add(i, kz_num((kaze_float_t)1));
             }
         }
-#line 18875
+#line 18877
         KzValue st3 = kaze_fn_bc_emit(st1, kz_num((kaze_float_t)48), kz_len(fields));
-#line 18876
+#line 18878
         return kaze_fn_bc_emit(st3, kz_num((kaze_float_t)24), kz_num((kaze_float_t)0));
     }
-#line 18877
-    if (kz_is_truthy(kz_eq(kind, kz_str("WHEN")))) {
-#line 18878
-        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(item, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
 #line 18879
-        KzValue skip = kaze_fn_bc_wide(st1, kz_num((kaze_float_t)21), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
+    if (kz_is_truthy(kz_eq(kind, kz_str("WHEN")))) {
 #line 18880
-        KzValue st2 = kaze_fn_bc_stmts((kz_index_ok(skip, kz_num((kaze_float_t)0)) ? kz_index(skip, kz_num((kaze_float_t)0)) : kz_list_new(0)), kaze_fn_bc_kid(item, kz_num((kaze_float_t)1)));
+        KzValue st1 = kaze_fn_bc_expr(st, kaze_fn_bc_kid(item, kz_num((kaze_float_t)0)), kz_num((kaze_float_t)0));
 #line 18881
-        KzValue st3 = kaze_fn_bc_emit(st2, kz_num((kaze_float_t)25), kz_num((kaze_float_t)0));
+        KzValue skip = kaze_fn_bc_wide(st1, kz_num((kaze_float_t)21), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
 #line 18882
-        KzValue st4 = kaze_fn_bc_patch(st3, (kz_index_ok(skip, kz_num((kaze_float_t)1)) ? kz_index(skip, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+        KzValue st2 = kaze_fn_bc_stmts((kz_index_ok(skip, kz_num((kaze_float_t)0)) ? kz_index(skip, kz_num((kaze_float_t)0)) : kz_list_new(0)), kaze_fn_bc_kid(item, kz_num((kaze_float_t)1)));
 #line 18883
+        KzValue st3 = kaze_fn_bc_emit(st2, kz_num((kaze_float_t)25), kz_num((kaze_float_t)0));
+#line 18884
+        KzValue st4 = kaze_fn_bc_patch(st3, (kz_index_ok(skip, kz_num((kaze_float_t)1)) ? kz_index(skip, kz_num((kaze_float_t)1)) : kz_num((kaze_float_t)0)));
+#line 18885
         return kaze_fn_bc_emit(st4, kz_num((kaze_float_t)25), kz_num((kaze_float_t)0));
     }
-#line 18884
-    if (kz_is_truthy(kz_eq(kind, kz_str("EVERY")))) {
-#line 18885
-        KzValue st1 = kaze_fn_bc_stmts(st, kaze_fn_bc_kid(item, kz_num((kaze_float_t)1)));
 #line 18886
+    if (kz_is_truthy(kz_eq(kind, kz_str("EVERY")))) {
+#line 18887
+        KzValue st1 = kaze_fn_bc_stmts(st, kaze_fn_bc_kid(item, kz_num((kaze_float_t)1)));
+#line 18888
         return kaze_fn_bc_emit(st1, kz_num((kaze_float_t)25), kz_num((kaze_float_t)0));
     }
-#line 18887
-    KzValue st1 = st;
-#line 18888
-    KzValue params_node = kaze_fn_bc_kid(item, kz_num((kaze_float_t)0));
 #line 18889
+    KzValue st1 = st;
+#line 18890
+    KzValue params_node = kaze_fn_bc_kid(item, kz_num((kaze_float_t)0));
+#line 18891
     {
         KzValue _iter_target = kz_get_field(params_node, "children");
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue p = _iter_target.as.list->items[_i];
-#line 18890
+#line 18892
                 KzValue b = kaze_fn_bc_bind(st1, kz_get_field(p, "name"));
-#line 18891
+#line 18893
                 st1 = (kz_index_ok(b, kz_num((kaze_float_t)0)) ? kz_index(b, kz_num((kaze_float_t)0)) : kz_list_new(0));
             }
         }
     }
-#line 18892
-    KzValue cnode = kaze_fn_bc_kid(item, kz_num((kaze_float_t)1));
-#line 18893
-    KzValue st2 = st1;
 #line 18894
-    if (kz_is_truthy(kz_eq(kaze_fn_bc_requires_proved((kz_index_ok(st1, kz_num((kaze_float_t)7)) ? kz_index(st1, kz_num((kaze_float_t)7)) : kz_list_new(0)), item), kz_num((kaze_float_t)0)))) {
+    KzValue cnode = kaze_fn_bc_kid(item, kz_num((kaze_float_t)1));
 #line 18895
+    KzValue st2 = st1;
+#line 18896
+    if (kz_is_truthy(kz_eq(kaze_fn_bc_requires_proved((kz_index_ok(st1, kz_num((kaze_float_t)7)) ? kz_index(st1, kz_num((kaze_float_t)7)) : kz_list_new(0)), item), kz_num((kaze_float_t)0)))) {
+#line 18897
         st2 = kaze_fn_bc_entry_assertions(st1, kz_get_field(cnode, "children"));
     }
-#line 18896
+#line 18898
     KzValue st3 = kaze_fn_bc_stmts(st2, kaze_fn_bc_kid(item, kz_num((kaze_float_t)2)));
-#line 18897
+#line 18899
     return kaze_fn_bc_emit(st3, kz_num((kaze_float_t)25), kz_num((kaze_float_t)0));
     return kz_nil();
 }
 
-#line 18901
+#line 18903
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_module(KzValue prog) {
     (void)prog;   /* a routine need not use every parameter */
-#line 18902
-    KzValue uses = kaze_fn_program_uses(prog);
-#line 18903
-    if (kz_is_truthy(kz_gt(kz_len(kz_get_field(uses, "children")), kz_num((kaze_float_t)0)))) {
 #line 18904
+    KzValue uses = kaze_fn_program_uses(prog);
+#line 18905
+    if (kz_is_truthy(kz_gt(kz_len(kz_get_field(uses, "children")), kz_num((kaze_float_t)0)))) {
+#line 18906
         return kz_list_from_at(__func__, 2, (KzValue[]){ kz_str("this file imports another module with 'use'; the pure-Kaze writer compiles one file — inline the import or leave the module to the reference engine"), kz_list_new(0) });
     }
-#line 18905
-    KzValue needs = kz_list_new(0);
-#line 18906
-    KzValue hw_family = kz_str("");
 #line 18907
-    KzValue needs_node = kaze_fn_program_needs(prog);
+    KzValue needs = kz_list_new(0);
 #line 18908
+    KzValue hw_family = kz_str("");
+#line 18909
+    KzValue needs_node = kaze_fn_program_needs(prog);
+#line 18910
     {
         KzValue _iter_target = kz_get_field(needs_node, "children");
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue nd = _iter_target.as.list->items[_i];
-#line 18909
-                needs = kz_add_own(needs, kz_list_from_at(__func__, 1, (KzValue[]){ kz_get_field(nd, "name") }));
-#line 18910
-                KzValue wf = kaze_fn_family_of_word(kz_get_field(nd, "name"));
 #line 18911
-                if (kz_is_truthy(kz_or(kz_or(kz_eq(wf, kz_str("drone")), kz_eq(wf, kz_str("rover"))), kz_eq(wf, kz_str("sensor"))))) {
+                needs = kz_add_own(needs, kz_list_from_at(__func__, 1, (KzValue[]){ kz_get_field(nd, "name") }));
 #line 18912
-                    if (kz_is_truthy(kz_eq(hw_family, kz_str("")))) {
+                KzValue wf = kaze_fn_family_of_word(kz_get_field(nd, "name"));
 #line 18913
+                if (kz_is_truthy(kz_or(kz_or(kz_eq(wf, kz_str("drone")), kz_eq(wf, kz_str("rover"))), kz_eq(wf, kz_str("sensor"))))) {
+#line 18914
+                    if (kz_is_truthy(kz_eq(hw_family, kz_str("")))) {
+#line 18915
                         hw_family = wf;
                     } else {
-#line 18914
+#line 18916
                         if (kz_is_truthy(kz_ne(hw_family, wf))) {
-#line 18915
+#line 18917
                             hw_family = kz_str("");
                         }
                     }
@@ -47087,236 +47092,236 @@ KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_module(KzValue prog) {
             }
         }
     }
-#line 18916
-    KzValue items_nodes = kaze_fn_program_items(prog);
-#line 18917
-    KzValue consts = kz_list_new(0);
 #line 18918
-    KzValue caps = kz_list_new(0);
+    KzValue items_nodes = kaze_fn_program_items(prog);
 #line 18919
-    KzValue out = kz_list_new(0);
+    KzValue consts = kz_list_new(0);
 #line 18920
-    KzValue hooks = kz_num((kaze_float_t)0);
+    KzValue caps = kz_list_new(0);
 #line 18921
+    KzValue out = kz_list_new(0);
+#line 18922
+    KzValue hooks = kz_num((kaze_float_t)0);
+#line 18923
     {
         KzValue _iter_target = items_nodes;
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue item = _iter_target.as.list->items[_i];
-#line 18922
-                KzValue kind = kz_get_field(item, "kind");
-#line 18923
-                KzValue contracts = kz_list_new(0);
 #line 18924
-                KzValue params = kz_list_new(0);
+                KzValue kind = kz_get_field(item, "kind");
 #line 18925
-                if (kz_is_truthy(kz_eq(kind, kz_str("RECORD")))) {
+                KzValue contracts = kz_list_new(0);
 #line 18926
+                KzValue params = kz_list_new(0);
+#line 18927
+                if (kz_is_truthy(kz_eq(kind, kz_str("RECORD")))) {
+#line 18928
                     {
                         KzValue _iter_target = kz_get_field(item, "children");
                         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
                             size_t _len = _iter_target.as.list->len;
                             for (size_t _i = 0; _i < _len; _i++) {
                                 KzValue f = _iter_target.as.list->items[_i];
-#line 18927
+#line 18929
                                 params = kz_add(params, kz_list_from_at(__func__, 1, (KzValue[]){ kz_get_field(f, "name") }));
                             }
                         }
                     }
                 }
-#line 18928
-                if (kz_is_truthy(kz_eq(kaze_fn_bc_is_routine_kind(kind), kz_num((kaze_float_t)1)))) {
-#line 18929
-                    KzValue cnode = kaze_fn_bc_kid(item, kz_num((kaze_float_t)1));
 #line 18930
-                    contracts = kz_get_field(cnode, "children");
+                if (kz_is_truthy(kz_eq(kaze_fn_bc_is_routine_kind(kind), kz_num((kaze_float_t)1)))) {
 #line 18931
-                    KzValue params_node = kaze_fn_bc_kid(item, kz_num((kaze_float_t)0));
+                    KzValue cnode = kaze_fn_bc_kid(item, kz_num((kaze_float_t)1));
 #line 18932
+                    contracts = kz_get_field(cnode, "children");
+#line 18933
+                    KzValue params_node = kaze_fn_bc_kid(item, kz_num((kaze_float_t)0));
+#line 18934
                     {
                         KzValue _iter_target = kz_get_field(params_node, "children");
                         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
                             size_t _len = _iter_target.as.list->len;
                             for (size_t _i = 0; _i < _len; _i++) {
                                 KzValue p = _iter_target.as.list->items[_i];
-#line 18933
+#line 18935
                                 params = kz_add(params, kz_list_from_at(__func__, 1, (KzValue[]){ kz_get_field(p, "name") }));
                             }
                         }
                     }
                 }
-#line 18934
-                KzValue st = kaze_fn_bc_state(kz_get_field(item, "name"), items_nodes, contracts, consts, caps, hw_family);
-#line 18935
-                KzValue st1 = kaze_fn_bc_item(st, item, items_nodes);
 #line 18936
-                if (kz_is_truthy(kz_gt(kz_len((kz_index_ok(st1, kz_num((kaze_float_t)5)) ? kz_index(st1, kz_num((kaze_float_t)5)) : kz_str(""))), kz_num((kaze_float_t)0)))) {
+                KzValue st = kaze_fn_bc_state(kz_get_field(item, "name"), items_nodes, contracts, consts, caps, hw_family);
 #line 18937
+                KzValue st1 = kaze_fn_bc_item(st, item, items_nodes);
+#line 18938
+                if (kz_is_truthy(kz_gt(kz_len((kz_index_ok(st1, kz_num((kaze_float_t)5)) ? kz_index(st1, kz_num((kaze_float_t)5)) : kz_str(""))), kz_num((kaze_float_t)0)))) {
+#line 18939
                     return kz_list_from_at(__func__, 2, (KzValue[]){ (kz_index_ok(st1, kz_num((kaze_float_t)5)) ? kz_index(st1, kz_num((kaze_float_t)5)) : kz_str("")), kz_list_new(0) });
                 }
-#line 18938
-                consts = (kz_index_ok(st1, kz_num((kaze_float_t)3)) ? kz_index(st1, kz_num((kaze_float_t)3)) : kz_list_new(0));
-#line 18939
-                caps = (kz_index_ok(st1, kz_num((kaze_float_t)4)) ? kz_index(st1, kz_num((kaze_float_t)4)) : kz_list_new(0));
 #line 18940
-                KzValue slots = (kz_index_ok(st1, kz_num((kaze_float_t)0)) ? kz_index(st1, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0));
+                consts = (kz_index_ok(st1, kz_num((kaze_float_t)3)) ? kz_index(st1, kz_num((kaze_float_t)3)) : kz_list_new(0));
 #line 18941
-                if (kz_is_truthy(kz_gt(kz_len(params), slots))) {
+                caps = (kz_index_ok(st1, kz_num((kaze_float_t)4)) ? kz_index(st1, kz_num((kaze_float_t)4)) : kz_list_new(0));
 #line 18942
+                KzValue slots = (kz_index_ok(st1, kz_num((kaze_float_t)0)) ? kz_index(st1, kz_num((kaze_float_t)0)) : kz_num((kaze_float_t)0));
+#line 18943
+                if (kz_is_truthy(kz_gt(kz_len(params), slots))) {
+#line 18944
                     slots = kz_len(params);
                 }
-#line 18943
-                KzValue bound = kz_num((kaze_float_t)0);
-#line 18944
-                KzValue i = kz_num((kaze_float_t)0);
 #line 18945
-                { long _kz_loop_l18945 = 0;
-                    while (kz_is_truthy(kz_lt(i, kz_len(contracts)))) {
-                        if (_kz_loop_l18945 >= 64L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
-                        _kz_loop_l18945 = _kz_loop_l18945 + 1;
+                KzValue bound = kz_num((kaze_float_t)0);
 #line 18946
-                        KzValue c = (kz_index_ok(contracts, i) ? kz_index(contracts, i) : kaze_fn_none_node());
+                KzValue i = kz_num((kaze_float_t)0);
 #line 18947
-                        if (kz_is_truthy(kz_eq(kz_get_field(c, "kind"), kz_str("RECURSION_BOUND")))) {
+                { long _kz_loop_l18947 = 0;
+                    while (kz_is_truthy(kz_lt(i, kz_len(contracts)))) {
+                        if (_kz_loop_l18947 >= 64L) { fprintf(stderr, "E_KAZE_LOOP_BOUND: loop exceeded its declared bound\n"); KZ_EXIT(70); }
+                        _kz_loop_l18947 = _kz_loop_l18947 + 1;
 #line 18948
+                        KzValue c = (kz_index_ok(contracts, i) ? kz_index(contracts, i) : kaze_fn_none_node());
+#line 18949
+                        if (kz_is_truthy(kz_eq(kz_get_field(c, "kind"), kz_str("RECURSION_BOUND")))) {
+#line 18950
                             bound = kaze_fn_bc_num_of(kz_get_field(c, "val_str"));
                         }
-#line 18949
+#line 18951
                         i = kz_add(i, kz_num((kaze_float_t)1));
                     }
                 }
-#line 18950
-                KzValue code = (kz_index_ok(st1, kz_num((kaze_float_t)2)) ? kz_index(st1, kz_num((kaze_float_t)2)) : kz_list_new(0));
-#line 18951
-                KzValue label = kz_get_field(item, "name");
 #line 18952
-                if (kz_is_truthy(kz_or(kz_eq(kind, kz_str("WHEN")), kz_eq(kind, kz_str("EVERY"))))) {
+                KzValue code = (kz_index_ok(st1, kz_num((kaze_float_t)2)) ? kz_index(st1, kz_num((kaze_float_t)2)) : kz_list_new(0));
 #line 18953
-                    hooks = kz_add(hooks, kz_num((kaze_float_t)1));
+                KzValue label = kz_get_field(item, "name");
 #line 18954
+                if (kz_is_truthy(kz_or(kz_eq(kind, kz_str("WHEN")), kz_eq(kind, kz_str("EVERY"))))) {
+#line 18955
+                    hooks = kz_add(hooks, kz_num((kaze_float_t)1));
+#line 18956
                     label = kaze_fn_bc_hook_name(kind, hooks);
                 }
-#line 18955
+#line 18957
                 out = kz_add_own(out, kz_list_from_at(__func__, 1, (KzValue[]){ kz_record_new_BcItem(8, (KzValue[]){ label, kaze_fn_bc_tag_of(kind), params, code, kz_get_field(item, "line"), kaze_fn_bc_period_of(item), slots, bound }, (const char*[]){ "name", "tag", "params", "code", "line", "period", "slots", "bound" }) }));
             }
         }
     }
-#line 18956
+#line 18958
     return kz_list_from_at(__func__, 2, (KzValue[]){ kz_str(""), kaze_fn_bc_serialize(needs, consts, caps, out) });
     return kz_nil();
 }
 
-#line 18958
+#line 18960
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_serialize(KzValue needs, KzValue consts, KzValue caps, KzValue items) {
     (void)needs;   /* a routine need not use every parameter */
     (void)consts;   /* a routine need not use every parameter */
     (void)caps;   /* a routine need not use every parameter */
     (void)items;   /* a routine need not use every parameter */
-#line 18959
-    KzValue out = kz_list_from_at(__func__, 8, (KzValue[]){ kz_num((kaze_float_t)75), kz_num((kaze_float_t)65), kz_num((kaze_float_t)90), kz_num((kaze_float_t)69), kz_num((kaze_float_t)66), kz_num((kaze_float_t)67), kz_num((kaze_float_t)49), kz_num((kaze_float_t)0) });
-#line 18960
-    out = kz_add_own(out, kaze_fn_bc_u16_bytes(kz_num((kaze_float_t)5)));
 #line 18961
-    out = kz_add_own(out, kaze_fn_bc_text_field(kz_str("")));
+    KzValue out = kz_list_from_at(__func__, 8, (KzValue[]){ kz_num((kaze_float_t)75), kz_num((kaze_float_t)65), kz_num((kaze_float_t)90), kz_num((kaze_float_t)69), kz_num((kaze_float_t)66), kz_num((kaze_float_t)67), kz_num((kaze_float_t)49), kz_num((kaze_float_t)0) });
 #line 18962
-    out = kz_add_own(out, kaze_fn_bc_u32_bytes(kz_len(needs)));
+    out = kz_add_own(out, kaze_fn_bc_u16_bytes(kz_num((kaze_float_t)5)));
 #line 18963
+    out = kz_add_own(out, kaze_fn_bc_text_field(kz_str("")));
+#line 18964
+    out = kz_add_own(out, kaze_fn_bc_u32_bytes(kz_len(needs)));
+#line 18965
     {
         KzValue _iter_target = needs;
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue nm = _iter_target.as.list->items[_i];
-#line 18964
+#line 18966
                 out = kz_add_own(out, kaze_fn_bc_text_field(nm));
             }
         }
     }
-#line 18965
+#line 18967
     out = kz_add_own(out, kaze_fn_bc_u32_bytes(kz_len(consts)));
-#line 18966
+#line 18968
     {
         KzValue _iter_target = consts;
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue c = _iter_target.as.list->items[_i];
-#line 18967
+#line 18969
                 if (kz_is_truthy(kz_eq(kz_get_field(c, "kind"), kz_str("num")))) {
-#line 18968
+#line 18970
                     out = kz_add_own(kz_add_own(out, kz_list_from_at(__func__, 1, (KzValue[]){ kz_num((kaze_float_t)0) })), kaze_fn_bc_bytes_of_num(kz_get_field(c, "val")));
                 } else {
-#line 18969
+#line 18971
                     if (kz_is_truthy(kz_eq(kz_get_field(c, "kind"), kz_str("str")))) {
-#line 18970
+#line 18972
                         out = kz_add_own(kz_add_own(out, kz_list_from_at(__func__, 1, (KzValue[]){ kz_num((kaze_float_t)1) })), kaze_fn_bc_text_field(kz_get_field(c, "text")));
                     } else {
-#line 18972
-                        KzValue bv = kz_num((kaze_float_t)0);
-#line 18973
-                        if (kz_is_truthy(kz_eq(kz_get_field(c, "text"), kz_str("true")))) {
 #line 18974
+                        KzValue bv = kz_num((kaze_float_t)0);
+#line 18975
+                        if (kz_is_truthy(kz_eq(kz_get_field(c, "text"), kz_str("true")))) {
+#line 18976
                             bv = kz_num((kaze_float_t)1);
                         }
-#line 18975
+#line 18977
                         out = kz_add_own(out, kz_list_from_at(__func__, 2, (KzValue[]){ kz_num((kaze_float_t)2), bv }));
                     }
                 }
             }
         }
     }
-#line 18976
+#line 18978
     out = kz_add_own(out, kaze_fn_bc_u32_bytes(kz_len(caps)));
-#line 18977
+#line 18979
     {
         KzValue _iter_target = caps;
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue c = _iter_target.as.list->items[_i];
-#line 18978
+#line 18980
                 out = kz_add_own(kz_add_own(kz_add_own(out, kaze_fn_bc_text_field(kz_get_field(c, "family"))), kaze_fn_bc_text_field(kz_get_field(c, "op"))), kz_list_from_at(__func__, 1, (KzValue[]){ kz_get_field(c, "argc") }));
             }
         }
     }
-#line 18979
+#line 18981
     out = kz_add_own(out, kaze_fn_bc_u32_bytes(kz_len(items)));
-#line 18980
+#line 18982
     {
         KzValue _iter_target = items;
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue it = _iter_target.as.list->items[_i];
-#line 18981
-                out = kz_add_own(kz_add_own(kz_add_own(kz_add_own(kz_add_own(out, kz_list_from_at(__func__, 1, (KzValue[]){ kz_get_field(it, "tag") })), kaze_fn_bc_bytes_of_num(kz_get_field(it, "period"))), kaze_fn_bc_u32_bytes(kz_get_field(it, "line"))), kz_list_from_at(__func__, 1, (KzValue[]){ kz_get_field(it, "slots") })), kaze_fn_bc_u16_bytes(kz_get_field(it, "bound")));
-#line 18982
-                out = kz_add_own(kz_add_own(out, kaze_fn_bc_text_field(kz_get_field(it, "name"))), kaze_fn_bc_text_field(kz_str("")));
 #line 18983
-                out = kz_add_own(out, kaze_fn_bc_u32_bytes(kz_len(kz_get_field(it, "params"))));
+                out = kz_add_own(kz_add_own(kz_add_own(kz_add_own(kz_add_own(out, kz_list_from_at(__func__, 1, (KzValue[]){ kz_get_field(it, "tag") })), kaze_fn_bc_bytes_of_num(kz_get_field(it, "period"))), kaze_fn_bc_u32_bytes(kz_get_field(it, "line"))), kz_list_from_at(__func__, 1, (KzValue[]){ kz_get_field(it, "slots") })), kaze_fn_bc_u16_bytes(kz_get_field(it, "bound")));
 #line 18984
+                out = kz_add_own(kz_add_own(out, kaze_fn_bc_text_field(kz_get_field(it, "name"))), kaze_fn_bc_text_field(kz_str("")));
+#line 18985
+                out = kz_add_own(out, kaze_fn_bc_u32_bytes(kz_len(kz_get_field(it, "params"))));
+#line 18986
                 {
                     KzValue _iter_target = kz_get_field(it, "params");
                     if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
                         size_t _len = _iter_target.as.list->len;
                         for (size_t _i = 0; _i < _len; _i++) {
                             KzValue p = _iter_target.as.list->items[_i];
-#line 18985
+#line 18987
                             out = kz_add_own(out, kaze_fn_bc_text_field(p));
                         }
                     }
                 }
-#line 18986
+#line 18988
                 out = kz_add_own(out, kaze_fn_bc_u32_bytes(kz_len(kz_get_field(it, "code"))));
-#line 18987
+#line 18989
                 {
                     KzValue _iter_target = kz_get_field(it, "code");
                     if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
                         size_t _len = _iter_target.as.list->len;
                         for (size_t _i = 0; _i < _len; _i++) {
                             KzValue w = _iter_target.as.list->items[_i];
-#line 18988
+#line 18990
                             out = kz_add_own(out, kaze_fn_bc_u32_bytes(w));
                         }
                     }
@@ -47324,210 +47329,218 @@ KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_serialize(KzValue needs, KzValue const
             }
         }
     }
-#line 18989
+#line 18991
     return out;
     return kz_nil();
 }
 
-#line 18994
+#line 18996
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_first_unknown(KzValue n) {
     (void)n;   /* a routine need not use every parameter */
-#line 18996
+#line 18998
     if (kz_is_truthy(kz_eq(kz_get_field(n, "kind"), kz_str("UNKNOWN")))) {
-#line 18997
+#line 18999
         return kaze_fn_bc_num_text(kz_get_field(n, "line"));
     }
-#line 18998
+#line 19000
     {
         KzValue _iter_target = kz_get_field(n, "children");
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue c = _iter_target.as.list->items[_i];
-#line 18999
-                KzValue r = kaze_fn_bc_first_unknown(c);
-#line 19000
-                if (kz_is_truthy(kz_gt(kz_len(r), kz_num((kaze_float_t)0)))) {
 #line 19001
+                KzValue r = kaze_fn_bc_first_unknown(c);
+#line 19002
+                if (kz_is_truthy(kz_gt(kz_len(r), kz_num((kaze_float_t)0)))) {
+#line 19003
                     return r;
                 }
             }
         }
     }
-#line 19002
+#line 19004
     return kz_str("");
     return kz_nil();
 }
 
-#line 19008
+#line 19010
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_concurrency_line(KzValue prog) {
     (void)prog;   /* a routine need not use every parameter */
-#line 19009
+#line 19011
     KzValue items = kaze_fn_program_items(prog);
-#line 19010
+#line 19012
     {
         KzValue _iter_target = items;
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue it = _iter_target.as.list->items[_i];
-#line 19011
+#line 19013
                 if (kz_is_truthy(kz_eq(kz_get_field(it, "kind"), kz_str("FIBER")))) {
-#line 19012
+#line 19014
                     return kz_get_field(it, "line");
                 }
-#line 19013
-                KzValue hits = kaze_fn_bc_nodes_of(kaze_fn_child_at(it, kz_num((kaze_float_t)2)), kz_str("YIELD"), kz_list_new(0));
-#line 19014
-                if (kz_is_truthy(kz_gt(kz_len(hits), kz_num((kaze_float_t)0)))) {
 #line 19015
+                KzValue hits = kaze_fn_bc_nodes_of(kaze_fn_child_at(it, kz_num((kaze_float_t)2)), kz_str("YIELD"), kz_list_new(0));
+#line 19016
+                if (kz_is_truthy(kz_gt(kz_len(hits), kz_num((kaze_float_t)0)))) {
+#line 19017
                     return kz_get_field((kz_index_ok(hits, kz_num((kaze_float_t)0)) ? kz_index(hits, kz_num((kaze_float_t)0)) : it), "line");
                 }
-#line 19016
-                KzValue spawns = kaze_fn_bc_nodes_of(kaze_fn_child_at(it, kz_num((kaze_float_t)2)), kz_str("SPAWN"), kz_list_new(0));
-#line 19017
-                if (kz_is_truthy(kz_gt(kz_len(spawns), kz_num((kaze_float_t)0)))) {
 #line 19018
+                KzValue spawns = kaze_fn_bc_nodes_of(kaze_fn_child_at(it, kz_num((kaze_float_t)2)), kz_str("SPAWN"), kz_list_new(0));
+#line 19019
+                if (kz_is_truthy(kz_gt(kz_len(spawns), kz_num((kaze_float_t)0)))) {
+#line 19020
                     return kz_get_field((kz_index_ok(spawns, kz_num((kaze_float_t)0)) ? kz_index(spawns, kz_num((kaze_float_t)0)) : it), "line");
                 }
             }
         }
     }
-#line 19019
+#line 19021
     return kz_num((kaze_float_t)0);
     return kz_nil();
 }
 
-#line 19021
+#line 19023
 KZ_MAYBE_UNUSED static KzValue kaze_fn_bc_nodes_of(KzValue n, KzValue want, KzValue out) {
     (void)n;   /* a routine need not use every parameter */
     (void)want;   /* a routine need not use every parameter */
     (void)out;   /* a routine need not use every parameter */
-#line 19023
-    KzValue acc = out;
-#line 19024
-    if (kz_is_truthy(kz_eq(kz_get_field(n, "kind"), want))) {
 #line 19025
+    KzValue acc = out;
+#line 19026
+    if (kz_is_truthy(kz_eq(kz_get_field(n, "kind"), want))) {
+#line 19027
         acc = kz_add(acc, kz_list_from_at(__func__, 1, (KzValue[]){ n }));
     }
-#line 19026
+#line 19028
     {
         KzValue _iter_target = kz_get_field(n, "children");
         if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {
             size_t _len = _iter_target.as.list->len;
             for (size_t _i = 0; _i < _len; _i++) {
                 KzValue c = _iter_target.as.list->items[_i];
-#line 19027
+#line 19029
                 acc = kaze_fn_bc_nodes_of(c, want, acc);
             }
         }
     }
-#line 19028
+#line 19030
     return acc;
     return kz_nil();
 }
 
-#line 19030
+#line 19032
 KZ_MAYBE_UNUSED static KzValue kaze_fn_compile_program(KzValue program) {
     (void)program;   /* a routine need not use every parameter */
-#line 19031
-    KzValue conc = kaze_fn_bc_concurrency_line(program);
-#line 19032
-    if (kz_is_truthy(kz_gt(conc, kz_num((kaze_float_t)0)))) {
 #line 19033
+    KzValue conc = kaze_fn_bc_concurrency_line(program);
+#line 19034
+    if (kz_is_truthy(kz_gt(conc, kz_num((kaze_float_t)0)))) {
+#line 19035
+        KzValue status = kaze_fn_exit_code(kz_num((kaze_float_t)1));
+#line 19036
         return kz_add(kz_add(kz_str("compile: E_KAZE_FIBER_BYTECODE at line "), conc), kz_str(": a fiber suspends, and module format 5 has no suspension point; emit the program as C (emit-c) to run it\n"));
     }
-#line 19034
-    KzValue unread = kaze_fn_bc_first_unknown(program);
-#line 19035
-    if (kz_is_truthy(kz_gt(kz_len(unread), kz_num((kaze_float_t)0)))) {
-#line 19036
-        return kz_add(kz_add(kz_str("compile: the parser could not read this source (line "), unread), kz_str("); no module written\n"));
-    }
 #line 19037
-    KzValue diags = kaze_fn_check_program(program);
+    KzValue unread = kaze_fn_bc_first_unknown(program);
 #line 19038
-    if (kz_is_truthy(kz_gt(kz_len(diags), kz_num((kaze_float_t)0)))) {
+    if (kz_is_truthy(kz_gt(kz_len(unread), kz_num((kaze_float_t)0)))) {
 #line 19039
+        KzValue status = kaze_fn_exit_code(kz_num((kaze_float_t)1));
+#line 19040
+        return kz_add(kz_add(kz_str("compile: E_KAZE_PARSE at line "), unread), kz_str(": the parser could not read this source; no module written\n"));
+    }
+#line 19041
+    KzValue diags = kaze_fn_check_program(program);
+#line 19042
+    if (kz_is_truthy(kz_gt(kz_len(diags), kz_num((kaze_float_t)0)))) {
+#line 19043
+        KzValue status = kaze_fn_exit_code(kz_num((kaze_float_t)1));
+#line 19044
         return kaze_fn_compile_diag_text(diags);
     }
-#line 19040
+#line 19045
     KzValue r = kaze_fn_bc_module(program);
-#line 19041
+#line 19046
     if (kz_is_truthy(kz_gt(kz_len((kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_str(""))), kz_num((kaze_float_t)0)))) {
-#line 19042
+#line 19047
+        KzValue status = kaze_fn_exit_code(kz_num((kaze_float_t)1));
+#line 19048
         return kz_add(kz_add(kz_str("compile: "), (kz_index_ok(r, kz_num((kaze_float_t)0)) ? kz_index(r, kz_num((kaze_float_t)0)) : kz_str(""))), kz_str("\n"));
     }
-#line 19043
+#line 19049
     return kaze_fn_bc_hex_of((kz_index_ok(r, kz_num((kaze_float_t)1)) ? kz_index(r, kz_num((kaze_float_t)1)) : kz_list_new(0)));
     return kz_nil();
 }
 
-#line 19056
+#line 19062
 KZ_MAYBE_UNUSED static KzValue kaze_fn_api_check(KzValue src) {
     (void)src;   /* a routine need not use every parameter */
-#line 19057
+#line 19063
     return kaze_fn_check_source(src);
     return kz_nil();
 }
 
-#line 19062
+#line 19068
 KZ_MAYBE_UNUSED static KzValue kaze_fn_api_compile(KzValue src) {
     (void)src;   /* a routine need not use every parameter */
-#line 19063
+#line 19069
     return kaze_fn_compile_source(src);
     return kz_nil();
 }
 
-#line 19067
+#line 19073
 KZ_MAYBE_UNUSED static KzValue kaze_fn_api_emit_c(KzValue src, KzValue standalone) {
     (void)src;   /* a routine need not use every parameter */
     (void)standalone;   /* a routine need not use every parameter */
-#line 19068
+#line 19074
     if (kz_is_truthy(standalone)) {
-#line 19069
+#line 19075
         return kaze_fn_emit_c_source(src);
     }
-#line 19070
-    KzValue program = kaze_fn_parse_source(src);
-#line 19071
-    KzValue path = kaze_fn_root_path();
-#line 19072
-    if (kz_is_truthy(kz_and(kz_gt(kaze_fn_program_has_uses(program), kz_num((kaze_float_t)0)), kz_ne(path, kz_str(""))))) {
-#line 19073
-        KzValue prepared = kaze_fn_mz_prepare(path);
-#line 19074
-        KzValue mods = (kz_index_ok(prepared, kz_num((kaze_float_t)0)) ? kz_index(prepared, kz_num((kaze_float_t)0)) : kz_list_new(0));
-#line 19075
-        if (kz_is_truthy(kz_gt(kz_len(mods), kz_num((kaze_float_t)0)))) {
 #line 19076
+    KzValue program = kaze_fn_parse_source(src);
+#line 19077
+    KzValue path = kaze_fn_root_path();
+#line 19078
+    if (kz_is_truthy(kz_and(kz_gt(kaze_fn_program_has_uses(program), kz_num((kaze_float_t)0)), kz_ne(path, kz_str(""))))) {
+#line 19079
+        KzValue prepared = kaze_fn_mz_prepare(path);
+#line 19080
+        KzValue mods = (kz_index_ok(prepared, kz_num((kaze_float_t)0)) ? kz_index(prepared, kz_num((kaze_float_t)0)) : kz_list_new(0));
+#line 19081
+        if (kz_is_truthy(kz_gt(kz_len(mods), kz_num((kaze_float_t)0)))) {
+#line 19082
             return kaze_fn_emit_c_program_impl(kaze_fn_mz_merged_program(mods), kz_list_new(0), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
         }
     }
-#line 19077
+#line 19083
     return kaze_fn_emit_c_program_impl(program, kz_list_new(0), kz_num((kaze_float_t)0), kz_num((kaze_float_t)0));
     return kz_nil();
 }
 
-#line 19080
+#line 19086
 KZ_MAYBE_UNUSED static KzValue kaze_fn_api_to_machine(KzValue src) {
     (void)src;   /* a routine need not use every parameter */
-#line 19081
+#line 19087
     return kaze_fn_emit_machine2(kaze_fn_parse_source(src));
     return kz_nil();
 }
 
-#line 19084
+#line 19090
 KZ_MAYBE_UNUSED static KzValue kaze_fn_api_to_human(KzValue src) {
     (void)src;   /* a routine need not use every parameter */
-#line 19085
+#line 19091
     return kaze_fn_emit_human(kaze_fn_parse_machine(src));
     return kz_nil();
 }
 
-#line 19087
+#line 19093
 KZ_MAYBE_UNUSED static KzValue kaze_fn_api_version(void) {
-#line 19088
+#line 19094
     return kaze_fn_kaze_version();
     return kz_nil();
 }

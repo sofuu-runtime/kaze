@@ -54,6 +54,7 @@ run 'embed path door' bash scripts/embed-path-check.sh
 run 'test driver' bash scripts/test-driver-check.sh
 run 'verdict parity' bash scripts/golden-check.sh
 run 'bytecode writer' env KAZE_BIN="$ROOT/bin/kaze" python3 scripts/bytecode-check.py
+run 'bytecode text cap' bash scripts/bytecode-text-check.sh
 run 'conformance harness' bash scripts/self-test.sh
 run 'interactive LSP' env KAZE_BIN="$ROOT/bin/kaze" python3 scripts/host-lsp-smoke.py "$ROOT/bin/kaze-host"
 run 'hostile client' env KAZE_BIN="$ROOT/bin/kaze" python3 scripts/host-hostile.py "$ROOT/bin/kaze-host"

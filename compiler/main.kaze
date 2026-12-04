@@ -714,8 +714,10 @@ action bc_push_num(st, val):
     return [bc_set_at(st, 3, (consts + [BcConst(kind: "num", text: "", val: val)])), n]
 
 action bc_push_text(st, text):
+    if len(text) > 100000:
+        return [bc_fail(st, "E_KAZE_BYTECODE_TEXT: a text constant is longer than 100000 bytes; the module writer's field cap cannot name it without truncating the payload"), 0]
     if bc_text_ok(text) == 0:
-        return [bc_fail(st, "a text constant holds a non-ASCII character; the minimal module writer has no UTF-8 encoder"), 0]
+        return [bc_fail(st, "E_KAZE_BYTECODE_TEXT: a text constant holds a non-ASCII character; the minimal module writer has no UTF-8 encoder"), 0]
     let consts = ((st)[3] otherwise [])
     let n = len(consts)
     let i = 0
@@ -1765,14 +1767,18 @@ action bc_nodes_of(n: AstNode, want, out) -> list:
 action compile_program(program: AstNode) -> text:
     let conc = bc_concurrency_line(program)
     if conc > 0:
+        let status = exit_code(1)
         return ("compile: E_KAZE_FIBER_BYTECODE at line " + conc + ": a fiber suspends, and module format 5 has no suspension point; emit the program as C (emit-c) to run it\n")
     let unread = bc_first_unknown(program)
     if len(unread) > 0:
-        return ("compile: the parser could not read this source (line " + unread + "); no module written\n")
+        let status = exit_code(1)
+        return ("compile: E_KAZE_PARSE at line " + unread + ": the parser could not read this source; no module written\n")
     let diags = check_program(program)
     if len(diags) > 0:
+        let status = exit_code(1)
         return compile_diag_text(diags)
     let r = bc_module(program)
     if len(((r)[0] otherwise "")) > 0:
+        let status = exit_code(1)
         return ("compile: " + ((r)[0] otherwise "") + "\n")
     return bc_hex_of(((r)[1] otherwise []))
