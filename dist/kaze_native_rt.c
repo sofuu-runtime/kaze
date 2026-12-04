@@ -539,6 +539,47 @@ double kaze_native_byte_at(KzNv *coll, KzNv *idx)
     return 0.0;
 }
 
+/* Fisher-Yates over a fresh copy: the argument may be shared, so the shuffle
+ * never mutates it. The generator is the MINSTD recurrence lib/ml.kaze uses,
+ * so the C99 and native backends return the same permutation. */
+KzNv *kaze_native_list_shuffle(KzNv *xs, KzNv *seedv)
+{
+    KzNv *out;
+    size_t n, k, i;
+    long long s, m;
+
+    if (xs == NULL || xs->kind != 4) return xs;
+    n = xs->len;
+    out = kz_nv_list_new((int64_t)n);
+    for (i = 0; i < n; i++) out->items[i] = xs->items[i];
+    out->len = n;
+    if (n < 2) return out;
+    if (seedv == NULL || seedv->kind != 2 || seedv->num != seedv->num) {
+        s = 1;
+    } else {
+        s = (long long)floor(seedv->num);
+        m = 2147483646LL;
+        s %= m;
+        if (s < 0) s = -s;
+        s += 1;
+    }
+    for (k = n - 1; k > 0; k--) {
+        double u;
+        size_t j;
+        KzNv *t;
+        s = (16807LL * s) % 2147483647LL;
+        if (s <= 0) s = 1;
+        u = (double)s / 2147483646.0;
+        if (u >= 1.0) u = 0.999999999;
+        j = (size_t)floor(u * (double)(k + 1));
+        if (j > k) j = k;
+        t = out->items[k];
+        out->items[k] = out->items[j];
+        out->items[j] = t;
+    }
+    return out;
+}
+
 KzNv *kz_nv_character(double n)
 {
     char one[2];

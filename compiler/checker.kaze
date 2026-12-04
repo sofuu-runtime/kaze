@@ -182,6 +182,11 @@ action pure_builtin(name):
         return 1
     if (name == "code") or (name == "character") or (name == "byte_at"):
         return 1
+    # A deterministic Fisher-Yates over a fresh copy of a list. The copy makes
+    # the shuffle safe on a shared value and keeps it O(n); rebuilding through
+    # vector_set costs O(n*n) allocations and does not fit the arena.
+    if name == "list_shuffle":
+        return 1
     if (name == "clock_monotonic_ns") or (name == "clock_utc_seconds"):
         return 1
     if (name == "sin") or (name == "cos") or (name == "tan") or (name == "sqrt") or (name == "atan2"):
@@ -1833,6 +1838,9 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
     if name == "tensor_shape":
         let rx = infer_expr(child_at(e, 0), env, binds, items, diags)
         return [["list"], ((rx)[1] otherwise ""), ((rx)[2] otherwise "")]
+    if name == "list_shuffle":
+        let rs = infer_expr(child_at(e, 0), env, binds, items, diags)
+        return [["list"], ((rs)[1] otherwise ""), ((rs)[2] otherwise "")]
     # Plan 19 training surface. A parameter's shape is its literal shape list;
     # a tape op's shape is the shape of its tensor operand; a GGUF or dataset
     # batch is a rank-2 tensor whose dims are only known at run time.

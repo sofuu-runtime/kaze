@@ -95,6 +95,34 @@ action main() -> num:
     let hot_bad = one_hot(3, 3)
     failures = check("one_hot out of range is all zero", ((((hot_bad)[0] otherwise 9) == 0) and (((hot_bad)[1] otherwise 9) == 0) and (((hot_bad)[2] otherwise 9) == 0)), failures)
     failures = check("one_hot of zero classes is empty", (len(one_hot(0, 0)) == 0), failures)
+    # ---- permutation -----------------------------------------------------------
+    # list_shuffle is O(n): one copy and n Fisher-Yates steps. The cap is a
+    # memory guard shared with the split helpers. A permutation must still be a
+    # bijection, so the sum and the sum of squares are checked against the
+    # closed forms, not just the length.
+    let pm = ml_permutation(512, 7)
+    let psum = 0
+    let psq = 0
+    for v in pm:
+        psum += v
+        psq += (v * v)
+    failures = check("ml_permutation covers 0..n-1", ((len(pm) == 512) and (psum == 130816) and (psq == 44608256)), failures)
+    let pm2 = ml_permutation(512, 7)
+    let samep = 1
+    let pi = 0
+    while pi < len(pm) bounded 512:
+        if ((pm)[pi] otherwise (0 - 1)) != ((pm2)[pi] otherwise (0 - 2)):
+            samep = 0
+        pi += 1
+    failures = check("ml_permutation is seeded", (samep == 1), failures)
+    let pm3 = ml_permutation(512, 8)
+    let differsp = 0
+    let pi2 = 0
+    while pi2 < len(pm) bounded 512:
+        if ((pm)[pi2] otherwise (0 - 1)) != ((pm3)[pi2] otherwise (0 - 2)):
+            differsp = 1
+        pi2 += 1
+    failures = check("ml_permutation caps at the documented size", ((differsp == 1) and (len(ml_permutation(30000, 1)) == 20000)), failures)
     # ---- split and folds -------------------------------------------------------
     let split = train_test_split_indices(10, 0.3, 42)
     let train = ((split)[0] otherwise [])
@@ -360,5 +388,5 @@ action main() -> num:
     failures = check("log_loss clips a saturated probability", loose(log_loss([1], [0]), 34.538776394910684), failures)
     failures = check("metrics over unequal lengths use the overlap", close(mse([1, 2, 3], [1, 2]), 0), failures)
     if failures == 0:
-        log.info("OK ml: 100 checks")
+        log.info("OK ml: 103 checks")
     return failures

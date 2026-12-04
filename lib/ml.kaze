@@ -125,33 +125,24 @@ action ml_lcg_unit(state) -> num:
         v = 0.999999999
     return v
 
+# The shuffle is O(n): list_shuffle copies the list once and runs Fisher-Yates
+# on the copy, so the cap is a memory guard, not a workaround for a quadratic
+# rebuild. 20,000 elements is 160 KB of handles in the default 16 MiB block.
+action ml_permutation_max() -> num:
+    return 20000
+
 action ml_permutation(n, seed) -> list:
     let count = floor(n)
     if count < 0:
         count = 0
-    if count > 20000:
-        count = 20000
+    if count > ml_permutation_max():
+        count = ml_permutation_max()
     let perm = []
     let i = 0
     while i < count bounded 20000:
         perm += [i]
         i += 1
-    let s = ml_lcg_seed(seed)
-    let k = (count - 1)
-    while k > 0 bounded 20000:
-        s = ml_lcg_next(s)
-        let u = ml_lcg_unit(s)
-        let j = floor((u * (k + 1)))
-        if j < 0:
-            j = 0
-        if j > k:
-            j = k
-        let a = ((perm)[k] otherwise 0)
-        let b = ((perm)[j] otherwise 0)
-        perm = vector_set(perm, k, b)
-        perm = vector_set(perm, j, a)
-        k -= 1
-    return perm
+    return list_shuffle(perm, seed)
 
 action ml_rows(x) -> num:
     return len(x)
@@ -334,8 +325,8 @@ action train_test_split_indices(n, test_frac, seed) -> list:
     let count = floor(n)
     if count < 0:
         count = 0
-    if count > 20000:
-        count = 20000
+    if count > ml_permutation_max():
+        count = ml_permutation_max()
     let frac = test_frac
     if not (frac >= 0):
         frac = 0
@@ -363,8 +354,8 @@ action kfold_indices(n, k) -> list:
     let count = floor(n)
     if count < 0:
         count = 0
-    if count > 20000:
-        count = 20000
+    if count > ml_permutation_max():
+        count = ml_permutation_max()
     let folds = floor(k)
     if folds < 1:
         folds = 1
@@ -546,6 +537,8 @@ action kmeans_fit(points, k, iters, seed) -> KMeansModel:
     if want > n:
         want = n
     let perm = ml_permutation(n, seed)
+    if want > len(perm):
+        want = len(perm)
     let centroids = []
     let c = 0
     while c < want bounded 4096:
@@ -952,26 +945,43 @@ action ml_tree_majority(y, indices) -> num:
             best_count = count
     return best
 
-action ml_tree_sorted(vals) -> list:
-    let out = vals
+# A [value, label] pair, read with a total fallback so the sort and the prefix
+# scans never index out of range.
+action ml_tree_pair_value(p) -> num:
+    return ((p)[0] otherwise 0)
+
+action ml_tree_pair_label(p) -> num:
+    return ((p)[1] otherwise 0)
+
+# Sort [value, label] pairs by value, ascending. The output order for equal
+# values never changes a threshold because the scan below groups ties before it
+# evaluates a boundary.
+action ml_tree_sort_pairs(pairs) -> list:
+    let out = pairs
     let n = len(out)
     let i = 0
     while i < n bounded 1000000:
         let best = i
         let j = (i + 1)
         while j < n bounded 1000000:
-            let bestv = ((out)[best] otherwise 0)
-            let jv = ((out)[j] otherwise 0)
-            if jv < bestv:
+            if ml_tree_pair_value(((out)[j] otherwise [])) < ml_tree_pair_value(((out)[best] otherwise [])):
                 best = j
             j += 1
         if best != i:
-            let a = ((out)[i] otherwise 0)
-            let b = ((out)[best] otherwise 0)
+            let a = ((out)[i] otherwise [])
+            let b = ((out)[best] otherwise [])
             out = vector_set(out, i, b)
             out = vector_set(out, best, a)
         i += 1
     return out
+
+action ml_tree_label_index(labels, label) -> num:
+    let i = 0
+    for l in labels:
+        if l == label:
+            return i
+        i += 1
+    return (0 - 1)
 
 action ml_tree_feature_subset(d, mtry, node_seed) -> list:
     let width = floor(d)
@@ -1003,25 +1013,102 @@ action ml_tree_feature_subset(d, mtry, node_seed) -> list:
         c += 1
     return out
 
-action ml_tree_split_gain(x, y, indices, c, t, parent, task, min_samples) -> num:
-    let left = []
-    let right = []
-    for idx in indices:
-        if ml_cell(x, idx, c) <= t:
-            left += [idx]
-        else:
-            right += [idx]
-    let nl = len(left)
-    let nr = len(right)
-    if (nl < 1) or (nr < 1):
-        return (0 - 1)
-    if (nl < min_samples) or (nr < min_samples):
-        return (0 - 1)
+# The split search. Values and labels are sorted together once per feature, then
+# a single left-to-right scan maintains the prefix sums a candidate threshold
+# needs, so every threshold is evaluated in O(1): regression keeps the sum and
+# squared sum of the labels, classification keeps the per-class counts and the
+# sum of their squares. The old search re-partitioned the rows and recomputed a
+# quadratic impurity for every candidate, which is the O(d*n^3) the audit found.
+# Ties go to the first feature and the first (lowest) threshold, as before.
+action ml_tree_best_split(x, y, indices, features, parent, task, min_samples) -> list:
     let n = len(indices)
-    let il = ml_tree_impurity(y, left, task)
-    let ir = ml_tree_impurity(y, right, task)
-    let weighted = ((((nl * il) + (nr * ir)) / n) otherwise 0)
-    return (parent - weighted)
+    let best_gain = 0
+    let best_c = (0 - 1)
+    let best_t = 0
+    for c in features:
+        let pairs = []
+        for idx in indices:
+            pairs += [[ml_cell(x, idx, c), ((y)[idx] otherwise 0)]]
+        let ordered = ml_tree_sort_pairs(pairs)
+        if task == 1:
+            let total_sum = 0
+            let total_sq = 0
+            for p in ordered:
+                # The impurity is a function of the labels, not the feature
+                # values; summing the pair's value here made the gain compare
+                # the label variance against the x variance.
+                let lab = ml_tree_pair_label(p)
+                total_sum += lab
+                total_sq += (lab * lab)
+            let left_sum = 0
+            let left_sq = 0
+            let j = 0
+            while (j + 1) < n bounded 1000000:
+                let lab = ml_tree_pair_label(((ordered)[j] otherwise []))
+                left_sum += lab
+                left_sq += (lab * lab)
+                let v = ml_tree_pair_value(((ordered)[j] otherwise []))
+                let next = ml_tree_pair_value(((ordered)[(j + 1)] otherwise []))
+                if next > v:
+                    let nl = (j + 1)
+                    let nr = (n - nl)
+                    if (nl >= min_samples) and (nr >= min_samples):
+                        let ml = ((left_sum / nl) otherwise 0)
+                        let mr = (((total_sum - left_sum) / nr) otherwise 0)
+                        let il = (((left_sq / nl) otherwise 0) - (ml * ml))
+                        let ir = ((((total_sq - left_sq) / nr) otherwise 0) - (mr * mr))
+                        let gain = (parent - ((((nl * il) + (nr * ir)) / n) otherwise 0))
+                        if gain > best_gain:
+                            best_gain = gain
+                            best_c = c
+                            best_t = (((v + next) / 2) otherwise 0)
+                j += 1
+        else:
+            let labels = []
+            let counts = []
+            for p in ordered:
+                let lab = ml_tree_pair_label(p)
+                let at = ml_tree_label_index(labels, lab)
+                if at < 0:
+                    labels += [lab]
+                    counts += [1]
+                else:
+                    counts = vector_set(counts, at, (((counts)[at] otherwise 0) + 1))
+            let classes = len(labels)
+            let total_sq = 0
+            for k in counts:
+                total_sq += (k * k)
+            let left_counts = []
+            let z = 0
+            while z < classes bounded 1000000:
+                left_counts += [0]
+                z += 1
+            let left_sq = 0
+            let dot = 0
+            let j2 = 0
+            while (j2 + 1) < n bounded 1000000:
+                let lab2 = ml_tree_pair_label(((ordered)[j2] otherwise []))
+                let at2 = ml_tree_label_index(labels, lab2)
+                let lc = ((left_counts)[at2] otherwise 0)
+                left_counts = vector_set(left_counts, at2, (lc + 1))
+                left_sq += ((2 * lc) + 1)
+                dot += ((counts)[at2] otherwise 0)
+                let v2 = ml_tree_pair_value(((ordered)[j2] otherwise []))
+                let nxt = ml_tree_pair_value(((ordered)[(j2 + 1)] otherwise []))
+                if nxt > v2:
+                    let nl2 = (j2 + 1)
+                    let nr2 = (n - nl2)
+                    if (nl2 >= min_samples) and (nr2 >= min_samples):
+                        let right_sq = (total_sq - (2 * dot) + left_sq)
+                        let il2 = (1 - ((left_sq / (nl2 * nl2)) otherwise 0))
+                        let ir2 = (1 - ((right_sq / (nr2 * nr2)) otherwise 0))
+                        let gain2 = (parent - ((((nl2 * il2) + (nr2 * ir2)) / n) otherwise 0))
+                        if gain2 > best_gain:
+                            best_gain = gain2
+                            best_c = c
+                            best_t = (((v2 + nxt) / 2) otherwise 0)
+                j2 += 1
+    return [best_c, best_t, best_gain]
 
 action ml_tree_build(x, y, indices, depth, p: TreeParams, node_seed) -> list:
     recursion bounded 200
@@ -1040,27 +1127,10 @@ action ml_tree_build(x, y, indices, depth, p: TreeParams, node_seed) -> list:
         return leaf_node
     let parent = ml_tree_impurity(y, indices, (p).task)
     let features = ml_tree_feature_subset(ml_cols(x), (p).mtry, node_seed)
-    let best_gain = 0
-    let best_c = (0 - 1)
-    let best_t = 0
-    for c in features:
-        let raw = []
-        for idx in indices:
-            raw += [ml_cell(x, idx, c)]
-        let ordered = ml_tree_sorted(raw)
-        let m = len(ordered)
-        let j = 0
-        while (j + 1) < m bounded 1000000:
-            let a = ((ordered)[j] otherwise 0)
-            let b = ((ordered)[(j + 1)] otherwise 0)
-            if b > a:
-                let t = (((a + b) / 2) otherwise 0)
-                let gain = ml_tree_split_gain(x, y, indices, c, t, parent, (p).task, (p).min_samples)
-                if gain > best_gain:
-                    best_gain = gain
-                    best_c = c
-                    best_t = t
-            j += 1
+    let split = ml_tree_best_split(x, y, indices, features, parent, (p).task, (p).min_samples)
+    let best_gain = ((split)[2] otherwise 0)
+    let best_c = ((split)[0] otherwise (0 - 1))
+    let best_t = ((split)[1] otherwise 0)
     if best_c < 0:
         return leaf_node
     if not (best_gain > 0.000000000001):
