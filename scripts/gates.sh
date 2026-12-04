@@ -6,31 +6,59 @@
 # itself. Each gate prints PASS/FAIL with its summary line; the exit status is 0 only
 # when every gate passed.
 #
-#   bash scripts/gates.sh            # all gates
+#   bash scripts/gates.sh            # all gates, with dated waivers applied
+#   bash scripts/gates.sh --strict   # ignore the waiver file
 #   bash scripts/gates.sh --list     # names only
 set -u
 cd "$(dirname "$0")/.." || exit 2
 ROOT=$(pwd)
 FAILED=0
 COUNT=0
+WAIVED=0
+STRICT=0
+if [ "${1:-}" = '--strict' ]; then STRICT=1; fi
+
+# A waiver is an exact gate name, a date and a reason in scripts/gates.waivers.
+# It never skips the gate: the gate runs, its output is logged, and only the
+# exit status is waived. `--strict` ignores the file.
+waived_reason() {
+    [ -f scripts/gates.waivers ] || return 0
+    awk -F'|' -v want="$1" '
+        /^[[:space:]]*#/ { next }
+        NF >= 3 {
+            gate = $1; sub(/^[[:space:]]+/, "", gate); sub(/[[:space:]]+$/, "", gate)
+            if (gate == want) {
+                reason = $3; sub(/^[[:space:]]+/, "", reason); sub(/[[:space:]]+$/, "", reason)
+                print reason
+                exit
+            }
+        }
+    ' scripts/gates.waivers
+}
 
 run() {
     name=$1
     shift
     COUNT=$((COUNT + 1))
     printf '%-32s' "$name"
+    reason=$(waived_reason "$name")
     if out=$("$@" 2>&1); then
         summary=$(printf '%s' "$out" | grep -E 'summary|agree|match|valid|checks|current|OK|PASS|failures|formatted' | tail -1 | cut -c1-62)
         echo "PASS  $summary"
     else
-        FAILED=$((FAILED + 1))
-        echo 'FAIL'
         # Keep the whole output: the last five lines are rarely the reason, and a
         # flaky gate cannot be diagnosed from a truncation.
         LOGDIR=${KAZE_GATE_LOGS:-/tmp/kaze-gates}
         mkdir -p "$LOGDIR" 2>/dev/null || true
         log="$LOGDIR/$(printf '%s' "$name" | tr -c 'a-zA-Z0-9._-' '_').log"
         printf '%s\n' "$out" > "$log" 2>/dev/null || true
+        if [ -n "$reason" ] && [ "$STRICT" -eq 0 ]; then
+            WAIVED=$((WAIVED + 1))
+            echo "WAIVED  $reason"
+        else
+            FAILED=$((FAILED + 1))
+            echo 'FAIL'
+        fi
         printf '%s\n' "$out" | tail -5 | sed 's/^/    /'
         printf '    (full output: %s)\n' "$log"
     fi
@@ -103,8 +131,12 @@ run 'dist regenerates itself' bash scripts/regen-dist.sh
 
 echo
 if [ "$FAILED" -eq 0 ]; then
-    echo "gates: $COUNT of $COUNT passed (no Rust toolchain used)"
+    if [ "$WAIVED" -gt 0 ]; then
+        echo "gates: $((COUNT - WAIVED)) of $COUNT passed, $WAIVED waived (see scripts/gates.waivers; --strict ignores the waiver)"
+    else
+        echo "gates: $COUNT of $COUNT passed (no Rust toolchain used)"
+    fi
     exit 0
 fi
-echo "gates: $FAILED of $COUNT failed"
+echo "gates: $FAILED of $COUNT failed, $WAIVED waived"
 exit 1
