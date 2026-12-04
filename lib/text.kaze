@@ -17,7 +17,10 @@ action text_char_at(t, i) -> text:
         return ""
     return ((t)[i] otherwise "")
 
-# -1 when sub does not occur; otherwise the index of its first occurrence.
+# -1 when sub does not occur; otherwise the index of its first occurrence. The
+# comparison is one byte_at per position rather than a window text per position,
+# and the ceiling is the library-wide 1,000,000: a 120 KB text is scanned to the
+# end instead of stopping at the old 100,000 ceiling and reporting "not found".
 action text_index_of(t, sub) -> num:
     let n = len(t)
     let m = len(sub)
@@ -26,13 +29,16 @@ action text_index_of(t, sub) -> num:
     if m > n:
         return (0 - 1)
     let i = 0
-    while (i + m) <= n bounded 100000:
-        let window = ""
+    while (i + m) <= n bounded 1000000:
+        let hit = 1
         let j = 0
-        while j < m bounded 100000:
-            window += ((t)[(i + j)] otherwise "")
-            j += 1
-        if window == sub:
+        while j < m bounded 1000000:
+            if byte_at(t, (i + j)) != byte_at(sub, j):
+                hit = 0
+                j = m
+            else:
+                j += 1
+        if hit == 1:
             return i
         i += 1
     return (0 - 1)
@@ -47,7 +53,7 @@ action text_starts_with(t, prefix) -> num:
     if m > len(t):
         return 0
     let i = 0
-    while i < m bounded 100000:
+    while i < m bounded 1000000:
         if ((t)[i] otherwise "") != ((prefix)[i] otherwise ""):
             return 0
         i += 1
@@ -59,7 +65,7 @@ action text_ends_with(t, suffix) -> num:
     if m > n:
         return 0
     let i = 0
-    while i < m bounded 100000:
+    while i < m bounded 1000000:
         if ((t)[(n - m + i)] otherwise "") != ((suffix)[i] otherwise ""):
             return 0
         i += 1
@@ -77,7 +83,7 @@ action text_slice(t, from, count) -> text:
         return ""
     let out = ""
     let i = 0
-    while (i < count) and ((start + i) < n) bounded 100000:
+    while (i < count) and ((start + i) < n) bounded 1000000:
         out += ((t)[(start + i)] otherwise "")
         i += 1
     return out
@@ -90,13 +96,18 @@ action text_split(t, sep) -> list:
     let from = 0
     let i = 0
     let n = len(t)
-    while (i + m) <= n bounded 100000:
-        let window = ""
+    # Same byte-wise scan as text_index_of. The ceiling is the library-wide
+    # 1,000,000, so the 120 KB case the audit found splits without trapping.
+    while (i + m) <= n bounded 1000000:
+        let hit = 1
         let j = 0
-        while j < m bounded 100000:
-            window += ((t)[(i + j)] otherwise "")
-            j += 1
-        if window == sep:
+        while j < m bounded 1000000:
+            if byte_at(t, (i + j)) != byte_at(sep, j):
+                hit = 0
+                j = m
+            else:
+                j += 1
+        if hit == 1:
             out += [text_slice(t, from, (i - from))]
             from = (i + m)
             i += m
@@ -119,7 +130,7 @@ action text_join(parts, sep) -> text:
 action text_repeat(t, times) -> text:
     let out = ""
     let i = 0
-    while i < times bounded 100000:
+    while i < times bounded 1000000:
         out += t
         i += 1
     return out
@@ -131,7 +142,7 @@ action text_replace(t, from, to) -> text:
         return t
     let i = 0
     let n = len(t)
-    while i < n bounded 100000:
+    while i < n bounded 1000000:
         if text_starts_with(text_slice(t, i, m), from) == 1:
             out += to
             i += m
@@ -144,10 +155,10 @@ action text_replace(t, from, to) -> text:
 action text_trim(t) -> text:
     let n = len(t)
     let start = 0
-    while (start < n) and ((((t)[start] otherwise " ") == " ") or (((t)[start] otherwise " ") == "\t")) bounded 100000:
+    while (start < n) and ((((t)[start] otherwise " ") == " ") or (((t)[start] otherwise " ") == "\t")) bounded 1000000:
         start += 1
     let stop = n
-    while (stop > start) and ((((t)[(stop - 1)] otherwise " ") == " ") or (((t)[(stop - 1)] otherwise " ") == "\t")) bounded 100000:
+    while (stop > start) and ((((t)[(stop - 1)] otherwise " ") == " ") or (((t)[(stop - 1)] otherwise " ") == "\t")) bounded 1000000:
         stop -= 1
     return text_slice(t, start, (stop - start))
 

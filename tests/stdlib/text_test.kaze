@@ -97,6 +97,14 @@ action main() -> num:
     failures = check("split round-trips through join", (text_join(text_split("a,b,,c", ","), ",") == "a,b,,c"), failures)
     failures = check("split with no match is one part", (len(text_split("abc", ",")) == 1), failures)
     failures = check("split with an empty separator is the whole text", ((len(text_split("abc", "")) == 1) and (((text_split("abc", ""))[0] otherwise "?") == "abc")), failures)
+    # A 120 KB text is the case the old 100,000 ceiling reported as "not found"
+    # or trapped on. The scan now reaches the end and the needle at the end is
+    # found; a miss is still a clean -1 after the whole text was examined.
+    let big = (text_repeat("a", 120000) + "needle")
+    failures = check("index_of scans a 120 KB text to its end", (text_index_of(big, "needle") == 120000), failures)
+    failures = check("index_of reports a 120 KB miss after scanning it", (text_index_of(big, "missing") == (0 - 1)), failures)
+    let big_parts = text_split(big, "needle")
+    failures = check("split handles the same 120 KB text", ((len(big_parts) == 2) and (((big_parts)[1] otherwise "?") == "")), failures)
     failures = check("join inserts the separator", ((text_join(["x", "y", "z"], "-") == "x-y-z") and (text_join([], "-") == "")), failures)
     # ---- transforms -----------------------------------------------------
     failures = check("repeat multiplies", ((text_repeat("ab", 3) == "ababab") and (text_repeat("ab", 0) == "")), failures)
@@ -161,5 +169,5 @@ action main() -> num:
     failures = check("10,000 randomized operations keep text and model in step", (mismatches == 0), failures)
     failures = check("the final text equals the model", (s == model_text(model)), failures)
     if failures == 0:
-        log.info("OK text: 38 checks")
+        log.info("OK text: 41 checks")
     return failures
