@@ -88,8 +88,12 @@ action text_slice(t, from, count) -> text:
         i += 1
     return out
 
+# No ensure here: splitting always returns at least one part, but the linear
+# verifier marks a list written inside a bounded loop unknown, so it cannot prove
+# the final unconditional append. The routine is in the dated ensure waiver
+# (scripts/ensure-baseline.txt) rather than carrying a postcondition the verifier
+# would reject.
 action text_split(t, sep) -> list:
-    ensure len(result) >= 1
     let out = []
     let m = len(sep)
     if m == 0:

@@ -131,8 +131,12 @@ action ml_lcg_unit(state) -> num:
 action ml_permutation_max() -> num:
     return 20000
 
+# No ensure here: list_shuffle copies and returns a list of the same length, but
+# the verifier has no length-preservation rule for it and the loop behind the
+# count cap is opaque to the linear fragment. The routine stays in the dated
+# ensure waiver (scripts/ensure-baseline.txt) rather than claiming a bound the
+# verifier cannot check.
 action ml_permutation(n, seed) -> list:
-    ensure len(result) <= 20000
     let count = floor(n)
     if count < 0:
         count = 0

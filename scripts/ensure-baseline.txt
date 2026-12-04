@@ -1,6 +1,6 @@
 # ensure-baseline.txt -- routines returning a record or list
 # without an ensure clause, frozen on 2026-12-04.
-# Reason: A-6: freeze the legacy record/list routines; every new one must carry an ensure. Wave 6 re-freeze: qbe_single_func deleted (BE2-F-16); regex_search_from from Wave 5 was never frozen (LIB1-F-15)
+# Reason: A-6 Wave 6 re-freeze plus two dated waivers. text_split and ml_permutation return to the legacy list/record waiver because the Phase 16 linear verifier cannot prove a list length across a bounded loop (text_split) or through list_shuffle (ml_permutation); A-6 allows a dated waiver rather than an unprovable contract. qbe_single_func was deleted (BE2-F-16) and regex_search_from was added (LIB1-F-15) in the same re-freeze.
 # Format: <path>::<routine>. Remove an entry when the routine gains an ensure.
 compiler/ast.kaze::use_symbols
 compiler/ast.kaze::with_pub
@@ -357,6 +357,7 @@ lib/ml.kaze::ml_gd_least_squares
 lib/ml.kaze::ml_lcg_vector
 lib/ml.kaze::ml_matvec
 lib/ml.kaze::ml_orthogonalize
+lib/ml.kaze::ml_permutation
 lib/ml.kaze::ml_row_at
 lib/ml.kaze::ml_set_cell
 lib/ml.kaze::ml_solve_normal
@@ -494,6 +495,7 @@ lib/systick.kaze::systick_init
 lib/systick.kaze::systick_poll
 lib/systick.kaze::systick_spin_ns
 lib/systick.kaze::systick_spin_us
+lib/text.kaze::text_split
 lib/time.kaze::time_civil_from_days
 lib/uart.kaze::uart_bus
 lib/uart.kaze::uart_dma_send
