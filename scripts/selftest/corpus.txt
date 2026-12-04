@@ -40,6 +40,7 @@ tests/fixtures/strict/field_dynamic_set.kaze
 tests/fixtures/strict/field_otherwise_ok.kaze
 tests/fixtures/strict/for_each_list_value_ok.kaze
 tests/fixtures/strict/for_each_literal_ok.kaze
+tests/fixtures/strict/for_each_text_ok.kaze
 tests/fixtures/strict/index_const_in_range_ok.kaze
 tests/fixtures/strict/index_const_nested_ok.kaze
 tests/fixtures/strict/index_const_oob.kaze

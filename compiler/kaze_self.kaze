@@ -13962,6 +13962,19 @@ action emit_c_stmt_inner(stmt: AstNode, ind, fx: EmitFx):
         for s in (body).children:
             out += emit_c_stmt(s, (ind + "            "), fx)
         out = (out + ind + "        }\n")
+        out = (out + ind + "    } else if (_iter_target.kind == KZ_VAL_STR) {\n")
+        out = (out + ind + "        /* Text is bytes with a length in this language, so a\n")
+        out = (out + ind + "           for-each yields one one-byte text per byte, exactly as\n")
+        out = (out + ind + "           indexing the text does. */\n")
+        out = (out + ind + "        size_t _len = _iter_target.as.str.len;\n")
+        out = (out + ind + "        for (size_t _i = 0; _i < _len; _i++) {\n")
+        if (fx).fiber == 1:
+            out = (out + ind + "            " + sanitize_c_id((stmt).name) + " = kz_index(_iter_target, kz_num((double)_i));\n")
+        else:
+            out = (out + ind + "            KzValue " + sanitize_c_id((stmt).name) + " = kz_index(_iter_target, kz_num((double)_i));\n")
+        for s in (body).children:
+            out += emit_c_stmt(s, (ind + "            "), fx)
+        out = (out + ind + "        }\n")
         out = (out + ind + "    }\n")
         out = (out + ind + "}\n")
         return out

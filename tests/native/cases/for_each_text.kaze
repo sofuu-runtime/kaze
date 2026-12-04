@@ -1,0 +1,17 @@
+# Text is bytes with a length: a for-each over text yields one one-byte text
+# per byte, the same answer indexing gives. A list loop in the same program
+# must keep iterating values.
+action main() -> num:
+    let n = 0
+    let seen = ""
+    for c in "abcd":
+        n += 1
+        seen += c
+    if seen != "abcd":
+        return 90
+    let total = 0
+    for v in [3, 4, 5]:
+        total += v
+    if total != 12:
+        return 91
+    return ((n * 10) + (total / 12))

@@ -288,13 +288,26 @@ int kz_nv_truthy(KzNv *v)
 
 int64_t kz_nv_iter_len(KzNv *v)
 {
-    return (v != NULL && v->kind == 4) ? (int64_t)v->len : 0;
+    if (v == NULL) return 0;
+    if (v->kind == 4) return (int64_t)v->len;
+    /* Text is bytes with a length: a for-each yields one one-byte text per
+       byte, matching indexing in both emitters. */
+    if (v->kind == 3 && v->str != NULL) return (int64_t)v->len;
+    return 0;
 }
 
 KzNv *kz_nv_iter_at(KzNv *v, int64_t i)
 {
-    if (v == NULL || v->kind != 4 || i < 0 || (size_t)i >= v->len) return kz_nv_nil();
-    return v->items[i] != NULL ? v->items[i] : kz_nv_nil();
+    if (v == NULL || i < 0) return kz_nv_nil();
+    if (v->kind == 4) {
+        if ((size_t)i >= v->len) return kz_nv_nil();
+        return v->items[i] != NULL ? v->items[i] : kz_nv_nil();
+    }
+    if (v->kind == 3 && v->str != NULL) {
+        if ((size_t)i >= v->len) return kz_nv_nil();
+        return kz_nv_str_n(v->str + i, 1);
+    }
+    return kz_nv_nil();
 }
 
 KzNv *kz_nv_index(KzNv *coll, double idx)

@@ -100,12 +100,23 @@ for src in "$ROOT"/tests/native/cases/*.kaze; do
     fi
     "$TMP/$name.c99" ${case_args[@]+"${case_args[@]}"} >"$cout" 2>"$cerr"
     crc=$?
-    if [ "$nrc" -eq "$crc" ] && cmp -s "$nout" "$cout" && cmp -s "$nerr" "$cerr"; then
+    # A case may carry a golden stdout in <name>.out. Without one the two
+    # backends are only compared with each other, which cannot catch a defect
+    # they share (for-each over text iterated nothing in both emitters).
+    golden_ok=1
+    if [ -f "${src%.kaze}.out" ] && ! cmp -s "$cout" "${src%.kaze}.out"; then
+        golden_ok=0
+    fi
+    if [ "$golden_ok" -eq 1 ] && [ "$nrc" -eq "$crc" ] && cmp -s "$nout" "$cout" && cmp -s "$nerr" "$cerr"; then
         passed=$((passed + 1))
         printf 'PASS        %-22s rc=%d\n' "$name" "$nrc"
     else
         failed=$((failed + 1))
         printf 'FAIL        %-22s native rc=%d c99 rc=%d\n' "$name" "$nrc" "$crc"
+        if [ "$golden_ok" -eq 0 ]; then
+            printf '    stdout differs from %s\n' "$(basename "${src%.kaze}.out")"
+            diff -u "${src%.kaze}.out" "$cout" | sed 's/^/    /' | head -12
+        fi
         diff -u "$cout" "$nout" | sed 's/^/    /' | head -12
         diff -u "$cerr" "$nerr" | sed 's/^/    /' | head -12
     fi
