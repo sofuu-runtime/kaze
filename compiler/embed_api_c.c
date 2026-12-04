@@ -214,7 +214,8 @@ void kz_embed_compiler_free(kz_compiler_t *c)
     free(c);
 }
 
-kz_embed_result_t kz_embed_check(kz_compiler_t *c, const char *src, size_t len)
+static kz_embed_result_t kz_embed_check_at(kz_compiler_t *c, const char *src, size_t len,
+                                           const char *path)
 {
     kz_embed_saved_t saved;
     char *copy;
@@ -228,6 +229,11 @@ kz_embed_result_t kz_embed_check(kz_compiler_t *c, const char *src, size_t len)
         return kz_embed_empty("E_KAZE_MEMORY");
     }
     kz_embed_enter(c, &saved);
+    /* The buffer entry has no path, so the compiler must leave the module DAG
+       alone. The path entry sets it after enter resets file-scope state. */
+    if (path != NULL) {
+        snprintf(kz_source_path_buf, sizeof kz_source_path_buf, "%s", path);
+    }
     v = kaze_fn_api_check(kz_str(copy));
     ok = (v.kind == KZ_VAL_STR && v.as.str.len >= 9 &&
           memcmp(v.as.str.data, "check: ok", 9u) == 0);
@@ -238,6 +244,11 @@ kz_embed_result_t kz_embed_check(kz_compiler_t *c, const char *src, size_t len)
         ok = 0;
     }
     return kz_embed_answer(c, ok, "E_KAZE_CHECK");
+}
+
+kz_embed_result_t kz_embed_check(kz_compiler_t *c, const char *src, size_t len)
+{
+    return kz_embed_check_at(c, src, len, NULL);
 }
 
 kz_embed_result_t kz_embed_check_path(kz_compiler_t *c, const char *path, size_t len)
@@ -280,10 +291,10 @@ kz_embed_result_t kz_embed_check_path(kz_compiler_t *c, const char *path, size_t
         return kz_embed_empty("E_KAZE_IO");
     }
     fclose(f);
-    free(copy);
     text[n] = 0;
-    result = kz_embed_check(c, text, (size_t)n);
+    result = kz_embed_check_at(c, text, (size_t)n, copy);
     free(text);
+    free(copy);
     return result;
 }
 
