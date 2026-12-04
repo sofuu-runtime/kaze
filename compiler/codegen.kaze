@@ -2585,13 +2585,13 @@ action emit_c_test_entry(items):
             # A test may fail by returning a false value without trapping. The
             # result is the assertion, so a non-nil, non-true result is a failed
             # test; a test that calls exit_code(n) also carries its status out.
-            out = (out + "    {\n")
+            out += "    {\n"
             out = (out + "        KzValue _kz_test_result = kaze_fn_" + sanitize_c_id((item).name) + "();\n")
-            out = (out + "        if ((_kz_test_result.kind != KZ_VAL_NIL) && (kz_is_truthy(_kz_test_result) == 0)) {\n")
+            out += "        if ((_kz_test_result.kind != KZ_VAL_NIL) && (kz_is_truthy(_kz_test_result) == 0)) {\n"
             out = (out + "            fprintf(stderr, \"FAIL  %s: the test returned a false result\\n\", " + escape_c_str((item).val_str) + ");\n")
-            out = (out + "            return 1;\n")
-            out = (out + "        }\n")
-            out = (out + "    }\n")
+            out += "            return 1;\n"
+            out += "        }\n"
+            out += "    }\n"
     out += "    return kz_exit_status();\n"
     out += "}\n"
     return out

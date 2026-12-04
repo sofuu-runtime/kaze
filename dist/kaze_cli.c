@@ -2452,7 +2452,8 @@ static int cmd_compile_like(const char *command, int argc, char **argv) {
     /* emit-qbe carries lowering diagnostics in the output stream (there is no
      * separate stderr channel through the embedded compiler). A caller that
      * treats any output as IL must also see a failing status. */
-    if (strcmp(command, "emit-qbe") == 0 && compiler_rc != 0) {
+    if ((strcmp(command, "emit-qbe") == 0 || strcmp(command, "to-human") == 0) &&
+        compiler_rc != 0) {
         buf_free(&out);
         return compiler_rc == KAZE_EXIT_USAGE ? KAZE_EXIT_USAGE : KAZE_EXIT_DIAG;
     }
@@ -3170,6 +3171,7 @@ static int cmd_fmt(int argc, char **argv) {
         av[3] = NULL;
         buf_init(&out);
         if (run_compiler(av, &out) != 0) {
+            if (out.data != NULL && out.len > 0) fwrite(out.data, 1, out.len, stderr);
             fputs("kaze fmt: the compiler failed\n", stderr);
             buf_free(&out);
             bad = 1;

@@ -6456,9 +6456,14 @@ action m2_lex(src):
                         line += 1
                     text += d
                     i += 1
-            let acc_s = m2_lex_push(toks, block, make_node("S", "", text, 0, [], start_line))
-            toks = ((acc_s)[0] otherwise [])
-            block = ((acc_s)[1] otherwise [])
+            if closed == 0:
+                let acc_e = m2_lex_push(toks, block, make_node("ERR", "", "a quoted string is not closed", 0, [], start_line))
+                toks = ((acc_e)[0] otherwise [])
+                block = ((acc_e)[1] otherwise [])
+            else:
+                let acc_s = m2_lex_push(toks, block, make_node("S", "", text, 0, [], start_line))
+                toks = ((acc_s)[0] otherwise [])
+                block = ((acc_s)[1] otherwise [])
         else:
             let start = i
             let text = ""
@@ -6497,6 +6502,75 @@ action m2_read(toks, pos):
                     q += 1
         return [make_node("L", "", "", 0, kids, (t).line), q]
     return [t, (pos + 1)]
+
+# A plain substring search, used to carry an emitter refusal from deep in the
+# recursive text builder to the one place that can turn it into a diagnostic.
+action m2_find_text(s: text, needle: text) -> num:
+    let n = len(s)
+    let m = len(needle)
+    if m == 0:
+        return 0
+    if m > n:
+        return (0 - 1)
+    let i = 0
+    while i <= (n - m) bounded 1000000:
+        let j = 0
+        let same = 1
+        while (j < m) and (same == 1) bounded 1000000:
+            if ((s)[(i + j)] otherwise "") != ((needle)[j] otherwise ""):
+                same = 0
+            j += 1
+        if same == 1:
+            return i
+        i += 1
+    return (0 - 1)
+
+# Refuse malformed machine text before lowering it. A balanced root whose head
+# is `kaze` is the one shape both machine formats share; anything else would
+# otherwise lower to a partial or empty program and exit 0.
+action m2_validate(toks) -> text:
+    let n = len(toks)
+    if n == 0:
+        return "the machine source is empty"
+    if (node_at(toks, 0)).kind != "LP":
+        return "the machine source must start with '('"
+    let depth = 0
+    let i = 0
+    while i < n bounded 1000000:
+        let k = (node_at(toks, i)).kind
+        if k == "ERR":
+            return (node_at(toks, i)).val_str
+        if k == "LP":
+            depth += 1
+        elif k == "RP":
+            depth -= 1
+            if depth < 0:
+                return "a ')' closes a form that was never opened"
+        i += 1
+    if depth > 0:
+        return "the machine source ends inside a form"
+    let r = m2_read(toks, 0)
+    let root = (r)[0]
+    if (root).kind != "L":
+        return "the root is not a form"
+    if m2_head(root) != "kaze":
+        return "the root form must be (kaze ...)"
+    if (r)[1] != n:
+        return "text follows the root form"
+    return ""
+
+action m2_marker_line(s: text) -> text:
+    let at = m2_find_text(s, (character(1) + "E_KAZE_MACHINE_UNSUPPORTED"))
+    if at < 0:
+        return "E_KAZE_MACHINE_UNSUPPORTED"
+    let start = at
+    while (start > 0) and (((s)[(start - 1)] otherwise "") != "\n") bounded 1000000:
+        start -= 1
+    let stop = at
+    let n = len(s)
+    while (stop < n) and (((s)[stop] otherwise "") != "\n") bounded 1000000:
+        stop += 1
+    return m2_slice(s, start, stop)
 
 action m2_head(form: AstNode):
     let kids = (form).children
@@ -7601,6 +7675,10 @@ action lower_program2(root: AstNode):
 action parse_machine(src):
     recursion bounded 240
     let tokens = m2_lex(src)
+    let problem = m2_validate(tokens)
+    if problem != "":
+        let status = exit_code(1)
+        return make_program([], [], [make_node("UNKNOWN_ITEM", "machine", ("E_KAZE_MACHINE_PARSE: " + problem), 0, [], 1)], [])
     let r = m2_read(tokens, 0)
     let root = (r)[0]
     let first = m2_arg(root, 0)
@@ -8214,8 +8292,8 @@ action emit_expr_human(e: AstNode):
     if k == "JOIN":
         return ("join " + emit_expr_human(child_at(e, 0)))
     if k == "UNKNOWN":
-        return "# the machine reader could not lower an expression here\n    guard false"
-    return "0"
+        return (character(1) + "E_KAZE_MACHINE_UNSUPPORTED at line " + (e).line)
+    return (character(1) + "E_KAZE_MACHINE_UNSUPPORTED: expression kind " + k + " at line " + (e).line)
 
 action emit_stmts_human(stmts, depth, ctx: FmtCtx):
     recursion bounded 200
@@ -8387,8 +8465,8 @@ action emit_stmt_human(s: AstNode, depth, ctx: FmtCtx):
     if k == "SEND":
         return (led + ind + "send " + emit_expr_human(child_at(s, 0)) + " to " + emit_expr_human(child_at(s, 1)) + tc + "\n")
     if k == "UNKNOWN":
-        return (led + ind + "# unreadable statement\n" + ind + "guard false\n")
-    return (led + ind + "guard false\n")
+        return (led + character(1) + "E_KAZE_MACHINE_UNSUPPORTED: unreadable statement at line " + (s).line + "\n")
+    return (led + character(1) + "E_KAZE_MACHINE_UNSUPPORTED: statement kind " + k + " at line " + (s).line + "\n")
 
 action emit_params_human(item: AstNode):
     let params = child_at(item, 0)
@@ -8498,6 +8576,12 @@ action emit_human_ctx(prog: AstNode, ctx: FmtCtx):
         out += emit_item_human(item, 0, ctx)
         first_item = 0
     out += emit_tail_comments(ctx)
+    # A fallback deep in the expression or statement writer leaves this marker
+    # in place of syntax. Refuse the whole conversion instead of printing a
+    # placeholder that cannot be parsed back.
+    if m2_find_text(out, (character(1) + "E_KAZE_MACHINE_UNSUPPORTED")) >= 0:
+        let status = exit_code(1)
+        return (m2_marker_line(out) + "\n")
     # The host prints the returned text with a newline. Trim the formatter's
     # own final newline so `kaze fmt` output ends with exactly one.
 
@@ -8507,7 +8591,17 @@ action emit_human_ctx(prog: AstNode, ctx: FmtCtx):
         return _kzret20
     return out
 
+action machine_parse_error(prog: AstNode) -> text:
+    for item in program_items(prog):
+        if ((item).kind == "UNKNOWN_ITEM") and (m2_find_text((item).val_str, "E_KAZE_MACHINE_PARSE") == 0):
+            return ((item).val_str + "\n")
+    return ""
+
 action emit_human(prog: AstNode):
+    let problem = machine_parse_error(prog)
+    if problem != "":
+        let status = exit_code(1)
+        return problem
     return emit_human_ctx(prog, empty_fmt_ctx())
 
 action group_lead_line(group: AstNode):
@@ -8552,9 +8646,9 @@ action is_machine_source(src):
     let found = 0
     while (i < len) and (looking == 1) bounded 1000000:
         let c = ((src)[i] otherwise "x")
-        if (c == " ") or (c == "\n") or (c == "\t"):
+        if (c == " ") or (c == "\n") or (c == "\t") or (c == character(13)):
             i += 1
-        elif c == "#":
+        elif (c == "#") or (c == ";"):
             while (i < len) and (((src)[i] otherwise "x") != "\n") bounded 1000000:
                 i += 1
         else:
@@ -14176,13 +14270,13 @@ action emit_c_test_entry(items):
             # A test may fail by returning a false value without trapping. The
             # result is the assertion, so a non-nil, non-true result is a failed
             # test; a test that calls exit_code(n) also carries its status out.
-            out = (out + "    {\n")
+            out += "    {\n"
             out = (out + "        KzValue _kz_test_result = kaze_fn_" + sanitize_c_id((item).name) + "();\n")
-            out = (out + "        if ((_kz_test_result.kind != KZ_VAL_NIL) && (kz_is_truthy(_kz_test_result) == 0)) {\n")
+            out += "        if ((_kz_test_result.kind != KZ_VAL_NIL) && (kz_is_truthy(_kz_test_result) == 0)) {\n"
             out = (out + "            fprintf(stderr, \"FAIL  %s: the test returned a false result\\n\", " + escape_c_str((item).val_str) + ");\n")
-            out = (out + "            return 1;\n")
-            out = (out + "        }\n")
-            out = (out + "    }\n")
+            out += "            return 1;\n"
+            out += "        }\n"
+            out += "    }\n"
     out += "    return kz_exit_status();\n"
     out += "}\n"
     return out
