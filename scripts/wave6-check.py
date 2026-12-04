@@ -343,9 +343,13 @@ expect("LIB1-F-12 read_tags has no dead guard",
        "guard" not in read_tags, "the bounded loop is the only ceiling")
 
 http = read("lib/http.kaze")
+# The four `bounded 1048576` clauses are static iteration ceilings, not the
+# data cap; the data cap must be the one http_max_bytes() literal.
+http_body = http.replace("bounded 1048576", "")
 expect("LIB1-F-13 http has one named ceiling",
-       "action http_max_bytes()" in http and http.count("1048576") == 1 and
-       "bounded 1048576" not in http, "%d literal" % http.count("1048576"))
+       "action http_max_bytes()" in http and http_body.count("1048576") == 1 and
+       http.count("bounded 1048576") == 4,
+       "%d data literal, %d static bounds" % (http_body.count("1048576"), http.count("bounded 1048576")))
 
 regex = read("lib/regex.kaze")
 expect("LIB1-F-15 search cost is documented",

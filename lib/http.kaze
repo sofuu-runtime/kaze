@@ -104,7 +104,7 @@ action http_max_bytes() -> num:
 
 action http_find_char(t: text, ch: text) -> num:
     let i = 0
-    while (i < len(t)) and (i < http_max_bytes()) bounded 100000000000:
+    while (i < len(t)) and (i < http_max_bytes()) bounded 1048576:
         if ((t)[i] otherwise "") == ch:
             return i
         i += 1
@@ -115,7 +115,7 @@ action http_slice(t: text, from: num, to: num) -> text:
     let i = from
     if i < 0:
         i = 0
-    while (i < to) and (i < len(t)) and (i < http_max_bytes()) bounded 100000000000:
+    while (i < to) and (i < len(t)) and (i < http_max_bytes()) bounded 1048576:
         out += ((t)[i] otherwise "")
         i += 1
     return out
@@ -123,7 +123,7 @@ action http_slice(t: text, from: num, to: num) -> text:
 action http_lower(t: text) -> text:
     let out = ""
     let i = 0
-    while (i < len(t)) and (i < http_max_bytes()) bounded 100000000000:
+    while (i < len(t)) and (i < http_max_bytes()) bounded 1048576:
         let c = ((t)[i] otherwise "")
         let b = code(c)
         if (b >= 65) and (b <= 90):
@@ -137,7 +137,7 @@ action http_split_lines(t: text) -> list:
     let out = []
     let line = ""
     let i = 0
-    while (i < len(t)) and (i < http_max_bytes()) bounded 100000000000:
+    while (i < len(t)) and (i < http_max_bytes()) bounded 1048576:
         let c = ((t)[i] otherwise "")
         if c == "\n":
             out += [line]
