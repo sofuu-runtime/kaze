@@ -782,8 +782,10 @@ action bsp_rp2040_clock_init() -> num:
     let locked = rp2040_wait_bit((pll + rp2040_pll_cs()), rp2040_pll_cs_lock())
     if locked == 0:
         return 0
-    # 3. muxes: CLK_REF from XOSC, CLK_SYS from PLL_SYS.
-    mmio_write32((clk + rp2040_clk_ref_ctrl()), rp2040_clk_ref_src_xosc())
+    # 3. muxes: CLK_REF from XOSC, CLK_SYS from PLL_SYS. Both control
+    #    registers carry ENABLE (bit 11): the module's own rule is that a clock
+    #    control register with it clear is not running.
+    mmio_write32((clk + rp2040_clk_ref_ctrl()), (rp2040_clk_ctrl_enable() + rp2040_clk_ref_src_xosc()))
     mmio_write32((clk + rp2040_clk_sys_ctrl()), (rp2040_clk_ctrl_enable() + rp2040_clk_sys_auxsrc_pll_sys()))
     mmio_fence()
     # 4. the frequency comes from the values read back.

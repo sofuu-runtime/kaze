@@ -33,7 +33,7 @@ record PwmPlan:
     arr: number # auto-reload register value: period = (arr + 1) ticks
     ticks: number # arr + 1, kept because duty maths needs the modulus
     hz: number # the frequency the plan actually produces
-    error: number # |hz - wanted|, 0 when the division is exact
+    error: number # |hz - wanted|, 0 when the division is exact, negative when refused
 
 record Pwm:
     base: number # timer base address, supplied by the BSP
@@ -91,8 +91,11 @@ action pwm_abs(x) -> num:
     return x
 
 action pwm_plan(clock_hz, freq_hz) -> PwmPlan:
+    # A non-positive clock or frequency cannot produce a period. The negative
+    # error is the refusal marker: a caller that ignores it would otherwise see
+    # error 0 and believe a zero-tick plan was exact.
     if (clock_hz <= 0) or (freq_hz <= 0):
-        return PwmPlan(psc: 0, arr: 0, ticks: 0, hz: 0, error: 0)
+        return PwmPlan(psc: 0, arr: 0, ticks: 0, hz: 0, error: (0 - 1))
     let total = ((clock_hz / freq_hz) otherwise 0)
     # Smallest prescaler divisor whose tick count fits a 16-bit auto-reload, then a
     # bounded scan towards larger divisors: a larger divisor means fewer ticks, so the
@@ -145,6 +148,11 @@ action pwm_with_enabled(p: Pwm, enabled) -> Pwm:
 # latches the prescaler and auto-reload; CR1 bit 0 starts the counter. The 0x78 / 0x68
 # pair is the field mask and value for OC1M + OC1PE.
 action pwm_setup(p: Pwm) -> Pwm:
+    # A refused plan has fewer than two ticks, so ARR and the compare value
+    # cannot describe a period. Refuse to program it: the channel stays off
+    # instead of starting a one-tick waveform.
+    if (p).ticks < 2:
+        return p
     let base = (p).base
     reg_write(reg_new(base, pwm_off_psc(), 32), (p).psc)
     reg_write(reg_new(base, pwm_off_arr(), 32), (p).arr)

@@ -65,6 +65,11 @@ action main() -> num:
     t = check(t, "and the plan keeps the error small", ((odd).error < 2))
     let bad = pwm_plan(0, 0)
     t = check(t, "a zero clock is refused rather than divided by", ((bad).ticks == 0))
+    t = check(t, "a refused plan carries a negative error", ((bad).error < 0))
+    let badf = pwm_plan(480000000, 0)
+    t = check(t, "a zero frequency is refused too", (((badf).ticks == 0) and ((badf).error < 0)))
+    let refused = pwm_setup(pwm_new(tim, 0, 0))
+    t = check(t, "setup refuses to program a one-tick plan", ((refused).enabled == 0))
     # ---- setup ---------------------------------------------------------
     let pwm = pwm_new(tim, 480000000, 400)
     t = check(t, "the compare register is at the timer base plus 0x34", ((pwm).ccr == 1073741876))
