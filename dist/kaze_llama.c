@@ -78,7 +78,12 @@ static void dump_f32(const char *name, const float *v, int32_t n)
     if (dir == NULL || dir[0] == '\0' || v == NULL || n <= 0) {
         return;
     }
-    (void)snprintf(path, sizeof path, "%s/%s.bin", dir, name);
+    {
+        int written = snprintf(path, sizeof path, "%s/%s.bin", dir, name);
+        if (written < 0 || (size_t)written >= sizeof path) {
+            return;
+        }
+    }
     f = fopen(path, "wb");
     if (f == NULL) {
         return;

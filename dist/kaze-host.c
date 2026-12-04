@@ -904,7 +904,11 @@ static void json_escape_line(char* dst, size_t cap, const char* src) {
  * append wrapped `sizeof body - used` into a huge size - a stack overflow reachable from a
  * document with long identifiers), and leave the compiler child unreaped when a pipe
  * cannot be wrapped. */
-static char lsp_src_path[256];   /* created once by mkstemp, removed at exit */
+/* Created once by mkstemp, rewritten through its descriptor, removed by the
+ * atexit cleanup. It must survive between publishes: the compiler child opens
+ * it by name, so unlinking it after a publish made every later edit read a
+ * missing file and publish zero diagnostics. */
+static char lsp_src_path[256];
 static int lsp_src_fd = -1;
 
 static void lsp_cleanup(void) {
@@ -924,9 +928,9 @@ static void lsp_publish(const char* uri) {
         write_all_fd(lsp_src_fd, lsp_doc, lsp_doc_len) != 0) return;
 
     int out[2];
-    if (pipe(out) != 0) { unlink(src_path); return; }
+    if (pipe(out) != 0) return;
     pid_t pid = fork();
-    if (pid < 0) { close(out[0]); close(out[1]); unlink(src_path); return; }
+    if (pid < 0) { close(out[0]); close(out[1]); return; }
     if (pid == 0) {
         close(out[0]);
         if (dup2(out[1], STDOUT_FILENO) < 0 || dup2(out[1], STDERR_FILENO) < 0) _exit(70);
@@ -939,7 +943,6 @@ static void lsp_publish(const char* uri) {
     if (pipe_out == NULL) {
         close(out[0]);
         { int st0 = 0; (void)waitpid(pid, &st0, 0); }   /* never leave a zombie */
-        unlink(src_path);
         return;
     }
 
@@ -950,7 +953,7 @@ static void lsp_publish(const char* uri) {
     int need = snprintf(body, sizeof body,
                         "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\","
                         "\"params\":{\"uri\":\"%s\",\"diagnostics\":[", safe_uri);
-    if (need < 0 || (size_t)need >= sizeof body) { fclose(pipe_out); unlink(src_path); return; }
+    if (need < 0 || (size_t)need >= sizeof body) { fclose(pipe_out); return; }
     used = (size_t)need;
 
     int count = 0;
@@ -976,7 +979,6 @@ static void lsp_publish(const char* uri) {
     }
     fclose(pipe_out);
     { int st2 = 0; (void)waitpid(pid, &st2, 0); }
-    unlink(src_path);
     if (used + 4 > sizeof body) used = sizeof body - 4;
     snprintf(body + used, sizeof body - used, "]}}");
     lsp_write(body);

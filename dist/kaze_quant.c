@@ -329,15 +329,51 @@ static void q6_k_row(const uint8_t *block, float *out)
     }
 }
 
+/* Fused decode and reduction: the same arithmetic as q6_k_row followed by a
+ * 256-float dot product, without the 1 KiB stack temporary. Each lane keeps
+ * the original accumulation order (positions n..n+31, then the +32, +64 and
+ * +96 groups), so the result is bit-identical to the unfused form. */
 static float q6_k_dot(const uint8_t *block, const float *x)
 {
-    float y[256];
+    const uint8_t *ql = block;
+    const uint8_t *qh = block + 128;
+    const int8_t *sc = (const int8_t *)(block + 192);
+    uint16_t dh;
+    float d;
     float acc = 0.0f;
-    int i;
+    int n;
 
-    q6_k_row(block, y);
-    for (i = 0; i < 256; i++) {
-        acc += y[i] * x[i];
+    memcpy(&dh, block + 208, sizeof dh);
+    d = kaze_f16_to_f32(dh);
+    for (n = 0; n < 256; n += 128) {
+        int l;
+        for (l = 0; l < 32; l++) {
+            int is = l / 16;
+            int8_t q1 = (int8_t)((ql[l] & 0xF) | (((qh[l] >> 0) & 3) << 4)) - 32;
+            float y = d * (float)sc[is + 0] * (float)q1;
+            acc += y * x[n + l];
+        }
+        for (l = 0; l < 32; l++) {
+            int is = l / 16;
+            int8_t q2 = (int8_t)((ql[l + 32] & 0xF) | (((qh[l] >> 2) & 3) << 4)) - 32;
+            float y = d * (float)sc[is + 2] * (float)q2;
+            acc += y * x[n + l + 32];
+        }
+        for (l = 0; l < 32; l++) {
+            int is = l / 16;
+            int8_t q3 = (int8_t)((ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4)) - 32;
+            float y = d * (float)sc[is + 4] * (float)q3;
+            acc += y * x[n + l + 64];
+        }
+        for (l = 0; l < 32; l++) {
+            int is = l / 16;
+            int8_t q4 = (int8_t)((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) - 32;
+            float y = d * (float)sc[is + 6] * (float)q4;
+            acc += y * x[n + l + 96];
+        }
+        ql += 64;
+        qh += 32;
+        sc += 8;
     }
     return acc;
 }
