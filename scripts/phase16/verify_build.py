@@ -19,8 +19,12 @@ import re
 import subprocess
 import sys
 
-def run(cmd, cwd=None, input_text=None):
-    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, input=input_text)
+def run(cmd, cwd=None, input_text=None, extra_env=None):
+    env = None
+    if extra_env:
+        env = dict(os.environ)
+        env.update(extra_env)
+    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, input=input_text, env=env)
 
 HELPERS = """/* --- Phase 16 proof-carrying elision helpers --- */
 /* These bodies omit the boundary branches the verifier proved redundant; the
@@ -52,16 +56,27 @@ KZ_MAYBE_UNUSED static inline bool kz_fb_index_ok_proven(KzValue coll, KzValue i
     (void)coll; (void)idx;
     return true;
 }
+/* The emitter uses an explicit ok-test ternary when both operands are simple
+ * values. When the proof says the divisor cannot be zero, the test is the
+ * branch that disappears; the division itself stays. */
+KZ_MAYBE_UNUSED static inline int kz_div_ok_proven(KzValue a, KzValue b) {
+    (void)a; (void)b;
+    return 1;
+}
+KZ_MAYBE_UNUSED static inline int kz_mod_ok_proven(KzValue a, KzValue b) {
+    (void)a; (void)b;
+    return 1;
+}
 """
 
 OBL = re.compile(r"^obligation (\d+) (\S+) (\S+) (\d+) (\S+)$")
 LINE = re.compile(r"^#line (\d+)")
-CALL = re.compile(r"\bkz_fb_(index(_ok)?|div|mod)\(")
+CALL = re.compile(r"\bkz_(fb_(index(_ok)?|div|mod)|index_ok|div_ok|mod_ok)\(")
 
 def count_sites(c_text):
     n = 0
     for line in c_text.splitlines():
-        if "static inline" in line and "kz_fb_" in line:
+        if "static inline" in line:
             continue
         n += len(CALL.findall(line))
     return n
@@ -73,6 +88,19 @@ def main():
     prog_args = sys.argv[5:]
     os.makedirs(outdir, exist_ok=True)
     name = os.path.splitext(os.path.basename(source))[0]
+
+    # A suite may declare the arena ceiling its contract vectors need, exactly as
+    # stdlib-test.sh reads the same header. The elided binary has to run with the
+    # same allowance as the original or the comparison is not like for like.
+    run_env = {}
+    try:
+        with open(source, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("# arena-max: "):
+                    run_env["KAZE_ARENA_MAX_BYTES"] = line.split(":", 1)[1].strip()
+                    break
+    except OSError:
+        pass
 
     # Semantic cache key: comments and whitespace cannot change the AST hash,
     # so a cosmetic edit reuses the solver verdicts for the same obligations.
@@ -210,8 +238,11 @@ def main():
         if src_line is not None and src_line in elidable:
             line = line.replace("kz_fb_index(", "kz_fb_index_proven(")
             line = line.replace("kz_fb_index_ok(", "kz_fb_index_ok_proven(")
+            line = line.replace("kz_index_ok(", "kz_fb_index_ok_proven(")
             line = line.replace("kz_fb_div(", "kz_fb_div_proven(")
             line = line.replace("kz_fb_mod(", "kz_fb_mod_proven(")
+            line = line.replace("kz_div_ok(", "kz_div_ok_proven(")
+            line = line.replace("kz_mod_ok(", "kz_mod_ok_proven(")
         out_lines.append(line)
     marker = "/* --- Forward Declarations --- */"
     if marker in out_lines:
@@ -235,8 +266,8 @@ def main():
     if build(raw_path, raw_bin).returncode != 0 or build(elided_path, elided_bin).returncode != 0:
         print("verify_build: FAIL (compile)")
         return 1
-    raw_run = run([raw_bin] + prog_args)
-    el_run = run([elided_bin] + prog_args)
+    raw_run = run([raw_bin] + prog_args, extra_env=run_env)
+    el_run = run([elided_bin] + prog_args, extra_env=run_env)
     if raw_run.returncode != 0 or el_run.returncode != 0:
         print("verify_build: FAIL (run)")
         return 1
