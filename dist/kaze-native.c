@@ -317,19 +317,55 @@ static void ensure_runtime_object(char *path, size_t cap)
      * compiler; scripts/build-native.sh normally creates this object. */
     const char *cc = getenv("KAZE_CC");
     if (cc == NULL || cc[0] == '\0') cc = "cc";
-    char src[PATH_MAX], obj[PATH_MAX];
+    char src[PATH_MAX], obj[PATH_MAX], dir[PATH_MAX];
+    char *slash;
+    size_t dlen;
     find_dist("kaze_native_rt.c", src, sizeof src);
     if (!file_exists(src)) {
         fprintf(stderr, "E_KAZE_BACKEND_UNSUPPORTED: kaze_native_rt.c not found\n");
         exit(2);
     }
-    snprintf(obj, sizeof obj, "%s", path);
-    char *argv[] = { (char *)cc, (char *)"-O2", (char *)"-std=c99", (char *)"-w",
-                     (char *)"-c", src, (char *)"-o", obj, NULL };
-    if (run_child(argv) != 0) {
-        fprintf(stderr, "E_KAZE_BACKEND_UNSUPPORTED: cannot build kaze_native_rt.o\n");
+    /* Compile into a private directory beside the destination and rename the
+     * finished object into place. Compiling straight to the shared path meant
+     * another process could link the half-written .o between cc's open and its
+     * last write. */
+    slash = strrchr(path, '/');
+    if (slash == NULL) {
+        dir[0] = '.';
+        dlen = 1u;
+    } else {
+        dlen = (size_t)(slash - path);
+        if (dlen == 0u) {
+            dir[0] = '/';
+            dlen = 1u;
+        } else {
+            memcpy(dir, path, dlen);
+        }
+    }
+    if (dlen + sizeof "/.kaze-native-rt-XXXXXX" > sizeof dir) {
+        fprintf(stderr, "E_KAZE_BACKEND_UNSUPPORTED: runtime object path is too long\n");
         exit(2);
     }
+    snprintf(dir + dlen, sizeof dir - dlen, "/.kaze-native-rt-XXXXXX");
+    if (mkdtemp(dir) == NULL) fail("mkdtemp");
+    snprintf(obj, sizeof obj, "%s/kaze_native_rt.o", dir);
+    {
+        char *argv[] = { (char *)cc, (char *)"-O2", (char *)"-std=c99", (char *)"-w",
+                         (char *)"-c", src, (char *)"-o", obj, NULL };
+        if (run_child(argv) != 0) {
+            unlink(obj);
+            rmdir(dir);
+            fprintf(stderr, "E_KAZE_BACKEND_UNSUPPORTED: cannot build kaze_native_rt.o\n");
+            exit(2);
+        }
+    }
+    if (rename(obj, path) != 0) {
+        unlink(obj);
+        rmdir(dir);
+        fprintf(stderr, "E_KAZE_BACKEND_UNSUPPORTED: cannot install kaze_native_rt.o\n");
+        exit(2);
+    }
+    rmdir(dir);
 }
 
 static int do_emit(const char *source, const char *out_path, const char *target, int stop_at_asm)

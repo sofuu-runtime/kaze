@@ -23,6 +23,10 @@
 
 #define KAZE_GGUF_MAGIC 0x46554747u /* "GGUF" little-endian */
 #define KAZE_GGUF_DEFAULT_ALIGNMENT 32u
+/* The VM JSON reader carries the same ceiling (KZ_MAX_JSON_DEPTH). Metadata is
+ * untrusted input and skip_value recurses once per nested array, so a crafted
+ * 100,000-deep array must be a format error, not a stack overflow. */
+#define KAZE_GGUF_MAX_DEPTH 64u
 
 /* GGUF metadata value types (the on-disk enum). */
 enum {
@@ -167,11 +171,15 @@ static bool rd_str(gguf_reader_t *r, kaze_arena_t *arena, char **out)
     return true;
 }
 
-/* Skip a value of a known type without materialising it. */
-static bool skip_value(gguf_reader_t *r, uint32_t type)
+/* Skip a value of a known type without materialising it. depth counts the open
+ * arrays above this value; past KAZE_GGUF_MAX_DEPTH the file is refused. */
+static bool skip_value(gguf_reader_t *r, uint32_t type, uint32_t depth)
 {
     uint64_t count, i;
 
+    if (depth > KAZE_GGUF_MAX_DEPTH) {
+        return false;
+    }
     switch (type) {
     case KAZE_GGUF_UINT8:
     case KAZE_GGUF_INT8:
@@ -202,7 +210,7 @@ static bool skip_value(gguf_reader_t *r, uint32_t type)
             return false;
         }
         for (i = 0; i < count; i++) {
-            if (!skip_value(r, elem)) {
+            if (!skip_value(r, elem, depth + 1u)) {
                 return false;
             }
         }
@@ -344,7 +352,7 @@ static bool parse_meta_value(gguf_reader_t *r, kaze_arena_t *arena,
             return true;
         }
         for (i = 0; i < count; i++) {
-            if (!skip_value(r, m->elem_type)) {
+            if (!skip_value(r, m->elem_type, 0u)) {
                 return false;
             }
         }
@@ -451,12 +459,20 @@ static bool parse_gguf(kaze_gguf_t *g, kaze_arena_t *arena)
         }
         {
             int64_t step = 1;
+            bool strides_ok = true;
             for (d = (int32_t)ndims - 1; d >= 0; d--) {
                 t->strides[d] = step;
+                if (t->shape[d] != 0 && step > INT64_MAX / t->shape[d]) {
+                    strides_ok = false;
+                    break;
+                }
                 step *= t->shape[d];
             }
+            if (!strides_ok || !kaze_tensor_bytes_checked(t, &t->nbytes)) {
+                gguf_fail("GGUF tensor shape overflows the address space");
+                return false;
+            }
         }
-        t->nbytes = kaze_tensor_bytes(t);
         t->flags = KAZE_TENSOR_FLAG_MMAP;
         t->name = name;
         rel_offsets[k] = offset;
@@ -472,12 +488,21 @@ static bool parse_gguf(kaze_gguf_t *g, kaze_arena_t *arena)
     g->data_offset = data_offset;
     for (k = 0; k < n_tensors; k++) {
         kaze_tensor_t *t = &g->tensors[k];
-        if (data_offset + rel_offsets[k] + (uint64_t)t->nbytes > (uint64_t)g->size ||
-            rel_offsets[k] > (uint64_t)g->size) {
+        uint64_t size = (uint64_t)g->size;
+        uint64_t rel = rel_offsets[k];
+        uint64_t room;
+        /* Check the additions themselves: data_offset + rel + nbytes can wrap
+         * uint64_t even when each term is individually plausible. */
+        if (data_offset > size || rel > size - data_offset) {
             gguf_fail("GGUF tensor data lies outside the mapped file");
             return false;
         }
-        t->data = (void *)(g->map + data_offset + rel_offsets[k]);
+        room = size - data_offset - rel;
+        if ((uint64_t)t->nbytes > room) {
+            gguf_fail("GGUF tensor data lies outside the mapped file");
+            return false;
+        }
+        t->data = (void *)(g->map + data_offset + rel);
     }
     return true;
 }
@@ -1063,7 +1088,6 @@ static bool parse_safetensors(kaze_gguf_t *g, kaze_arena_t *arena)
         while (e != NULL) {
             kaze_tensor_t *t = &g->tensors[index];
             kaze_dtype_t dtype;
-            int64_t expected;
             int32_t d;
             if (!st_dtype(e->dtype, &dtype) || e->rank < 1) {
                 (void)kaze_trap(KAZE_ERR_FORMAT, "unsupported SafeTensors dtype");
@@ -1079,16 +1103,28 @@ static bool parse_safetensors(kaze_gguf_t *g, kaze_arena_t *arena)
                 int64_t step = 1;
                 for (d = e->rank - 1; d >= 0; d--) {
                     t->strides[d] = step;
+                    if (t->shape[d] != 0 && step > INT64_MAX / t->shape[d]) {
+                        (void)kaze_trap(KAZE_ERR_FORMAT, "SafeTensors shape overflows the address space");
+                        return false;
+                    }
                     step *= t->shape[d];
                 }
             }
-            expected = kaze_tensor_numel(t) > 0 ? (int64_t)kaze_tensor_bytes(t) : 0;
-            if (e->end - e->begin != (uint64_t)expected ||
-                g->data_offset + e->end > (uint64_t)g->size) {
-                (void)kaze_trap(KAZE_ERR_FORMAT, "SafeTensors data offset does not match its shape");
-                return false;
+            {
+                size_t expected_bytes = 0;
+                uint64_t data_offset = g->data_offset;
+                if (!kaze_tensor_bytes_checked(t, &expected_bytes) || e->end < e->begin ||
+                    (uint64_t)(e->end - e->begin) != (uint64_t)expected_bytes) {
+                    (void)kaze_trap(KAZE_ERR_FORMAT, "SafeTensors data offset does not match its shape");
+                    return false;
+                }
+                if (data_offset > (uint64_t)g->size ||
+                    e->end > (uint64_t)g->size - data_offset) {
+                    (void)kaze_trap(KAZE_ERR_FORMAT, "SafeTensors data lies outside the mapped file");
+                    return false;
+                }
+                t->nbytes = expected_bytes;
             }
-            t->nbytes = (size_t)expected;
             t->data = (void *)(g->map + g->data_offset + e->begin);
             t->flags = KAZE_TENSOR_FLAG_MMAP;
             t->name = e->name;

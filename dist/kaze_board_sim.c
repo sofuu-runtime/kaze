@@ -29,11 +29,16 @@ static uint32_t rf_home(uint32_t a) {
     uint32_t h = (a >> 2) * 2654435761u;
     return (h >> 13) & (RF_SLOTS - 1u);
 }
+static uint32_t unknown_accesses;
 static int rf_find(uint32_t a) {
     uint32_t i = rf_home(a);
-    while (rf_used[i]) {
+    uint32_t probes = 0;
+    /* A full table has no empty slot, so an unbounded probe spins forever. At
+     * most RF_SLOTS probes can precede the answer. */
+    while (probes < RF_SLOTS && rf_used[i]) {
         if (rf_addr[i] == a) return (int)i;
         i = (i + 1u) & (RF_SLOTS - 1u);
+        probes++;
     }
     return -1;
 }
@@ -44,9 +49,18 @@ static uint32_t rf_get(uint32_t a) {
 static void rf_set(uint32_t a, uint32_t v) {
     int i = rf_find(a);
     if (i >= 0) { rf_val[i] = v; return; }
-    uint32_t j = rf_home(a);
-    while (rf_used[j]) { j = (j + 1u) & (RF_SLOTS - 1u); }
-    rf_used[j] = 1u; rf_addr[j] = a; rf_val[j] = v;
+    {
+        uint32_t j = rf_home(a);
+        uint32_t probes = 0;
+        while (probes < RF_SLOTS && rf_used[j]) { j = (j + 1u) & (RF_SLOTS - 1u); probes++; }
+        if (probes == RF_SLOTS) {
+            /* No slot left: drop the value, but count it where the model
+             * already reports an access it could not honour. */
+            unknown_accesses++;
+            return;
+        }
+        rf_used[j] = 1u; rf_addr[j] = a; rf_val[j] = v;
+    }
 }
 static void rf_clear(void) {
     for (uint32_t i = 0; i < RF_SLOTS; i++) { rf_used[i] = 0; rf_addr[i] = 0; rf_val[i] = 0; }
@@ -54,7 +68,6 @@ static void rf_clear(void) {
 
 /* ---- counters --------------------------------------------------------- */
 static uint32_t sim_cyc;            /* host clock: advanced per access */
-static uint32_t unknown_accesses;
 static uint32_t bad_align;
 static uint32_t extra_access_cost = 8u;
 
@@ -252,8 +265,12 @@ uint32_t kaze_board_mmio(uint32_t addr, int width, int is_write, uint32_t value)
     }
 #endif
 
-    /* RAM the DMA model moves bytes through. */
-    if (addr >= SIM_RAM_BASE && addr < SIM_RAM_BASE + SIM_RAM_SIZE) {
+    /* RAM the DMA model moves bytes through. The whole access must fit: a
+     * start-address-only check lets a 4-byte read at the last byte run off
+     * sim_ram. Width is 1, 2 or 4 here and addr >= SIM_RAM_BASE, so the
+     * subtraction cannot wrap. */
+    if (addr >= SIM_RAM_BASE &&
+        (uint64_t)(addr - SIM_RAM_BASE) + (uint64_t)width <= (uint64_t)SIM_RAM_SIZE) {
         uint32_t off = addr - SIM_RAM_BASE;
         if (is_write) { ram_write(off, width, value); return value; }
         return ram_read(off, width);

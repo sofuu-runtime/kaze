@@ -88,47 +88,73 @@ const char *kaze_dtype_name(kaze_dtype_t dtype)
     }
 }
 
-int64_t kaze_tensor_numel(const kaze_tensor_t *t)
+bool kaze_tensor_numel_checked(const kaze_tensor_t *t, int64_t *out)
 {
     int64_t n = 1;
     int32_t d;
 
-    if (t == NULL || t->rank < 0 || t->rank > KAZE_TENSOR_MAX_DIMS) {
-        return 0;
+    if (t == NULL || out == NULL || t->rank < 0 || t->rank > KAZE_TENSOR_MAX_DIMS) {
+        return false;
     }
     for (d = 0; d < t->rank; d++) {
         if (t->shape[d] < 0) {
-            return 0;
+            return false;
+        }
+        /* A dimension of zero is a legitimate empty tensor; any other product
+         * that would not fit int64_t is rejected instead of wrapping. */
+        if (t->shape[d] != 0 && n > INT64_MAX / t->shape[d]) {
+            return false;
         }
         n *= t->shape[d];
     }
-    return n;
+    *out = n;
+    return true;
+}
+
+int64_t kaze_tensor_numel(const kaze_tensor_t *t)
+{
+    int64_t n;
+    return kaze_tensor_numel_checked(t, &n) ? n : 0;
+}
+
+bool kaze_tensor_bytes_checked(const kaze_tensor_t *t, size_t *out)
+{
+    size_t unit, be, bb;
+    int64_t n;
+
+    if (t == NULL || out == NULL || !kaze_tensor_numel_checked(t, &n)) {
+        return false;
+    }
+    switch (t->dtype) {
+    case KAZE_DTYPE_F32: unit = 4u; break;
+    case KAZE_DTYPE_F16:
+    case KAZE_DTYPE_BF16: unit = 2u; break;
+    case KAZE_DTYPE_I8:
+    case KAZE_DTYPE_BOOL: unit = 1u; break;
+    default:
+        be = kaze_dtype_block_elems(t->dtype);
+        bb = kaze_dtype_block_bytes(t->dtype);
+        if (be == 0) {
+            return false;   /* unknown dtype has no byte count */
+        }
+        *out = 0;
+        if ((uint64_t)(n / (int64_t)be) > (uint64_t)SIZE_MAX / (uint64_t)bb) {
+            return false;
+        }
+        *out = (size_t)(n / (int64_t)be) * bb;
+        return true;
+    }
+    if ((uint64_t)n > (uint64_t)SIZE_MAX / (uint64_t)unit) {
+        return false;
+    }
+    *out = (size_t)n * unit;
+    return true;
 }
 
 size_t kaze_tensor_bytes(const kaze_tensor_t *t)
 {
-    size_t be, bb;
-    int64_t n;
-
-    if (t == NULL) {
-        return 0;
-    }
-    n = kaze_tensor_numel(t);
-    if (t->dtype == KAZE_DTYPE_F32) {
-        return (size_t)n * 4u;
-    }
-    if (t->dtype == KAZE_DTYPE_F16 || t->dtype == KAZE_DTYPE_BF16) {
-        return (size_t)n * 2u;
-    }
-    if (t->dtype == KAZE_DTYPE_I8 || t->dtype == KAZE_DTYPE_BOOL) {
-        return (size_t)n;
-    }
-    be = kaze_dtype_block_elems(t->dtype);
-    bb = kaze_dtype_block_bytes(t->dtype);
-    if (be == 0) {
-        return 0;
-    }
-    return (size_t)(n / (int64_t)be) * bb;
+    size_t n;
+    return kaze_tensor_bytes_checked(t, &n) ? n : 0;
 }
 
 bool kaze_tensor_is_contiguous(const kaze_tensor_t *t)
@@ -173,9 +199,16 @@ static bool shape_valid(int32_t rank, const int64_t *shape)
     if (rank < 1 || rank > KAZE_TENSOR_MAX_DIMS || shape == NULL) {
         return false;
     }
-    for (d = 0; d < rank; d++) {
-        if (shape[d] <= 0) {
-            return false;
+    {
+        int64_t n = 1;
+        for (d = 0; d < rank; d++) {
+            if (shape[d] <= 0) {
+                return false;
+            }
+            if (n > INT64_MAX / shape[d]) {
+                return false;
+            }
+            n *= shape[d];
         }
     }
     return true;
@@ -244,7 +277,10 @@ kaze_tensor_t *kaze_tensor_alloc(kaze_arena_t *arena, kaze_dtype_t dtype,
         }
     }
     row_major_strides(rank, t->shape, t->strides);
-    nbytes = kaze_tensor_bytes(t);
+    if (!kaze_tensor_bytes_checked(t, &nbytes)) {
+        (void)kaze_trap(KAZE_ERR_SHAPE, "tensor shape does not fit a byte count");
+        return NULL;
+    }
     data = kmalloc(arena, nbytes == 0 ? 1u : nbytes);
     if (data == NULL) {
         (void)kaze_trap(KAZE_ERR_OOM, "tensor data did not fit the arena");

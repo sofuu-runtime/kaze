@@ -68,6 +68,12 @@ const char *kaze_dtype_name(kaze_dtype_t dtype);
 
 int64_t kaze_tensor_numel(const kaze_tensor_t *t);
 size_t kaze_tensor_bytes(const kaze_tensor_t *t);
+/* Overflow-checked products. A shape whose element or byte count does not fit
+ * the return type is rejected: these return false and leave *out untouched.
+ * kaze_tensor_numel/bytes keep their old signatures and return 0 for such a
+ * shape, so loaders that must distinguish "empty" from "too large" use these. */
+bool kaze_tensor_numel_checked(const kaze_tensor_t *t, int64_t *out);
+bool kaze_tensor_bytes_checked(const kaze_tensor_t *t, size_t *out);
 bool kaze_tensor_is_contiguous(const kaze_tensor_t *t);
 bool kaze_tensor_same_shape(const kaze_tensor_t *a, const kaze_tensor_t *b);
 

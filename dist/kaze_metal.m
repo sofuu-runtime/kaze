@@ -31,6 +31,13 @@ bool kaze_tensor_has_metal(void);
 static id<MTLDevice> g_device = nil;
 static id<MTLCommandQueue> g_queue = nil;
 
+/* Defined below, beside the training path that shares them. The MPS GEMM above
+ * checks its three buffer sizes with the same helper. */
+static bool kaze_metal_bytes_for2(int64_t a, int64_t b, size_t elem_size, size_t *out);
+static void kaze_metal_release_buffers(id<MTLBuffer> a, id<MTLBuffer> b,
+                                       id<MTLBuffer> c, id<MTLBuffer> d,
+                                       id<MTLBuffer> e);
+
 static void kaze_metal_init_once(void)
 {
     if (g_device == nil) {
@@ -71,8 +78,16 @@ bool kaze_metal_matmul(const float *a, const float *b, float *c,
         MPSMatrix *mat_c;
         MPSMatrixMultiplication *mul;
         id<MTLCommandBuffer> cmd;
+        size_t bytes_a, bytes_b, bytes_c;
 
         if (m <= 0 || n <= 0 || k <= 0 || a == NULL || b == NULL || c == NULL) {
+            return false;
+        }
+        /* Same checked geometry as the training path: a negative or overflowing
+         * product is an error, never a silently truncated allocation. */
+        if (!kaze_metal_bytes_for2(m, k, sizeof(float), &bytes_a) ||
+            !kaze_metal_bytes_for2(k, n, sizeof(float), &bytes_b) ||
+            !kaze_metal_bytes_for2(m, n, sizeof(float), &bytes_c)) {
             return false;
         }
         kaze_metal_init_once();
@@ -82,14 +97,15 @@ bool kaze_metal_matmul(const float *a, const float *b, float *c,
             return false;
         }
         buf_a = [device newBufferWithBytes:a
-                                   length:(NSUInteger)((size_t)m * (size_t)k * sizeof(float))
+                                   length:(NSUInteger)bytes_a
                                   options:MTLResourceStorageModeShared];
         buf_b = [device newBufferWithBytes:b
-                                   length:(NSUInteger)((size_t)k * (size_t)n * sizeof(float))
+                                   length:(NSUInteger)bytes_b
                                   options:MTLResourceStorageModeShared];
-        buf_c = [device newBufferWithLength:(NSUInteger)((size_t)m * (size_t)n * sizeof(float))
+        buf_c = [device newBufferWithLength:(NSUInteger)bytes_c
                                     options:MTLResourceStorageModeShared];
         if (buf_a == nil || buf_b == nil || buf_c == nil) {
+            kaze_metal_release_buffers(buf_a, buf_b, buf_c, nil, nil);
             return false;
         }
         desc_a = [MPSMatrixDescriptor matrixDescriptorWithRows:(NSUInteger)m
@@ -117,9 +133,11 @@ bool kaze_metal_matmul(const float *a, const float *b, float *c,
         [cmd commit];
         [cmd waitUntilCompleted];
         if (cmd.status != MTLCommandBufferStatusCompleted) {
+            kaze_metal_release_buffers(buf_a, buf_b, buf_c, nil, nil);
             return false;
         }
-        memcpy(c, buf_c.contents, (size_t)m * (size_t)n * sizeof(float));
+        memcpy(c, buf_c.contents, bytes_c);
+        kaze_metal_release_buffers(buf_a, buf_b, buf_c, nil, nil);
         return true;
     }
 }

@@ -316,6 +316,24 @@ static char *make_temp_dir(const char *prefix) {
     return tpl;
 }
 
+/* Write every byte through an already-open descriptor. Used where the name was
+ * created with mkstemp: closing and reopening by name would discard the O_EXCL
+ * protection mkstemp just established. */
+static int write_fd_all(int fd, const void *data, size_t len) {
+    const char *p = (const char *)data;
+    while (len > 0) {
+        ssize_t n = write(fd, p, len);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        p += (size_t)n;
+        len -= (size_t)n;
+    }
+    return 0;
+}
+
 static int write_file_raw(const char *path, const void *data, size_t len, int mode) {
     FILE *fp = fopen(path, "wb");
     if (fp == NULL) return -1;
@@ -2955,11 +2973,32 @@ static int cmd_patch(int argc, char **argv) {
         result = patch_apply(target_src, edits, nedits, append, append_len);
     }
 
-    tmp = xasprintf("%s.patch.%ld.kaze", target, (long)getpid());
-    if (write_file_raw(tmp, result, strlen(result), 0644) != 0) {
-        fprintf(stderr, "kaze patch: cannot write %s: %s\n", tmp, strerror(errno));
-        free(tmp); free(result); buf_free(&tb); buf_free(&pb); buf_free(&canon);
-        return KAZE_EXIT_USAGE;
+    /* mkstemp creates the file exclusively and unpredictably in the target's
+     * own directory, so a same-directory rename can still install it. The old
+     * "<target>.patch.<pid>.kaze" name was both guessable and opened with
+     * fopen, which follows a pre-planted symlink. */
+    tmp = xasprintf("%s.patch.XXXXXX", target);
+    {
+        struct stat st;
+        mode_t mode = 0644;
+        int tfd = mkstemp(tmp);
+        int wrote;
+        if (tfd < 0) {
+            fprintf(stderr, "kaze patch: cannot create a temporary beside %s: %s\n",
+                    target, strerror(errno));
+            free(tmp); free(result); buf_free(&tb); buf_free(&pb); buf_free(&canon);
+            return KAZE_EXIT_USAGE;
+        }
+        if (stat(target, &st) == 0) mode = st.st_mode & 07777;
+        (void)fchmod(tfd, mode);
+        wrote = write_fd_all(tfd, result, strlen(result));
+        if (close(tfd) != 0) wrote = -1;
+        if (wrote != 0) {
+            fprintf(stderr, "kaze patch: cannot write %s: %s\n", tmp, strerror(errno));
+            unlink(tmp);
+            free(tmp); free(result); buf_free(&tb); buf_free(&pb); buf_free(&canon);
+            return KAZE_EXIT_USAGE;
+        }
     }
     if (getenv("KAZE_PATCH_DEBUG") != NULL) fprintf(stderr, "--- patched ---\n%s--- end ---\n", result);
     buf_init(&diag);
@@ -4198,6 +4237,7 @@ static char lsp_msg[1 << 20];
 static char lsp_doc[1 << 20];
 static size_t lsp_doc_len = 0;
 static char lsp_src_path[PATH_MAX];
+static int lsp_src_fd = -1;
 
 static int lsp_write(const char *body) {
     size_t n = strlen(body);
@@ -4356,6 +4396,7 @@ static void lsp_append_frame(Buf *b, const char *json, size_t len) {
 }
 
 static void lsp_cleanup_file(void) {
+    if (lsp_src_fd >= 0) { close(lsp_src_fd); lsp_src_fd = -1; }
     if (lsp_src_path[0] != 0) unlink(lsp_src_path);
 }
 
@@ -4379,8 +4420,10 @@ static void lsp_publish(const char *uri) {
             {
                 int fd = mkstemp(sib_path);
                 if (fd >= 0) {
-                    close(fd);
-                    if (write_file_raw(sib_path, lsp_doc, lsp_doc_len, 0644) == 0) {
+                    int wrote = write_fd_all(fd, lsp_doc, lsp_doc_len);
+                    (void)fchmod(fd, 0644);
+                    if (close(fd) != 0) wrote = -1;
+                    if (wrote == 0) {
                         check_path = sib_path;
                         unlink_after = 1;
                     } else {
@@ -4395,14 +4438,15 @@ static void lsp_publish(const char *uri) {
     if (check_path == NULL) {
         if (lsp_src_path[0] == 0) {
             snprintf(lsp_src_path, sizeof lsp_src_path, "%s/kaze-lsp-XXXXXX", temp_root());
-            {
-                int fd = mkstemp(lsp_src_path);
-                if (fd < 0) { lsp_src_path[0] = 0; return; }
-                close(fd);
-            }
+            lsp_src_fd = mkstemp(lsp_src_path);
+            if (lsp_src_fd < 0) { lsp_src_path[0] = 0; return; }
             atexit(lsp_cleanup_file);
         }
-        if (write_file_raw(lsp_src_path, lsp_doc, lsp_doc_len, 0644) != 0) return;
+        /* The descriptor is kept, not reopened by name: this file is rewritten
+         * on every keystroke, and a reopen would return whatever the path now
+         * names. */
+        if (ftruncate(lsp_src_fd, 0) != 0 || lseek(lsp_src_fd, 0, SEEK_SET) < 0 ||
+            write_fd_all(lsp_src_fd, lsp_doc, lsp_doc_len) != 0) return;
         check_path = lsp_src_path;
     }
 
@@ -4507,11 +4551,14 @@ static int lsp_delegate_compiler(const char *uri, const char *req_msg, char *rep
         buf_free(&sess);
         return 0;
     }
-    close(fd);
-    if (write_file_raw(sess_path, sess.data, sess.len, 0600) != 0) {
-        unlink(sess_path);
-        buf_free(&sess);
-        return 0;
+    {
+        int wrote = write_fd_all(fd, sess.data, sess.len);
+        if (close(fd) != 0) wrote = -1;
+        if (wrote != 0) {
+            unlink(sess_path);
+            buf_free(&sess);
+            return 0;
+        }
     }
     buf_free(&sess);
 

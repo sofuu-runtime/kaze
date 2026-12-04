@@ -387,18 +387,31 @@ void kaze_arena_adopt(kaze_arena_t *dst, kaze_arena_t *src)
     }
     if (dst->cur != NULL) {
         dst->cur->next = src->first;
-        dst->cur = src->cur ? src->cur : src->first;
     } else {
         dst->first = src->first;
-        dst->cur = src->cur ? src->cur : src->first;
     }
+    /* base/cap/offset describe cur, so they have to move with it. Leaving them
+     * on the old block meant every adoption silently abandoned the adopted
+     * space until the old block filled. */
+    dst->cur = src->cur ? src->cur : src->first;
+    dst->base = dst->cur->data;
+    dst->cap = dst->cur->cap;
+    dst->offset = dst->cur->used;
     memset(src, 0, sizeof *src);
 }
 #else
 void kaze_arena_adopt(kaze_arena_t *dst, kaze_arena_t *src)
 {
-    (void)dst;
-    (void)src;
+    /* There is no block chain under KAZE_NO_HEAP: arenas are views over storage
+     * the board supplied, and an adopt cannot transfer it. Say so instead of
+     * pretending the blocks moved. */
+    if (dst == NULL || src == NULL) {
+        return;
+    }
+    if (src->first != NULL || src->base != NULL) {
+        (void)kaze_trap(KAZE_ERR_BADARG,
+                        "kaze_arena_adopt cannot transfer storage in a KAZE_NO_HEAP build");
+    }
 }
 #endif /* KAZE_NO_HEAP */
 

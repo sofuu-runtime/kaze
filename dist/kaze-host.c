@@ -38,6 +38,23 @@ static void fail(const char* what) {
     exit(70);
 }
 
+/* Write every byte through an open descriptor; the LSP files are created with
+ * mkstemp and must never be reopened by name. */
+static int write_all_fd(int fd, const void* data, size_t len) {
+    const char* p = (const char*)data;
+    while (len > 0) {
+        ssize_t n = write(fd, p, len);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        p += (size_t)n;
+        len -= (size_t)n;
+    }
+    return 0;
+}
+
 /* Run a child and return its exit status (or 70 on spawn failure). */
 static int run_child(char* const argv[]) {
     pid_t pid = fork();
@@ -178,10 +195,10 @@ static int do_run(int argc, char** argv, const char* self) {
     if (runtime_dir[0] == 0) snprintf(runtime_dir, sizeof runtime_dir, "dist");
     /* last resort: the CWD's dist directory, which is where a build tree keeps it */
 
-    /* mkdtemp is not in the C99 namespace this file asks for, so the directory is
-     * named from the pid and created with mkdir, which is portable POSIX. */
+    /* A private, unpredictable directory: mkdtemp is declared above because C99
+     * does not expose it; a pid-derived name would be a symlink target. */
     char dir[] = "/tmp/kaze-run-XXXXXX";
-    if (mkdtemp(dir) == NULL) fail("mkdtemp");   /* a predictable name is a symlink target */
+    if (mkdtemp(dir) == NULL) fail("mkdtemp");
     char c_path[4200], bin_path[4200];
     snprintf(c_path, sizeof c_path, "%s/program.c", dir);
     snprintf(bin_path, sizeof bin_path, "%s/program", dir);
@@ -888,24 +905,23 @@ static void json_escape_line(char* dst, size_t cap, const char* src) {
  * document with long identifiers), and leave the compiler child unreaped when a pipe
  * cannot be wrapped. */
 static char lsp_src_path[256];   /* created once by mkstemp, removed at exit */
+static int lsp_src_fd = -1;
 
 static void lsp_cleanup(void) {
+    if (lsp_src_fd >= 0) { close(lsp_src_fd); lsp_src_fd = -1; }
     if (lsp_src_path[0] != 0) unlink(lsp_src_path);
 }
 
 static void lsp_publish(const char* uri) {
     if (lsp_src_path[0] == 0) {
         snprintf(lsp_src_path, sizeof lsp_src_path, "/tmp/kaze-lsp-XXXXXX");
-        int fd = mkstemp(lsp_src_path);
-        if (fd < 0) { lsp_src_path[0] = 0; return; }
-        close(fd);
+        lsp_src_fd = mkstemp(lsp_src_path);
+        if (lsp_src_fd < 0) { lsp_src_path[0] = 0; return; }
         atexit(lsp_cleanup);
     }
     const char* src_path = lsp_src_path;
-    FILE* fp = fopen(src_path, "w");
-    if (fp == NULL) return;
-    fwrite(lsp_doc, 1, lsp_doc_len, fp);
-    fclose(fp);
+    if (ftruncate(lsp_src_fd, 0) != 0 || lseek(lsp_src_fd, 0, SEEK_SET) < 0 ||
+        write_all_fd(lsp_src_fd, lsp_doc, lsp_doc_len) != 0) return;
 
     int out[2];
     if (pipe(out) != 0) { unlink(src_path); return; }
@@ -1205,7 +1221,7 @@ int main(int argc, char** argv) {
             fclose(fp);
         }
         unlink(out_path);
-        if (reported || compiler_status == 1) return 1;
+        if (reported || compiler_status == 1 || native_bad) return 1;
         (void)clean;   /* unknown text: do not invent a failure */
         return 0;
     }

@@ -23,7 +23,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/types.h>
+#include <unistd.h>
 
 #define KST_ERROR_CAP 256
 #define KST_MAX_HEADER (64u * 1024u * 1024u)
@@ -945,23 +947,36 @@ bool save_safetensors(const char *path, const char *const *names,
     }
 
     {
+        static const char suffix[] = ".tmp.XXXXXX";
         size_t plen = strlen(path);
-        if (plen > SIZE_MAX - 5u) {
+        if (plen > SIZE_MAX - sizeof suffix) {
             kst_err("save_safetensors: path is too long");
             goto done;
         }
-        tmp = (char *)malloc(plen + 5u);
+        tmp = (char *)malloc(plen + sizeof suffix);
         if (tmp == NULL) {
             kst_err("save_safetensors: cannot allocate the temporary path");
             goto done;
         }
         memcpy(tmp, path, plen);
-        memcpy(tmp + plen, ".tmp", 5u);
+        memcpy(tmp + plen, suffix, sizeof suffix);
     }
-    fp = fopen(tmp, "wb");
-    if (fp == NULL) {
-        kst_err("save_safetensors: cannot open %s: %s", tmp, kst_strerror(errno));
-        goto done;
+    {
+        int fd = mkstemp(tmp);
+        if (fd < 0) {
+            kst_err("save_safetensors: cannot create a temporary beside %s: %s",
+                    path, kst_strerror(errno));
+            goto done;
+        }
+        /* mkstemp gives 0600; the writer's output has always been 0644. */
+        (void)fchmod(fd, 0644);
+        fp = fdopen(fd, "wb");
+        if (fp == NULL) {
+            (void)close(fd);
+            kst_err("save_safetensors: cannot wrap the temporary for %s: %s",
+                    path, kst_strerror(errno));
+            goto done;
+        }
     }
     if (!kst_write_header(fp, &header)) {
         kst_err("save_safetensors: cannot write the header to %s: %s", tmp,

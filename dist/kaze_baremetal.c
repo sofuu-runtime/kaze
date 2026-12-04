@@ -70,11 +70,15 @@ static int bm_puts(char* dst, size_t cap, size_t* o, const char* s) {
 static void bm_fixed(char* dst, size_t cap, size_t* o, double v, int digits) {
     int neg = v < 0;
     double a = neg ? -v : v;
-    double ip = floor(a);
-    if (a >= 1.8446744073709552e19) {          /* beyond 64-bit: stop pretending */
+    /* floor() is this file's own double -> long long conversion, so the ceiling
+     * is 2^63, not 2^64: anything at or above it would be undefined before the
+     * unsigned cast below ever ran. */
+    double ip;
+    if (!(a < 9.2233720368547758e18)) {
         bm_puts(dst, cap, o, neg ? "-inf-scale" : "inf-scale");
         return;
     }
+    ip = floor(a);
     unsigned long long whole = (unsigned long long)ip;
     char tmp[24]; int k = 0;
     do { tmp[k++] = (char)('0' + (int)(whole % 10u)); whole /= 10u; } while (whole != 0);
@@ -183,8 +187,16 @@ int vsnprintf(char* dst, size_t cap, const char* fmt, va_list ap) {
                 v = q;
             } while (v != 0);
             while (k > 0) { if (o + 1 < cap) dst[o++] = tmp[--k]; }
-            if (p[2] != 0) p++;
-            if (p[2] != 0) p++;
+            if (p[2] == 0) {
+                /* "%ll" with no conversion letter: stop after the digits. */
+                p += 1;
+            } else {
+                /* Skip exactly the two l's; the loop's p++ consumes the
+                 * conversion letter. The old two conditional p++ steps read
+                 * p[2] after the first step had already moved it, so a
+                 * conversion at the end of the format was printed as text. */
+                p += 2;
+            }
         } else {
             if (o + 1 < cap) dst[o++] = '%';
             if (o + 1 < cap) dst[o++] = *p;
