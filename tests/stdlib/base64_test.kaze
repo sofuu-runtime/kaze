@@ -171,7 +171,7 @@ action main() -> num:
     let bad = 0
     while rounds < 120 bounded 1000:
         cur = lcg_next(cur)
-        let n = (cur & 64)
+        let n = (cur & 63)
         cur = lcg_next(cur)
         let xs = seed_bytes(cur, n)
         let std_text = base64_encode_bytes(xs)

@@ -89,6 +89,30 @@ tree_rss_kb() {
         }'
 }
 
+# Every pid in the tree rooted at $1, descendants included. The wrapper used to
+# kill only the root's direct children, so a compiler that shelled out to a
+# linker through an intermediate shell left the linker running past the ceiling.
+tree_pids() {
+    ps -A -o pid=,ppid= 2>/dev/null | awk -v root="$1" '
+        { pid[NR]=$1; ppid[NR]=$2; n=NR }
+        END {
+            want[root]=1
+            changed=1
+            while (changed) {
+                changed=0
+                for (i=1; i<=n; i++)
+                    if (!(pid[i] in want) && (ppid[i] in want)) { want[pid[i]]=1; changed=1 }
+            }
+            for (i=1; i<=n; i++) if ((pid[i] in want) && (pid[i] != root)) print pid[i]
+        }'
+}
+
+kill_tree() {
+    local root=$1 p
+    for p in $(tree_pids "$root"); do kill -9 "$p" 2>/dev/null; done
+    kill -9 "$root" 2>/dev/null
+}
+
 START_MS=$(date +%s)
 SLEEP=$(awk -v ms="$INTERVAL_MS" 'BEGIN { printf "%.3f", ms / 1000 }')
 
@@ -112,12 +136,9 @@ while kill -0 "$CHILD" 2>/dev/null; do
     if [ "$CUR_KB" -gt "$LIMIT_KB" ]; then
         OVER="$CUR_KB"
         echo "mem-guard: total $((CUR_KB / 1024)) MB crossed the $LIMIT_MB MB ceiling; killing the tree" >&2
-        # SIGKILL, children first, no polite wait: the point is to stop the
+        # SIGKILL, the whole tree, no polite wait: the point is to stop the
         # allocation now, not to let it finish a phase.
-        for c in $(ps -A -o pid=,ppid= | awk -v root="$CHILD" '$2 == root { print $1 }'); do
-            kill -9 "$c" 2>/dev/null
-        done
-        kill -9 "$CHILD" 2>/dev/null
+        kill_tree "$CHILD"
         KILLED=1
         break
     fi

@@ -72,7 +72,7 @@ usage() {
 }
 
 needs_block() {
-    if ! printf '%s\n' "$session" | grep -q '^[[:space:]]*needs:'; then
+    if ! printf '%s\n' "$session" | grep -q '^[[:space:]]*needs[[:space:]:]'; then
         printf 'needs: log\n'
     fi
 }

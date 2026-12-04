@@ -23,10 +23,11 @@ trap 'rm -rf "$tmp"' EXIT
 printf '{"deny":[]}\n' > "$tmp/policy.json"
 
 pass=0; fail=0; checks=0
-for src in tests/stdlib/*_test.kaze; do
+STDLIB_DIR=${KAZE_STDLIB_DIR:-$ROOT/tests/stdlib}
+for src in "$STDLIB_DIR"/*_test.kaze; do
     [ -f "$src" ] || continue
     name=$(basename "$src" _test.kaze)
-    abs_src="$ROOT/$src"
+    abs_src="$src"
     # 'kaze check' exits 0 on valid multi-file imports via module.kaze.
     "$KAZE" check "$abs_src" > "$tmp/$name.check" 2>&1
     if grep -qE 'E_KAZE' "$tmp/$name.check"; then
@@ -36,7 +37,7 @@ for src in tests/stdlib/*_test.kaze; do
     rc=$?
     # Suite names carry digits (sha256, ed25519), so the character class has to as well.
     n=$(printf '%s' "$out" | sed -n 's/.*OK [a-z0-9_]*: \([0-9]*\) checks.*/\1/p' | head -1)
-    if [ "$rc" -eq 0 ] && ! printf '%s' "$out" | grep -q 'FAIL'; then
+    if [ "$rc" -eq 0 ] && [ "${n:-0}" -gt 0 ] && ! printf '%s' "$out" | grep -q 'FAIL'; then
         printf 'PASS  %-22s %s checks\n' "$name" "${n:-?}"
         pass=$((pass + 1)); checks=$((checks + ${n:-0}))
     else
@@ -56,11 +57,13 @@ for src in tests/stdlib/*_test.kaze; do
                 printf '      %-22s asan: clean\n' "$name"
             else
                 printf 'FAIL  %-22s asan reported a problem\n' "$name"
-                grep -E 'ERROR|SUMMARY' "$tmp/$name.asan.out" | head -3 | sed 's/^/    /'
+                grep -E 'ERROR|SUMMARY|runtime error' "$tmp/$name.asan.out" | head -3 | sed 's/^/    /'
                 fail=$((fail + 1))
             fi
         else
-            echo "      $name asan build skipped"; head -3 "$tmp/$name.asan.cc" | sed 's/^/    /'
+            printf 'FAIL  %-22s asan build failed\n' "$name"
+            head -3 "$tmp/$name.asan.cc" | sed 's/^/    /'
+            fail=$((fail + 1))
         fi
     fi
 done

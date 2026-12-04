@@ -53,6 +53,15 @@ run 'multi-file modules (phase 13)' bash scripts/module-gates.sh
 run 'library import graph' python3 scripts/lib-dep-gate.py
 run 'library coverage' python3 scripts/lib-coverage.py
 run 'guardrail verdicts' bash scripts/guardrail-check.sh
+run 'error code catalogue' bash scripts/error-codes-check.sh
+run 'ensure ratchet' python3 scripts/ensure-gate.py --check
+run 'repl needs header' bash scripts/repl-needs-check.sh
+run 'stdlib honesty' bash scripts/stdlib-honesty-check.sh
+run 'mem-guard tree kill' bash scripts/mem-guard-check.sh
+run 'fiber hook bytecode' bash scripts/fiber-hook-check.sh
+run 'module diagnostic comments' bash scripts/module-comment-check.sh
+run 'module tag collision' bash scripts/tag-collision-check.sh
+run 'release fmt comments' bash scripts/release-fmt-check.sh
 run 'embed path door' bash scripts/embed-path-check.sh
 run 'test driver' bash scripts/test-driver-check.sh
 run 'verdict parity' bash scripts/golden-check.sh

@@ -89,6 +89,7 @@ action text_slice(t, from, count) -> text:
     return out
 
 action text_split(t, sep) -> list:
+    ensure len(result) >= 1
     let out = []
     let m = len(sep)
     if m == 0:

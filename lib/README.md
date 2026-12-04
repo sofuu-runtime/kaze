@@ -14,9 +14,9 @@ text and wire-format modules are used by both missions and ordinary programs.
 ### Data, text and wire formats
 
 These modules are self-contained (`needs:` is empty). Each has a suite under
-`tests/stdlib/`; `bash scripts/stdlib-test.sh` runs all thirteen through the C
-path. The format-5 bytecode writer is a separate surface and is not claimed
-here.
+`tests/stdlib/`; `bash scripts/stdlib-test.sh` runs every suite in that
+directory (twenty-two today) through the C path. The format-5 bytecode writer
+is a separate surface and is not claimed here.
 
 | Module | Provides | Notes |
 | :--- | :--- | :--- |
@@ -143,8 +143,12 @@ normal prompt.
 ## Rules the library follows
 
 - `needs:` is explicit in every file; the loader merges and deduplicates it.
-- No file depends on another library file (no import cycles, no hidden
-  ordering).
+- A module may depend on a lower-level module; the edges today are
+  `baro -> i2c`, `dma -> regs`, `dronecan -> crc, can`, `dsp -> matrix`,
+  `ed25519 -> sha512`, `embeddings -> heap`, `hmac -> sha256`, `imu -> spi`,
+  `mavlink -> crc`, `ml -> vector, matrix, embeddings`, `pwm -> regs` and
+  `uart -> dma, regs`. `scripts/lib-dep-gate.py` resolves every edge, and the
+  module loader reports `E_KAZE_CYCLIC_IMPORT` for a cycle.
 - Hooks are idempotent: a lost link can fire the RTL hook on every tick.
 - The RTL in the safety hooks is wrapped in `try ... otherwise`; losing the
   link must not lose the supervisor.

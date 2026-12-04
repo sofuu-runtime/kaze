@@ -132,6 +132,7 @@ action ml_permutation_max() -> num:
     return 20000
 
 action ml_permutation(n, seed) -> list:
+    ensure len(result) <= 20000
     let count = floor(n)
     if count < 0:
         count = 0

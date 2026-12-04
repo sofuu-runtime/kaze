@@ -105,7 +105,6 @@ action main() -> num:
 printf '%s\n' "$prog" > "$tmp/fmt.kaze"
 "$bin" fmt "$tmp/fmt.kaze" > "$tmp/fmt1.kaze" 2>/dev/null
 "$bin" fmt "$tmp/fmt1.kaze" > "$tmp/fmt2.kaze" 2>/dev/null
-cases=$((cases+1))
 if cmp -s "$tmp/fmt1.kaze" "$tmp/fmt2.kaze" && [ -s "$tmp/fmt1.kaze" ]; then
   ok fmt_idempotent "fmt(fmt(x)) == fmt(x)"
 else
@@ -114,7 +113,6 @@ fi
 
 "$bin" emit-c "$tmp/fmt.kaze" > "$tmp/e1.c" 2>/dev/null
 "$bin" emit-c "$tmp/fmt.kaze" > "$tmp/e2.c" 2>/dev/null
-cases=$((cases+1))
 if cmp -s "$tmp/e1.c" "$tmp/e2.c" && [ -s "$tmp/e1.c" ]; then
   ok emit_c_deterministic "same input, identical bytes"
 else
@@ -124,7 +122,6 @@ fi
 # 4. a golden emit-c shape, so codegen regressions are visible
 printf 'action main() -> num:\n    return 7\n' > "$tmp/golden.kaze"
 "$bin" emit-c "$tmp/golden.kaze" > "$tmp/golden.c" 2>/dev/null
-cases=$((cases+1))
 missing=""
 for needle in 'int main(' 'kaze_fn_' 'return' 'kz_num'; do
   grep -q "$needle" "$tmp/golden.c" || missing="$missing $needle"
@@ -138,10 +135,9 @@ fi
 # 5. the emitted C compiles and runs
 if cc -std=c99 -O1 -w -I dist "$tmp/golden.c" dist/kaze_rt.c -lm -o "$tmp/golden" 2>/dev/null; then
   value=$("$tmp/golden" 2>/dev/null | tail -1)
-  cases=$((cases+1))
   if [ "$value" = "7" ]; then ok emitted_c_runs "printed $value"; else failed=$((failed+1)); no emitted_c_runs "printed '$value', wanted 7"; fi
 else
-  cases=$((cases+1)); failed=$((failed+1)); no emitted_c_builds "the emitted C does not compile"
+  failed=$((failed+1)); no emitted_c_builds "the emitted C does not compile"
 fi
 
 echo
