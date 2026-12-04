@@ -12,8 +12,10 @@ LSP edit, a frame builder, a unit literal), the probe runs the compiler.
 
 Every probe runs against the tree it is in, so the same file is red on a
 pre-Wave-6 worktree. Proven: on a clean `bb189bc` worktree with its own
-bin/kaze this gate reported 4 passed and 41 failed; on the Wave 6 tree it
-reports 46 of 46.
+bin/kaze this gate reported 5 passed and 42 failed; on the Wave 6 tree it
+reports 47 of 47. The A-8 probe is verification-only and passes on both, as
+the tracked tree was already clean; every row with a code fix has at least one
+probe that fails on bb189bc.
 """
 import json
 import os
@@ -102,6 +104,9 @@ def hygiene():
             bad.append(rel + " (secret)")
     expect("A-8 tracked tree hygiene", not bad, "; ".join(bad[:4]) or
            "%d tracked files" % len(tracked))
+
+
+hygiene()
 
 
 # ---------------------------------------------------------------- BE1 ---
