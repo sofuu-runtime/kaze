@@ -1083,7 +1083,7 @@ action ir_lower_call(e: AstNode, g: IRGen, items, want) -> list:
         return [ir_emit(vg1, ("rt:kz_" + name), vd1, "", vty, ("val:" + ((vc)[1] otherwise ""))), vd1, vty]
     # Every numeric buffer builtin lowers the same way: each argument as a value,
     # one runtime call, one result.
-    if (name == "nums_new") or (name == "nums_reserve") or (name == "nums_add") or (name == "nums_at") or (name == "nums_len"):
+    if (name == "nums_new") or (name == "nums_reserve") or (name == "nums_add") or (name == "nums_at") or (name == "nums_len") or (name == "nums_set"):
         let nargc = len((e).children)
         let nargtext = ""
         let nai = 0
@@ -1124,6 +1124,23 @@ action ir_lower_call(e: AstNode, g: IRGen, items, want) -> list:
         let vg0b = ((vt0)[0] otherwise g1)
         let vd0b = ((vt0)[1] otherwise "")
         return [ir_emit(vg0b, "rt:kz_vbuf_at", vd0b, "", "val", ("val:" + ((vc0)[1] otherwise "") + " f64:" + ((vc1b)[1] otherwise ""))), vd0b, "val"]
+    if (name == "vbuf_set") and (len((e).children) == 3):
+        let ws0 = ir_lower_expr(child_at(e, 0), g1, items, "val")
+        g1 = ((ws0)[0] otherwise g1)
+        let wsc0 = ir_coerce(g1, ((ws0)[1] otherwise ""), ((ws0)[2] otherwise ""), "val")
+        g1 = ((wsc0)[0] otherwise g1)
+        let ws1 = ir_lower_expr(child_at(e, 1), g1, items, "f64")
+        g1 = ((ws1)[0] otherwise g1)
+        let wsc1 = ir_coerce(g1, ((ws1)[1] otherwise ""), ((ws1)[2] otherwise ""), "f64")
+        g1 = ((wsc1)[0] otherwise g1)
+        let ws2 = ir_lower_expr(child_at(e, 2), g1, items, "val")
+        g1 = ((ws2)[0] otherwise g1)
+        let wsc2 = ir_coerce(g1, ((ws2)[1] otherwise ""), ((ws2)[2] otherwise ""), "val")
+        g1 = ((wsc2)[0] otherwise g1)
+        let wst = ir_temp(g1)
+        let wsg = ((wst)[0] otherwise g1)
+        let wsd = ((wst)[1] otherwise "")
+        return [ir_emit(wsg, "rt:kz_vbuf_set", wsd, "", "val", ("val:" + ((wsc0)[1] otherwise "") + " f64:" + ((wsc1)[1] otherwise "") + " val:" + ((wsc2)[1] otherwise ""))), wsd, "val"]
     if (name == "vbuf_add") and (len((e).children) == 2):
         let va1 = ir_lower_expr(child_at(e, 0), g1, items, "val")
         g1 = ((va1)[0] otherwise g1)

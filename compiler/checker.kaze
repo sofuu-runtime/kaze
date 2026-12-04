@@ -287,7 +287,7 @@ action pure_builtin(name):
     # does not reach outside the process.
     if (name == "buf_new") or (name == "buf_add") or (name == "buf_text") or (name == "buf_len") or (name == "buf_clear"):
         return 1
-    if (name == "vbuf_new") or (name == "vbuf_add") or (name == "vbuf_list") or (name == "vbuf_len") or (name == "vbuf_clear") or (name == "vbuf_at") or (name == "vbuf_reserve") or (name == "nums_new") or (name == "nums_reserve") or (name == "nums_add") or (name == "nums_at") or (name == "nums_len"):
+    if (name == "vbuf_new") or (name == "vbuf_add") or (name == "vbuf_list") or (name == "vbuf_len") or (name == "vbuf_clear") or (name == "vbuf_at") or (name == "vbuf_reserve") or (name == "vbuf_set") or (name == "nums_new") or (name == "nums_reserve") or (name == "nums_add") or (name == "nums_at") or (name == "nums_set") or (name == "nums_len"):
         return 1
     # A window into a string: a value like any other text, but it shares the
     # source's bytes instead of copying them.
@@ -1043,60 +1043,193 @@ action index_of(names, name):
         i += 1
     return (0 - 1)
 
-action call_edges(items, names):
-    let froms = []
-    let tos = []
+# Membership in a buffer. `seen_actions += [name]` passed a list to `list_has`
+# in the duplicate-action loop, so the planner could not keep the accumulator in
+# place and every action copied the names seen so far.
+action vbuf_has_text(b, name):
+    let i = 0
+    let n = vbuf_len(b)
+    while i < n bounded 1000000:
+        if vbuf_at(b, i) == name:
+            return 1
+        i += 1
+    return 0
+
+# Every call name in one routine body. The accumulator is a vbuf handle: the
+# storage grows behind the caller, so walking the tree recursively costs one
+# value per call name instead of one worklist slot per AST node.
+action calls_in_node(n: AstNode, out):
+    recursion bounded 256
+    if (n).kind == "CALL":
+        if has_dot((n).name) == 0:
+            vbuf_add(out, (n).name)
+    for c in (n).children:
+        calls_in_node(c, out)
+
+action calls_in_body(body: AstNode):
+    let out = vbuf_new()
+    calls_in_node(body, out)
+    return vbuf_list(out)
+
+# The call graph as adjacency rows, built once. Appending an edge into a vbuf
+# row keeps the work linear: assembling `[froms, tos]` and then scanning every
+# edge once per node allocated 7.6 MB and made the pass quadratic in the number
+# of routines.
+action call_graph(items, names):
+    let rows = vbuf_new()
+    vbuf_reserve(rows, len(names))
+    let i = 0
+    while i < len(names) bounded 1000000:
+        vbuf_add(rows, vbuf_new())
+        i += 1
     for item in items:
         let from = index_of(names, (item).name)
-        let callees = calls_in_stmts(kids_of(child_at(item, 2)), [])
-        for c in callees:
-            let to = index_of(names, c)
-            if to >= 0:
-                froms += [from]
-                tos += [to]
-    return [froms, tos]
+        if from >= 0:
+            for c in calls_in_body(child_at(item, 2)):
+                let to = index_of(names, c)
+                if to >= 0:
+                    vbuf_add(vbuf_at(rows, from), to)
+    let out = vbuf_new()
+    vbuf_reserve(out, len(names))
+    for r in vbuf_list(rows):
+        vbuf_add(out, vbuf_list(r))
+    return vbuf_list(out)
 
-action neighbours(froms, tos, idx):
-    let out = []
+# The transpose of the call graph, same shape. Kosaraju's second pass walks it
+# to collect one strongly connected component per tree.
+action reverse_graph(adj):
+    let n = len(adj)
+    let rows = vbuf_new()
+    vbuf_reserve(rows, n)
     let i = 0
-    let len = len(froms)
-    while i < len bounded 1000000000:
-        if ((froms)[i] otherwise (0 - 1)) == idx:
-            out += [((tos)[i] otherwise (0 - 1))]
+    while i < n bounded 1000000:
+        vbuf_add(rows, vbuf_new())
         i += 1
-    return out
+    let from = 0
+    for row in adj:
+        for to in row:
+            vbuf_add(vbuf_at(rows, to), from)
+        from += 1
+    let out = vbuf_new()
+    vbuf_reserve(out, n)
+    for r in vbuf_list(rows):
+        vbuf_add(out, vbuf_list(r))
+    return vbuf_list(out)
 
-# Does one routine reach another through the call graph? A cycle back to the
-# starting routine is recursion, and recursion needs a declared ceiling.
-action reaches(start_idx, target_idx, froms, tos):
-    let stack = neighbours(froms, tos, start_idx)
-    let visited = []
-    let found = 0
-    let fuel = 0
-    # The stack is only ever appended to, so it is walked with a forward cursor
-    # and a scalar limit: the list grows in place and no step copies it. Popping
-    # by rebuilding the list (drop_last) cost a copy per node, which was 19 MB
-    # and 690,000 allocations on this compiler's own monolith.
-    let cursor = 0
-    let limit = len(stack)
-    while (cursor < limit) and (found == 0) and (fuel < 100000) bounded 100000:
-        fuel += 1
-        let cur = ((stack)[cursor] otherwise (0 - 1))
-        cursor += 1
-        if cur == target_idx:
-            found = 1
-        elif list_has(visited, cur) == 0:
-            visited += [cur]
-            for c in neighbours(froms, tos, cur):
-                # Push only what is neither visited nor already waiting.
-                # Without this check a dense call graph pushes the same
-                # callee over and over, and the stack list (copied on every
-                # push) grows exponentially: that was gigabytes on this
-                # compiler's own monolith.
-                if (list_has(visited, c) == 0) and (list_has(stack, c) == 0):
-                    stack += [c]
-                    limit += 1
-    return found
+# Depth-first finishing order over the call graph. The DFS stack is two vbufs
+# with a depth cursor instead of a list that is pushed and popped: a list is a
+# value, so every push copied the whole pending set.
+action finish_order(adj):
+    let n = len(adj)
+    let seen = vbuf_new()
+    vbuf_reserve(seen, n)
+    let i = 0
+    while i < n bounded 1000000:
+        vbuf_add(seen, 0)
+        i += 1
+    let order = vbuf_new()
+    let nodes = vbuf_new()
+    let iters = vbuf_new()
+    let start = 0
+    while start < n bounded 1000000:
+        if vbuf_at(seen, start) == 0:
+            vbuf_set(seen, start, 1)
+            if vbuf_len(nodes) == 0:
+                vbuf_add(nodes, start)
+                vbuf_add(iters, 0)
+            else:
+                vbuf_set(nodes, 0, start)
+                vbuf_set(iters, 0, 0)
+            let depth = 0
+            while depth >= 0 bounded 1000000000:
+                let u = vbuf_at(nodes, depth)
+                let ci = vbuf_at(iters, depth)
+                let row = ((adj)[u] otherwise [])
+                if ci < len(row):
+                    vbuf_set(iters, depth, (ci + 1))
+                    let w = ((row)[ci] otherwise 0)
+                    if vbuf_at(seen, w) == 0:
+                        vbuf_set(seen, w, 1)
+                        depth += 1
+                        if depth < vbuf_len(nodes):
+                            vbuf_set(nodes, depth, w)
+                            vbuf_set(iters, depth, 0)
+                        else:
+                            vbuf_add(nodes, w)
+                            vbuf_add(iters, 0)
+                else:
+                    vbuf_add(order, u)
+                    depth -= 1
+        start += 1
+    return order
+
+# The routines that lie on a cycle, as a 0/1 row indexed like `names`. One
+# Kosaraju pass replaces one DFS per routine: the old reachability query took a
+# list through `list_has`, so the append-only planner could not keep the stack
+# in place and every push copied it (122 MB on this compiler's own monolith).
+# A routine is recursive iff its component has more than one node or it calls
+# itself directly.
+action cyclic_nodes(adj):
+    let n = len(adj)
+    let flags = vbuf_new()
+    vbuf_reserve(flags, n)
+    let i = 0
+    while i < n bounded 1000000:
+        vbuf_add(flags, 0)
+        i += 1
+    let self = 0
+    for row in adj:
+        if list_has(row, self) == 1:
+            vbuf_set(flags, self, 1)
+        self += 1
+    let rev = reverse_graph(adj)
+    let order = finish_order(adj)
+    let seen = vbuf_new()
+    vbuf_reserve(seen, n)
+    i = 0
+    while i < n bounded 1000000:
+        vbuf_add(seen, 0)
+        i += 1
+    let nodes = vbuf_new()
+    let iters = vbuf_new()
+    let comp = vbuf_new()
+    let oi = (vbuf_len(order) - 1)
+    while oi >= 0 bounded 1000000:
+        let v = vbuf_at(order, oi)
+        oi -= 1
+        if vbuf_at(seen, v) == 0:
+            vbuf_clear(comp)
+            vbuf_set(seen, v, 1)
+            if vbuf_len(nodes) == 0:
+                vbuf_add(nodes, v)
+                vbuf_add(iters, 0)
+            else:
+                vbuf_set(nodes, 0, v)
+                vbuf_set(iters, 0, 0)
+            let depth = 0
+            while depth >= 0 bounded 1000000000:
+                let u = vbuf_at(nodes, depth)
+                let ci = vbuf_at(iters, depth)
+                let row = ((rev)[u] otherwise [])
+                if ci < len(row):
+                    vbuf_set(iters, depth, (ci + 1))
+                    let w = ((row)[ci] otherwise 0)
+                    if vbuf_at(seen, w) == 0:
+                        vbuf_set(seen, w, 1)
+                        depth += 1
+                        if depth < vbuf_len(nodes):
+                            vbuf_set(nodes, depth, w)
+                            vbuf_set(iters, depth, 0)
+                        else:
+                            vbuf_add(nodes, w)
+                            vbuf_add(iters, 0)
+                else:
+                    vbuf_add(comp, u)
+                    depth -= 1
+            if vbuf_len(comp) > 1:
+                for x in vbuf_list(comp):
+                    vbuf_set(flags, x, 1)
+    return vbuf_list(flags)
 
 action recursion_bound_of(item: AstNode):
     let contracts = child_at(item, 1)
@@ -1372,7 +1505,7 @@ action param_facts(item: AstNode, items) -> list:
             out += [("recparam:" + (p).name)]
     return out
 
-action check_item(item: AstNode, module_needs, items, names_all, froms, tos, open):
+action check_item(item: AstNode, module_needs, items, names_all, cyclic, open):
     let out = contract_diags(item)
     let needs = (module_needs + routine_needs(item))
     let names = param_names(item)
@@ -1383,7 +1516,8 @@ action check_item(item: AstNode, module_needs, items, names_all, froms, tos, ope
         if ends_with_verdict((body).children) == 0:
             out += [diag("E_KAZE_FILTER_FALLTHROUGH", (item).line, "this filter can fall off the end without an allow or a reject verdict")]
     if recursion_bound_of(item) == 0:
-        if reaches(index_of(names_all, (item).name), index_of(names_all, (item).name), froms, tos) == 1:
+        let at = index_of(names_all, (item).name)
+        if (at >= 0) and (((cyclic)[at] otherwise 0) == 1):
             out += [diag("E_KAZE_RECURSION_UNBOUNDED", (item).line, ("'" + (item).name + "' reaches itself and declares no ceiling; add a bounded recursion declaration at the top of its body"))]
     return out
 
@@ -2019,6 +2153,11 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
         let rn0 = infer_expr(child_at(e, 0), env, binds, items, diags)
         let rn1 = infer_expr(child_at(e, 1), env, binds, items, diags)
         return [["num"], ((rn1)[1] otherwise binds), ((rn1)[2] otherwise diags)]
+    if name == "nums_set":
+        let rn2 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        let rn3 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        let rn4 = infer_expr(child_at(e, 2), env, binds, items, diags)
+        return [["num"], ((rn4)[1] otherwise binds), ((rn4)[2] otherwise diags)]
     if name == "vbuf_reserve":
         let rr0 = infer_expr(child_at(e, 0), env, binds, items, diags)
         let rr1 = infer_expr(child_at(e, 1), env, binds, items, diags)
@@ -2027,6 +2166,11 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
         let rv0 = infer_expr(child_at(e, 0), env, binds, items, diags)
         let rv1 = infer_expr(child_at(e, 1), env, binds, items, diags)
         return [["num"], ((rv1)[1] otherwise binds), ((rv1)[2] otherwise diags)]
+    if name == "vbuf_set":
+        let rw0 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        let rw1 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        let rw2 = infer_expr(child_at(e, 2), env, binds, items, diags)
+        return [["num"], ((rw2)[1] otherwise binds), ((rw2)[2] otherwise diags)]
     if name == "vbuf_len":
         let rb6 = infer_expr(child_at(e, 0), env, binds, items, diags)
         return [["num"], ((rb6)[1] otherwise binds), ((rb6)[2] otherwise diags)]
@@ -2170,30 +2314,24 @@ action tensor_builtin_name(nm) -> num:
         return 1
     return 0
 
-# Every call name in the program, in one worklist walk. Two shapes were worse:
-# collecting the call nodes and converting them afterwards copied a growing
-# accumulator once per item (75 MB), and threading a list through a recursive
-# walk does the same because an accumulator that is passed as an argument is not
-# provably append-only, so every step copies (478 MB). A worklist keeps both the
-# stack and the names as plain append-only locals, which the planner grows in
-# place, and it cannot recurse into the C stack either.
+# Every call name in the program. Two shapes were worse: collecting the call
+# nodes and converting them afterwards copied a growing accumulator once per
+# item (75 MB), and threading a list through a recursive walk copies the whole
+# list on every append. The accumulator here is a vbuf handle, so passing it
+# down the recursion passes a pointer, not the storage.
+action collect_call_names_node(n: AstNode, out):
+    recursion bounded 256
+    if (n).kind == "CALL":
+        if has_dot((n).name) == 0:
+            vbuf_add(out, (n).name)
+    for c in (n).children:
+        collect_call_names_node(c, out)
+
 action collect_call_names(items: list) -> list:
-    let out = []
-    let stack = []
+    let out = vbuf_new()
     for item in items:
-        stack += [item]
-    let cursor = 0
-    let limit = len(stack)
-    while cursor < limit bounded 10000000000:
-        let n = ((stack)[cursor] otherwise none_node())
-        cursor += 1
-        if (n).kind == "CALL":
-            if has_dot((n).name) == 0:
-                out += [(n).name]
-        for c in (n).children:
-            stack += [c]
-            limit += 1
-    return out
+        collect_call_names_node(item, out)
+    return vbuf_list(out)
 
 action tensor_diags(items: list, need_list: list, needs_node: AstNode) -> list:
     recursion bounded 64
@@ -2260,10 +2398,9 @@ action check_program(prog: AstNode):
     # per routine made the recursion check quadratic in the module.
     let declared = declared_families(need_list)
     let names_all = routine_names(items)
-    let seen_actions = []
-    let graph = call_edges(items, names_all)
-    let froms = ((graph)[0] otherwise [])
-    let tos = ((graph)[1] otherwise [])
+    let seen_actions = vbuf_new()
+    let adj = call_graph(items, names_all)
+    let cyclic = cyclic_nodes(adj)
     i = 0
     while i < len(items) bounded 1000000000:
         let item = node_at(items, i)
@@ -2271,11 +2408,11 @@ action check_program(prog: AstNode):
             # The QBE back end used to be the only place that refused two
             # actions with one name, so `check` and `emit-c` accepted a file
             # `emit-qbe` rejected. The rule belongs here, once.
-            if list_has(seen_actions, (item).name) == 1:
+            if vbuf_has_text(seen_actions, (item).name) == 1:
                 out += [diag("E_KAZE_DUPLICATE_ROUTINE", (item).line, ("routine '" + (item).name + "' is declared more than once"))]
-            seen_actions += [(item).name]
+            vbuf_add(seen_actions, (item).name)
         if is_callable_item(item) == 1:
-            out += check_item(item, declared, items, names_all, froms, tos, open)
+            out += check_item(item, declared, items, names_all, cyclic, open)
         if (item).kind == "RECORD":
             if is_upper((item).name) == 0:
                 out += [diag("E_KAZE_CASING", (item).line, ("record '" + (item).name + "' must start with a capital letter (PascalCase)"))]

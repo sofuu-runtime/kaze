@@ -857,7 +857,7 @@ action get_c_runtime_header():
     h += "    KzVBuf* b = kz_vbuf_of(v);\n"
     h += "    if (b == NULL) return v;\n"
     h += "    if (b->len + 1 > b->cap) {\n"
-    h += "        size_t cap = b->cap ? (b->cap * 2) : 64;\n"
+    h += "        size_t cap = b->cap ? (b->cap * 2) : 4;\n"
     h += "        KzValue* it = (KzValue*)kz_alloc(cap * sizeof(KzValue));\n"
     h += "        if (it == NULL) return v;\n"
     h += "        if (b->len) memcpy(it, b->items, b->len * sizeof(KzValue));\n"
@@ -933,6 +933,12 @@ action get_c_runtime_header():
     h += "    b->len += 1;\n"
     h += "    return v;\n"
     h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_nums_set(KzValue v, KzValue i, KzValue x) {\n"
+    h += "    KzNums* b = kz_nums_of(v);\n"
+    h += "    size_t idx = (i.kind == KZ_VAL_NUM && i.as.number >= 0.0) ? (size_t)i.as.number : 0;\n"
+    h += "    if (b != NULL && idx < b->len) b->items[idx] = (x.kind == KZ_VAL_NUM) ? x.as.number : 0.0;\n"
+    h += "    return v;\n"
+    h += "}\n"
     h += "KZ_MAYBE_UNUSED static KzValue kz_nums_at(KzValue v, KzValue i) {\n"
     h += "    KzNums* b = kz_nums_of(v);\n"
     h += "    size_t idx = (i.kind == KZ_VAL_NUM && i.as.number >= 0.0) ? (size_t)i.as.number : 0;\n"
@@ -965,6 +971,15 @@ action get_c_runtime_header():
     h += "KZ_MAYBE_UNUSED static KzValue kz_vbuf_clear(KzValue v) {\n"
     h += "    KzVBuf* b = kz_vbuf_of(v);\n"
     h += "    if (b != NULL) { b->len = 0; }\n"
+    h += "    return v;\n"
+    h += "}\n"
+    h += "/* Patch one element in place. The bytecode writer keeps its instruction\n"
+    h += "   stream in a vbuf and reserves a jump displacement before the target is\n"
+    h += "   known; replacing the element must not rebuild the whole buffer. */\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_vbuf_set(KzValue v, KzValue i, KzValue x) {\n"
+    h += "    KzVBuf* b = kz_vbuf_of(v);\n"
+    h += "    size_t idx = (i.kind == KZ_VAL_NUM && i.as.number >= 0.0) ? (size_t)i.as.number : 0;\n"
+    h += "    if (b != NULL && idx < b->len) b->items[idx] = x;\n"
     h += "    return v;\n"
     h += "}\n"
     h += "/* Bitwise operators. Kaze numbers are doubles and the portable integer range is\n"
@@ -1879,6 +1894,8 @@ action emit_c_call(node: AstNode):
         return ("kz_vbuf_clear(" + nth_arg(args, 0) + ")")
     if name == "vbuf_at":
         return ("kz_vbuf_at(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "vbuf_set":
+        return ("kz_vbuf_set(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ")")
     if name == "vbuf_reserve":
         return ("kz_vbuf_reserve(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
     if name == "nums_new":
@@ -1891,6 +1908,8 @@ action emit_c_call(node: AstNode):
         return ("kz_nums_add(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
     if name == "nums_at":
         return ("kz_nums_at(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "nums_set":
+        return ("kz_nums_set(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ")")
     if name == "sin":
         return ("kz_math_sin(" + nth_arg(args, 0) + ")")
     if name == "cos":

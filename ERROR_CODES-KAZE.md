@@ -12,9 +12,9 @@ diagnostic cannot land undocumented.
 | `E_KAZE_ALIAS_CONFLICT` | `compiler/kaze_self.kaze`, `compiler/module.kaze` | `cur_diags += [diag_in("E_KAZE_ALIAS_CONFLICT", 1, "two imports in this module share one alias", norm)]` |
 | `E_KAZE_AMBIGUOUS_SYMBOL` | `compiler/kaze_self.kaze`, `compiler/module.kaze` | `out += [diag_in("E_KAZE_AMBIGUOUS_SYMBOL", line, ("'" + name + "' is exported by more than one imported module"), (module).path)]` |
 | `E_KAZE_BACKEND_UNSUPPORTED` | `compiler/ir.kaze`, `compiler/kaze_self.kaze`, `compiler/main.kaze` | `# E_KAZE_BACKEND_UNSUPPORTED for a successful empty program.` |
-| `E_KAZE_BAD_OPCODE` | `compiler/kaze_self.kaze`, `compiler/main.kaze` | `return [bc_fail(st, ("E_KAZE_BAD_OPCODE: " + bc_num_text(op) + " is not in the frozen ISA table")), 0]` |
+| `E_KAZE_BAD_OPCODE` | `compiler/kaze_self.kaze`, `compiler/main.kaze` | `bc_fail(st, ("E_KAZE_BAD_OPCODE: " + bc_num_text(op) + " is not in the frozen ISA table"))` |
 | `E_KAZE_BOUNDS` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   7. a constant index outside a literal's length:           E_KAZE_BOUNDS` |
-| `E_KAZE_BYTECODE_TEXT` | `compiler/kaze_self.kaze`, `compiler/main.kaze` | `return [bc_fail(st, "E_KAZE_BYTECODE_TEXT: a text constant holds a non-ASCII character; the minimal module writer has no UTF-8 encoder"), 0]` |
+| `E_KAZE_BYTECODE_TEXT` | `compiler/kaze_self.kaze`, `compiler/main.kaze` | `return [bc_fail(st, "E_KAZE_BYTECODE_TEXT: a text constant is longer than 100000 bytes; the module writer's field cap cannot name it without truncating the p...` |
 | `E_KAZE_CALL_ARGS` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `out += [diag("E_KAZE_CALL_ARGS", (e).line, ("'" + name + "' expects 2 arguments: collection and pure worker routine"))]` |
 | `E_KAZE_CAP_DENIED` | `compiler/kaze_self.kaze`, `compiler/module.kaze` | `out += [diag_in("E_KAZE_CAP_DENIED", (call).line, ("calling '" + mz_basename((target).path) + "." + (item).name + "' needs '" + f + "'; declare it in this mo...` |
 | `E_KAZE_CAP_OP` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   2. a capability operation the registry does not know:     E_KAZE_CAP_OP` |
@@ -35,8 +35,9 @@ diagnostic cannot land undocumented.
 | `E_KAZE_FUEL_EXHAUSTED` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze` | `h += "    if (f->fuel <= 0) kz_conc_fail(\"E_KAZE_FUEL_EXHAUSTED\", \"a task spent its whole fuel budget\");\n"` |
 | `E_KAZE_GUARD` | `compiler/codegen.kaze`, `compiler/ir.kaze`, `compiler/kaze_self.kaze` | `code = (code + ind + "    fprintf(stderr, \"E_KAZE_GUARD: the invariant at line " + (s).line + " is false\\n\");\n")` |
 | `E_KAZE_HOLE` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `diags += [diag("E_KAZE_HOLE", (e).line, ("unfinished hole: expected " + what + "; run 'kaze check --holes --json' for its context"))]` |
+| `E_KAZE_HOST` | `compiler/kaze_self.kaze`, `compiler/main.kaze` | `# without one the VM traps E_KAZE_HOST instead of inventing a value.` |
 | `E_KAZE_IMPURE_PARALLEL` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `out += [diag("E_KAZE_IMPURE_PARALLEL", (e).line, ("'" + name + "' worker routine '" + fn_name + "' is impure; parallel operations require pure actions (needs...` |
-| `E_KAZE_IR_INVALID` | `compiler/ir.kaze`, `compiler/kaze_self.kaze` | `errors += [("E_KAZE_IR_INVALID: duplicate routine '" + (f).name + "'")]` |
+| `E_KAZE_IR_INVALID` | `compiler/ir.kaze`, `compiler/kaze_self.kaze`, `compiler/qbe_codegen.kaze` | `errors += [("E_KAZE_IR_INVALID: duplicate routine '" + (f).name + "'")]` |
 | `E_KAZE_IR_UNHANDLED` | `compiler/ir.kaze`, `compiler/kaze_self.kaze`, `compiler/main.kaze` | `if (len((lowered).errors) > 0) or (ir_text_has(out, "E_KAZE_IR_UNHANDLED") == 1):` |
 | `E_KAZE_LOOP_BOUND` | `compiler/checker.kaze`, `compiler/codegen.kaze`, `compiler/ir.kaze` | `# ten and trapped E_KAZE_LOOP_BOUND at 10000.` |
 | `E_KAZE_LOOP_UNBOUNDED` | `compiler/checker.kaze`, `compiler/ir.kaze`, `compiler/kaze_self.kaze` | `#   8. a while loop with no bounded ceiling:                  E_KAZE_LOOP_UNBOUNDED` |
@@ -63,4 +64,4 @@ diagnostic cannot land undocumented.
 | `E_KAZE_UNSUPPORTED` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze`, `compiler/machine.kaze` | `h += "    fprintf(stderr, \"E_KAZE_UNSUPPORTED: %s is not lowered by the pure-Kaze C emitter\\n\", what);\n"` |
 | `E_KAZE_YIELD` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   a. yield only inside a fiber body                 E_KAZE_YIELD` |
 
-Total: 55 codes in 17 compiler files.
+Total: 56 codes in 17 compiler files.

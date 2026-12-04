@@ -428,10 +428,9 @@ action mz_exported_items(module: KzModule) -> list:
     let strict = mz_has_pub(module)
     let out = []
     for it in (module).items:
-        if item_is_test(it) == 1:
-            continue
-        if (strict == 0) or (item_is_pub(it) == 1):
-            out += [it]
+        if item_is_test(it) == 0:
+            if (strict == 0) or (item_is_pub(it) == 1):
+                out += [it]
     return out
 
 action mz_use_target(module: KzModule, u: AstNode, mods: list) -> KzModule:
@@ -1015,9 +1014,8 @@ action mz_merged_program(mods: list) -> AstNode:
         for it in (m).rewritten:
             # A test belongs to the module that wrote it. Compiling a suite
             # should not run its dependencies' tests a second time.
-            if ((m).root == 0) and (item_is_test(it) == 1):
-                continue
-            items += [it]
+            if ((m).root != 0) or (item_is_test(it) == 0):
+                items += [it]
     let entry = mz_root_entry(root)
     let config = mz_config_with_entry(program_config((root).prog), entry)
     return make_program([], mz_need_nodes(mz_union_needs(mods)), items, config)

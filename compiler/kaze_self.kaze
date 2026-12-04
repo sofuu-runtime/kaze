@@ -2846,7 +2846,7 @@ action pure_builtin(name):
     # does not reach outside the process.
     if (name == "buf_new") or (name == "buf_add") or (name == "buf_text") or (name == "buf_len") or (name == "buf_clear"):
         return 1
-    if (name == "vbuf_new") or (name == "vbuf_add") or (name == "vbuf_list") or (name == "vbuf_len") or (name == "vbuf_clear") or (name == "vbuf_at") or (name == "vbuf_reserve") or (name == "nums_new") or (name == "nums_reserve") or (name == "nums_add") or (name == "nums_at") or (name == "nums_len"):
+    if (name == "vbuf_new") or (name == "vbuf_add") or (name == "vbuf_list") or (name == "vbuf_len") or (name == "vbuf_clear") or (name == "vbuf_at") or (name == "vbuf_reserve") or (name == "vbuf_set") or (name == "nums_new") or (name == "nums_reserve") or (name == "nums_add") or (name == "nums_at") or (name == "nums_set") or (name == "nums_len"):
         return 1
     # A window into a string: a value like any other text, but it shares the
     # source's bytes instead of copying them.
@@ -3602,60 +3602,193 @@ action index_of(names, name):
         i += 1
     return (0 - 1)
 
-action call_edges(items, names):
-    let froms = []
-    let tos = []
+# Membership in a buffer. `seen_actions += [name]` passed a list to `list_has`
+# in the duplicate-action loop, so the planner could not keep the accumulator in
+# place and every action copied the names seen so far.
+action vbuf_has_text(b, name):
+    let i = 0
+    let n = vbuf_len(b)
+    while i < n bounded 1000000:
+        if vbuf_at(b, i) == name:
+            return 1
+        i += 1
+    return 0
+
+# Every call name in one routine body. The accumulator is a vbuf handle: the
+# storage grows behind the caller, so walking the tree recursively costs one
+# value per call name instead of one worklist slot per AST node.
+action calls_in_node(n: AstNode, out):
+    recursion bounded 256
+    if (n).kind == "CALL":
+        if has_dot((n).name) == 0:
+            vbuf_add(out, (n).name)
+    for c in (n).children:
+        calls_in_node(c, out)
+
+action calls_in_body(body: AstNode):
+    let out = vbuf_new()
+    calls_in_node(body, out)
+    return vbuf_list(out)
+
+# The call graph as adjacency rows, built once. Appending an edge into a vbuf
+# row keeps the work linear: assembling `[froms, tos]` and then scanning every
+# edge once per node allocated 7.6 MB and made the pass quadratic in the number
+# of routines.
+action call_graph(items, names):
+    let rows = vbuf_new()
+    vbuf_reserve(rows, len(names))
+    let i = 0
+    while i < len(names) bounded 1000000:
+        vbuf_add(rows, vbuf_new())
+        i += 1
     for item in items:
         let from = index_of(names, (item).name)
-        let callees = calls_in_stmts(kids_of(child_at(item, 2)), [])
-        for c in callees:
-            let to = index_of(names, c)
-            if to >= 0:
-                froms += [from]
-                tos += [to]
-    return [froms, tos]
+        if from >= 0:
+            for c in calls_in_body(child_at(item, 2)):
+                let to = index_of(names, c)
+                if to >= 0:
+                    vbuf_add(vbuf_at(rows, from), to)
+    let out = vbuf_new()
+    vbuf_reserve(out, len(names))
+    for r in vbuf_list(rows):
+        vbuf_add(out, vbuf_list(r))
+    return vbuf_list(out)
 
-action neighbours(froms, tos, idx):
-    let out = []
+# The transpose of the call graph, same shape. Kosaraju's second pass walks it
+# to collect one strongly connected component per tree.
+action reverse_graph(adj):
+    let n = len(adj)
+    let rows = vbuf_new()
+    vbuf_reserve(rows, n)
     let i = 0
-    let len = len(froms)
-    while i < len bounded 1000000000:
-        if ((froms)[i] otherwise (0 - 1)) == idx:
-            out += [((tos)[i] otherwise (0 - 1))]
+    while i < n bounded 1000000:
+        vbuf_add(rows, vbuf_new())
         i += 1
-    return out
+    let from = 0
+    for row in adj:
+        for to in row:
+            vbuf_add(vbuf_at(rows, to), from)
+        from += 1
+    let out = vbuf_new()
+    vbuf_reserve(out, n)
+    for r in vbuf_list(rows):
+        vbuf_add(out, vbuf_list(r))
+    return vbuf_list(out)
 
-# Does one routine reach another through the call graph? A cycle back to the
-# starting routine is recursion, and recursion needs a declared ceiling.
-action reaches(start_idx, target_idx, froms, tos):
-    let stack = neighbours(froms, tos, start_idx)
-    let visited = []
-    let found = 0
-    let fuel = 0
-    # The stack is only ever appended to, so it is walked with a forward cursor
-    # and a scalar limit: the list grows in place and no step copies it. Popping
-    # by rebuilding the list (drop_last) cost a copy per node, which was 19 MB
-    # and 690,000 allocations on this compiler's own monolith.
-    let cursor = 0
-    let limit = len(stack)
-    while (cursor < limit) and (found == 0) and (fuel < 100000) bounded 100000:
-        fuel += 1
-        let cur = ((stack)[cursor] otherwise (0 - 1))
-        cursor += 1
-        if cur == target_idx:
-            found = 1
-        elif list_has(visited, cur) == 0:
-            visited += [cur]
-            for c in neighbours(froms, tos, cur):
-                # Push only what is neither visited nor already waiting.
-                # Without this check a dense call graph pushes the same
-                # callee over and over, and the stack list (copied on every
-                # push) grows exponentially: that was gigabytes on this
-                # compiler's own monolith.
-                if (list_has(visited, c) == 0) and (list_has(stack, c) == 0):
-                    stack += [c]
-                    limit += 1
-    return found
+# Depth-first finishing order over the call graph. The DFS stack is two vbufs
+# with a depth cursor instead of a list that is pushed and popped: a list is a
+# value, so every push copied the whole pending set.
+action finish_order(adj):
+    let n = len(adj)
+    let seen = vbuf_new()
+    vbuf_reserve(seen, n)
+    let i = 0
+    while i < n bounded 1000000:
+        vbuf_add(seen, 0)
+        i += 1
+    let order = vbuf_new()
+    let nodes = vbuf_new()
+    let iters = vbuf_new()
+    let start = 0
+    while start < n bounded 1000000:
+        if vbuf_at(seen, start) == 0:
+            vbuf_set(seen, start, 1)
+            if vbuf_len(nodes) == 0:
+                vbuf_add(nodes, start)
+                vbuf_add(iters, 0)
+            else:
+                vbuf_set(nodes, 0, start)
+                vbuf_set(iters, 0, 0)
+            let depth = 0
+            while depth >= 0 bounded 1000000000:
+                let u = vbuf_at(nodes, depth)
+                let ci = vbuf_at(iters, depth)
+                let row = ((adj)[u] otherwise [])
+                if ci < len(row):
+                    vbuf_set(iters, depth, (ci + 1))
+                    let w = ((row)[ci] otherwise 0)
+                    if vbuf_at(seen, w) == 0:
+                        vbuf_set(seen, w, 1)
+                        depth += 1
+                        if depth < vbuf_len(nodes):
+                            vbuf_set(nodes, depth, w)
+                            vbuf_set(iters, depth, 0)
+                        else:
+                            vbuf_add(nodes, w)
+                            vbuf_add(iters, 0)
+                else:
+                    vbuf_add(order, u)
+                    depth -= 1
+        start += 1
+    return order
+
+# The routines that lie on a cycle, as a 0/1 row indexed like `names`. One
+# Kosaraju pass replaces one DFS per routine: the old reachability query took a
+# list through `list_has`, so the append-only planner could not keep the stack
+# in place and every push copied it (122 MB on this compiler's own monolith).
+# A routine is recursive iff its component has more than one node or it calls
+# itself directly.
+action cyclic_nodes(adj):
+    let n = len(adj)
+    let flags = vbuf_new()
+    vbuf_reserve(flags, n)
+    let i = 0
+    while i < n bounded 1000000:
+        vbuf_add(flags, 0)
+        i += 1
+    let self = 0
+    for row in adj:
+        if list_has(row, self) == 1:
+            vbuf_set(flags, self, 1)
+        self += 1
+    let rev = reverse_graph(adj)
+    let order = finish_order(adj)
+    let seen = vbuf_new()
+    vbuf_reserve(seen, n)
+    i = 0
+    while i < n bounded 1000000:
+        vbuf_add(seen, 0)
+        i += 1
+    let nodes = vbuf_new()
+    let iters = vbuf_new()
+    let comp = vbuf_new()
+    let oi = (vbuf_len(order) - 1)
+    while oi >= 0 bounded 1000000:
+        let v = vbuf_at(order, oi)
+        oi -= 1
+        if vbuf_at(seen, v) == 0:
+            vbuf_clear(comp)
+            vbuf_set(seen, v, 1)
+            if vbuf_len(nodes) == 0:
+                vbuf_add(nodes, v)
+                vbuf_add(iters, 0)
+            else:
+                vbuf_set(nodes, 0, v)
+                vbuf_set(iters, 0, 0)
+            let depth = 0
+            while depth >= 0 bounded 1000000000:
+                let u = vbuf_at(nodes, depth)
+                let ci = vbuf_at(iters, depth)
+                let row = ((rev)[u] otherwise [])
+                if ci < len(row):
+                    vbuf_set(iters, depth, (ci + 1))
+                    let w = ((row)[ci] otherwise 0)
+                    if vbuf_at(seen, w) == 0:
+                        vbuf_set(seen, w, 1)
+                        depth += 1
+                        if depth < vbuf_len(nodes):
+                            vbuf_set(nodes, depth, w)
+                            vbuf_set(iters, depth, 0)
+                        else:
+                            vbuf_add(nodes, w)
+                            vbuf_add(iters, 0)
+                else:
+                    vbuf_add(comp, u)
+                    depth -= 1
+            if vbuf_len(comp) > 1:
+                for x in vbuf_list(comp):
+                    vbuf_set(flags, x, 1)
+    return vbuf_list(flags)
 
 action recursion_bound_of(item: AstNode):
     let contracts = child_at(item, 1)
@@ -3931,7 +4064,7 @@ action param_facts(item: AstNode, items) -> list:
             out += [("recparam:" + (p).name)]
     return out
 
-action check_item(item: AstNode, module_needs, items, names_all, froms, tos, open):
+action check_item(item: AstNode, module_needs, items, names_all, cyclic, open):
     let out = contract_diags(item)
     let needs = (module_needs + routine_needs(item))
     let names = param_names(item)
@@ -3942,7 +4075,8 @@ action check_item(item: AstNode, module_needs, items, names_all, froms, tos, ope
         if ends_with_verdict((body).children) == 0:
             out += [diag("E_KAZE_FILTER_FALLTHROUGH", (item).line, "this filter can fall off the end without an allow or a reject verdict")]
     if recursion_bound_of(item) == 0:
-        if reaches(index_of(names_all, (item).name), index_of(names_all, (item).name), froms, tos) == 1:
+        let at = index_of(names_all, (item).name)
+        if (at >= 0) and (((cyclic)[at] otherwise 0) == 1):
             out += [diag("E_KAZE_RECURSION_UNBOUNDED", (item).line, ("'" + (item).name + "' reaches itself and declares no ceiling; add a bounded recursion declaration at the top of its body"))]
     return out
 
@@ -4578,6 +4712,11 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
         let rn0 = infer_expr(child_at(e, 0), env, binds, items, diags)
         let rn1 = infer_expr(child_at(e, 1), env, binds, items, diags)
         return [["num"], ((rn1)[1] otherwise binds), ((rn1)[2] otherwise diags)]
+    if name == "nums_set":
+        let rn2 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        let rn3 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        let rn4 = infer_expr(child_at(e, 2), env, binds, items, diags)
+        return [["num"], ((rn4)[1] otherwise binds), ((rn4)[2] otherwise diags)]
     if name == "vbuf_reserve":
         let rr0 = infer_expr(child_at(e, 0), env, binds, items, diags)
         let rr1 = infer_expr(child_at(e, 1), env, binds, items, diags)
@@ -4586,6 +4725,11 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
         let rv0 = infer_expr(child_at(e, 0), env, binds, items, diags)
         let rv1 = infer_expr(child_at(e, 1), env, binds, items, diags)
         return [["num"], ((rv1)[1] otherwise binds), ((rv1)[2] otherwise diags)]
+    if name == "vbuf_set":
+        let rw0 = infer_expr(child_at(e, 0), env, binds, items, diags)
+        let rw1 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        let rw2 = infer_expr(child_at(e, 2), env, binds, items, diags)
+        return [["num"], ((rw2)[1] otherwise binds), ((rw2)[2] otherwise diags)]
     if name == "vbuf_len":
         let rb6 = infer_expr(child_at(e, 0), env, binds, items, diags)
         return [["num"], ((rb6)[1] otherwise binds), ((rb6)[2] otherwise diags)]
@@ -4729,30 +4873,24 @@ action tensor_builtin_name(nm) -> num:
         return 1
     return 0
 
-# Every call name in the program, in one worklist walk. Two shapes were worse:
-# collecting the call nodes and converting them afterwards copied a growing
-# accumulator once per item (75 MB), and threading a list through a recursive
-# walk does the same because an accumulator that is passed as an argument is not
-# provably append-only, so every step copies (478 MB). A worklist keeps both the
-# stack and the names as plain append-only locals, which the planner grows in
-# place, and it cannot recurse into the C stack either.
+# Every call name in the program. Two shapes were worse: collecting the call
+# nodes and converting them afterwards copied a growing accumulator once per
+# item (75 MB), and threading a list through a recursive walk copies the whole
+# list on every append. The accumulator here is a vbuf handle, so passing it
+# down the recursion passes a pointer, not the storage.
+action collect_call_names_node(n: AstNode, out):
+    recursion bounded 256
+    if (n).kind == "CALL":
+        if has_dot((n).name) == 0:
+            vbuf_add(out, (n).name)
+    for c in (n).children:
+        collect_call_names_node(c, out)
+
 action collect_call_names(items: list) -> list:
-    let out = []
-    let stack = []
+    let out = vbuf_new()
     for item in items:
-        stack += [item]
-    let cursor = 0
-    let limit = len(stack)
-    while cursor < limit bounded 10000000000:
-        let n = ((stack)[cursor] otherwise none_node())
-        cursor += 1
-        if (n).kind == "CALL":
-            if has_dot((n).name) == 0:
-                out += [(n).name]
-        for c in (n).children:
-            stack += [c]
-            limit += 1
-    return out
+        collect_call_names_node(item, out)
+    return vbuf_list(out)
 
 action tensor_diags(items: list, need_list: list, needs_node: AstNode) -> list:
     recursion bounded 64
@@ -4819,10 +4957,9 @@ action check_program(prog: AstNode):
     # per routine made the recursion check quadratic in the module.
     let declared = declared_families(need_list)
     let names_all = routine_names(items)
-    let seen_actions = []
-    let graph = call_edges(items, names_all)
-    let froms = ((graph)[0] otherwise [])
-    let tos = ((graph)[1] otherwise [])
+    let seen_actions = vbuf_new()
+    let adj = call_graph(items, names_all)
+    let cyclic = cyclic_nodes(adj)
     i = 0
     while i < len(items) bounded 1000000000:
         let item = node_at(items, i)
@@ -4830,11 +4967,11 @@ action check_program(prog: AstNode):
             # The QBE back end used to be the only place that refused two
             # actions with one name, so `check` and `emit-c` accepted a file
             # `emit-qbe` rejected. The rule belongs here, once.
-            if list_has(seen_actions, (item).name) == 1:
+            if vbuf_has_text(seen_actions, (item).name) == 1:
                 out += [diag("E_KAZE_DUPLICATE_ROUTINE", (item).line, ("routine '" + (item).name + "' is declared more than once"))]
-            seen_actions += [(item).name]
+            vbuf_add(seen_actions, (item).name)
         if is_callable_item(item) == 1:
-            out += check_item(item, declared, items, names_all, froms, tos, open)
+            out += check_item(item, declared, items, names_all, cyclic, open)
         if (item).kind == "RECORD":
             if is_upper((item).name) == 0:
                 out += [diag("E_KAZE_CASING", (item).line, ("record '" + (item).name + "' must start with a capital letter (PascalCase)"))]
@@ -5303,10 +5440,9 @@ action mz_exported_items(module: KzModule) -> list:
     let strict = mz_has_pub(module)
     let out = []
     for it in (module).items:
-        if item_is_test(it) == 1:
-            continue
-        if (strict == 0) or (item_is_pub(it) == 1):
-            out += [it]
+        if item_is_test(it) == 0:
+            if (strict == 0) or (item_is_pub(it) == 1):
+                out += [it]
     return out
 
 action mz_use_target(module: KzModule, u: AstNode, mods: list) -> KzModule:
@@ -5890,9 +6026,8 @@ action mz_merged_program(mods: list) -> AstNode:
         for it in (m).rewritten:
             # A test belongs to the module that wrote it. Compiling a suite
             # should not run its dependencies' tests a second time.
-            if ((m).root == 0) and (item_is_test(it) == 1):
-                continue
-            items += [it]
+            if ((m).root != 0) or (item_is_test(it) == 0):
+                items += [it]
     let entry = mz_root_entry(root)
     let config = mz_config_with_entry(program_config((root).prog), entry)
     return make_program([], mz_need_nodes(mz_union_needs(mods)), items, config)
@@ -6065,18 +6200,18 @@ action mz_unit_program(module: KzModule, mods: list) -> AstNode:
 # This is the contract the writer obeys: bc_emit and bc_wide refuse a number
 # that is not listed, and `kaze surface` prints the table for the drift gate.
 action bc_opcodes() -> list:
-    return ["Const@0", "LoadLocal@1", "StoreLocal@2", "NewArr@3", "GetIndex@4", "Len@5", "Pop@6", "Add@7", "Sub@8", "Mul@9", "Div@10", "Mod@11", "Neg@12", "CmpLt@13", "CmpLe@14", "CmpGt@15", "CmpGe@16", "CmpEq@17", "CmpNe@18", "Not@19", "Jmp@20", "JmpIfFalse@21", "CallCap@22", "PolicyStop@23", "Ret@24", "RetUnit@25", "FuelTick@26", "Trap@27", "Halt@28", "JmpIfTrue@29", "GetField@30", "Jeq@31", "Jne@32", "VecNew@33", "VecDist@34", "VecBearing@35", "VecBearingBetween@36", "Sin@37", "Cos@38", "Atan2@39", "Sqrt@40", "DegToRad@41", "RadToDeg@42", "VecSlantDist@43", "TryBegin@44", "TryEnd@45", "LinkLost@46", "CallRoutine@47", "NewMap@48"]
+    return ["Const@0", "LoadLocal@1", "StoreLocal@2", "NewArr@3", "GetIndex@4", "Len@5", "Pop@6", "Add@7", "Sub@8", "Mul@9", "Div@10", "Mod@11", "Neg@12", "CmpLt@13", "CmpLe@14", "CmpGt@15", "CmpGe@16", "CmpEq@17", "CmpNe@18", "Not@19", "Jmp@20", "JmpIfFalse@21", "CallCap@22", "PolicyStop@23", "Ret@24", "RetUnit@25", "FuelTick@26", "Trap@27", "Halt@28", "JmpIfTrue@29", "GetField@30", "Jeq@31", "Jne@32", "VecNew@33", "VecDist@34", "VecBearing@35", "VecBearingBetween@36", "Sin@37", "Cos@38", "Atan2@39", "Sqrt@40", "DegToRad@41", "RadToDeg@42", "VecSlantDist@43", "TryBegin@44", "TryEnd@45", "LinkLost@46", "CallRoutine@47", "NewMap@48", "Character@49", "Code@50", "Slice@51", "Floor@52", "NumsNew@53", "NumsReserve@54", "NumsAdd@55", "NumsAt@56", "NumsLen@57", "VbufNew@58", "VbufAdd@59", "VbufList@60", "VbufLen@61", "VbufClear@62", "VbufAt@63", "VbufReserve@64", "VbufSet@65", "BufNew@66", "BufAdd@67", "BufText@68", "BufLen@69", "BufClear@70", "NumsSet@71"]
 
 # The numbers alone, for the writer's membership test.
 action bc_opcode_numbers() -> list:
-    return [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48]
+    return [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71]
 
-# True when n is a defined opcode. A writer bug that invents a number fails here
-# instead of producing a module the VM cannot run.
+# True when n is a defined opcode. The table above is contiguous from 0, and
+# this test used to rebuild the whole number list on every emitted word: on the
+# compiler's own monolith that was 272 MB in 255,000 allocations.
 action bc_opcode_known(n) -> num:
-    for m in bc_opcode_numbers():
-        if m == n:
-            return 1
+    if (n >= 0) and (n <= 71):
+        return 1
     return 0
 
 # machine.kaze — the dual-syntax engine.
@@ -9992,7 +10127,7 @@ action ir_lower_call(e: AstNode, g: IRGen, items, want) -> list:
         return [ir_emit(vg1, ("rt:kz_" + name), vd1, "", vty, ("val:" + ((vc)[1] otherwise ""))), vd1, vty]
     # Every numeric buffer builtin lowers the same way: each argument as a value,
     # one runtime call, one result.
-    if (name == "nums_new") or (name == "nums_reserve") or (name == "nums_add") or (name == "nums_at") or (name == "nums_len"):
+    if (name == "nums_new") or (name == "nums_reserve") or (name == "nums_add") or (name == "nums_at") or (name == "nums_len") or (name == "nums_set"):
         let nargc = len((e).children)
         let nargtext = ""
         let nai = 0
@@ -10033,6 +10168,23 @@ action ir_lower_call(e: AstNode, g: IRGen, items, want) -> list:
         let vg0b = ((vt0)[0] otherwise g1)
         let vd0b = ((vt0)[1] otherwise "")
         return [ir_emit(vg0b, "rt:kz_vbuf_at", vd0b, "", "val", ("val:" + ((vc0)[1] otherwise "") + " f64:" + ((vc1b)[1] otherwise ""))), vd0b, "val"]
+    if (name == "vbuf_set") and (len((e).children) == 3):
+        let ws0 = ir_lower_expr(child_at(e, 0), g1, items, "val")
+        g1 = ((ws0)[0] otherwise g1)
+        let wsc0 = ir_coerce(g1, ((ws0)[1] otherwise ""), ((ws0)[2] otherwise ""), "val")
+        g1 = ((wsc0)[0] otherwise g1)
+        let ws1 = ir_lower_expr(child_at(e, 1), g1, items, "f64")
+        g1 = ((ws1)[0] otherwise g1)
+        let wsc1 = ir_coerce(g1, ((ws1)[1] otherwise ""), ((ws1)[2] otherwise ""), "f64")
+        g1 = ((wsc1)[0] otherwise g1)
+        let ws2 = ir_lower_expr(child_at(e, 2), g1, items, "val")
+        g1 = ((ws2)[0] otherwise g1)
+        let wsc2 = ir_coerce(g1, ((ws2)[1] otherwise ""), ((ws2)[2] otherwise ""), "val")
+        g1 = ((wsc2)[0] otherwise g1)
+        let wst = ir_temp(g1)
+        let wsg = ((wst)[0] otherwise g1)
+        let wsd = ((wst)[1] otherwise "")
+        return [ir_emit(wsg, "rt:kz_vbuf_set", wsd, "", "val", ("val:" + ((wsc0)[1] otherwise "") + " f64:" + ((wsc1)[1] otherwise "") + " val:" + ((wsc2)[1] otherwise ""))), wsd, "val"]
     if (name == "vbuf_add") and (len((e).children) == 2):
         let va1 = ir_lower_expr(child_at(e, 0), g1, items, "val")
         g1 = ((va1)[0] otherwise g1)
@@ -11819,6 +11971,7 @@ action emit_qbe_phase(prog: AstNode) -> text:
     # the expensive tables are never built for an error path -- which is the path
     # this command is on today.
     let errs = ""
+    let seen_names = []
     for item in items:
         if (item).kind == "ACTION":
             let skip = 0
@@ -11833,11 +11986,19 @@ action emit_qbe_phase(prog: AstNode) -> text:
                 scratch_end()
                 for e in ((r)[1] otherwise []):
                     errs += (e + "\n")
-                # Duplicate actions are refused by the checker now. The slot
-                # table is still validated here: qbe_slot_type returns "" for a
-                # name the lowering never declared, and the back end must not
-                # guess a type or drop the instruction.
+                # Duplicate actions are refused by the checker now, and this is
+                # the one rule ir_lower_program used to add on top of the
+                # per-routine errors. It moved here so emit-qbe can keep the
+                # one-routine-at-a-time peak instead of lowering the whole
+                # program once more just to find a repeated name.
                 for f in ((r)[0] otherwise []):
+                    for old in seen_names:
+                        if old == (f).name:
+                            errs += ("E_KAZE_IR_INVALID: duplicate routine '" + (f).name + "'\n")
+                    seen_names += [(f).name]
+                    # The slot table is still validated here: qbe_slot_type
+                    # returns "" for a name the lowering never declared, and the
+                    # back end must not guess a type or drop the instruction.
                     let sl = qbe_slots_with_params(f)
                     for ins in (f).body:
                         if ((ins).op == "load") or ((ins).op == "store"):
@@ -12773,7 +12934,7 @@ action get_c_runtime_header():
     h += "    KzVBuf* b = kz_vbuf_of(v);\n"
     h += "    if (b == NULL) return v;\n"
     h += "    if (b->len + 1 > b->cap) {\n"
-    h += "        size_t cap = b->cap ? (b->cap * 2) : 64;\n"
+    h += "        size_t cap = b->cap ? (b->cap * 2) : 4;\n"
     h += "        KzValue* it = (KzValue*)kz_alloc(cap * sizeof(KzValue));\n"
     h += "        if (it == NULL) return v;\n"
     h += "        if (b->len) memcpy(it, b->items, b->len * sizeof(KzValue));\n"
@@ -12849,6 +13010,12 @@ action get_c_runtime_header():
     h += "    b->len += 1;\n"
     h += "    return v;\n"
     h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_nums_set(KzValue v, KzValue i, KzValue x) {\n"
+    h += "    KzNums* b = kz_nums_of(v);\n"
+    h += "    size_t idx = (i.kind == KZ_VAL_NUM && i.as.number >= 0.0) ? (size_t)i.as.number : 0;\n"
+    h += "    if (b != NULL && idx < b->len) b->items[idx] = (x.kind == KZ_VAL_NUM) ? x.as.number : 0.0;\n"
+    h += "    return v;\n"
+    h += "}\n"
     h += "KZ_MAYBE_UNUSED static KzValue kz_nums_at(KzValue v, KzValue i) {\n"
     h += "    KzNums* b = kz_nums_of(v);\n"
     h += "    size_t idx = (i.kind == KZ_VAL_NUM && i.as.number >= 0.0) ? (size_t)i.as.number : 0;\n"
@@ -12881,6 +13048,15 @@ action get_c_runtime_header():
     h += "KZ_MAYBE_UNUSED static KzValue kz_vbuf_clear(KzValue v) {\n"
     h += "    KzVBuf* b = kz_vbuf_of(v);\n"
     h += "    if (b != NULL) { b->len = 0; }\n"
+    h += "    return v;\n"
+    h += "}\n"
+    h += "/* Patch one element in place. The bytecode writer keeps its instruction\n"
+    h += "   stream in a vbuf and reserves a jump displacement before the target is\n"
+    h += "   known; replacing the element must not rebuild the whole buffer. */\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_vbuf_set(KzValue v, KzValue i, KzValue x) {\n"
+    h += "    KzVBuf* b = kz_vbuf_of(v);\n"
+    h += "    size_t idx = (i.kind == KZ_VAL_NUM && i.as.number >= 0.0) ? (size_t)i.as.number : 0;\n"
+    h += "    if (b != NULL && idx < b->len) b->items[idx] = x;\n"
     h += "    return v;\n"
     h += "}\n"
     h += "/* Bitwise operators. Kaze numbers are doubles and the portable integer range is\n"
@@ -13795,6 +13971,8 @@ action emit_c_call(node: AstNode):
         return ("kz_vbuf_clear(" + nth_arg(args, 0) + ")")
     if name == "vbuf_at":
         return ("kz_vbuf_at(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "vbuf_set":
+        return ("kz_vbuf_set(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ")")
     if name == "vbuf_reserve":
         return ("kz_vbuf_reserve(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
     if name == "nums_new":
@@ -13807,6 +13985,8 @@ action emit_c_call(node: AstNode):
         return ("kz_nums_add(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
     if name == "nums_at":
         return ("kz_nums_at(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "nums_set":
+        return ("kz_nums_set(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ")")
     if name == "sin":
         return ("kz_math_sin(" + nth_arg(args, 0) + ")")
     if name == "cos":
@@ -18104,17 +18284,10 @@ action emit_qbe_source(src: text) -> text:
     if len(diags) > 0:
         return backend_diag_text(diags)
     let prog = ((prepared)[0] otherwise parse_source(src))
-    # The duplicate-routine rule moved into IR lowering, so run it here rather
-    # than keeping a second scan in the QBE back end. This is also what makes
-    # `emit-qbe` refuse every program `check` refuses for that rule.
-    let lowered = ir_lower_program(prog)
-    let lowered_errs = (lowered).errors
-    if len(lowered_errs) > 0:
-        let status = exit_code(1)
-        let bad = ""
-        for e in lowered_errs:
-            bad += (e + "\n")
-        return bad
+    # The duplicate-routine rule moved into IR lowering. emit_qbe_phase checks it
+    # in its diagnostics pass, so this command does not lower the whole program a
+    # fourth time just to look for it: that extra pass held every routine's IR at
+    # once, which was 185 MB of the command's peak.
     let out = emit_qbe_phase(prog)
     if ir_prefix(out, "E_KAZE_"):
         let status = exit_code(1)
@@ -18293,8 +18466,9 @@ action main(mode, src, backend, extra):
 #   * the root and item origins are empty: the generated C reads a positional
 #     argument as the file it names, so this program never learns the path.
 #     The VM reads neither field; only diagnostics lose the file name.
-#   * text is ASCII: the writer has no UTF-8 encoder (it would need code
-#     points), so a module carrying a non-ASCII constant is refused by name.
+#   * text is stored as bytes: a constant records its byte length and then one
+#     byte per element, so a UTF-8 literal round-trips without a code-point
+#     table.
 
 # One entry in the constant pool.
 record BcConst:
@@ -18417,62 +18591,6 @@ action bc_u32(n):
         return (n + 4294967296)
     return n
 
-action bc_u16_bytes(n):
-    let v = bc_u32(n)
-    let b0 = (v % 256)
-    let b1 = ((v - b0) / 256)
-    return [b0, b1]
-
-action bc_u32_bytes(n):
-    let v = bc_u32(n)
-    let b0 = (v % 256)
-    let r0 = ((v - b0) / 256)
-    let b1 = (r0 % 256)
-    let r1 = ((r0 - b1) / 256)
-    let b2 = (r1 % 256)
-    let b3 = ((r1 - b2) / 256)
-    return [b0, b1, b2, b3]
-
-# The code of one ASCII character, or -1 when it is not ASCII. The table is
-# 32..126 in order, so the byte is its position plus 32.
-action bc_byte_of(c):
-    if c == "\n":
-        return 10
-    if c == "\t":
-        return 9
-    let table = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
-    let n = len(table)
-    let i = 0
-    while i < n bounded 128:
-        if ((table)[i] otherwise "") == c:
-            return (32 + i)
-        i += 1
-    return (0 - 1)
-
-action bc_text_ok(s):
-    let n = len(s)
-    let i = 0
-    let ok = 1
-    while i < n bounded 100000:
-        if bc_byte_of(((s)[i] otherwise "x")) < 0:
-            ok = 0
-        i += 1
-    return ok
-
-action bc_text_bytes(s):
-    let out = []
-    let n = len(s)
-    let i = 0
-    while i < n bounded 100000:
-        let b = bc_byte_of(((s)[i] otherwise "x"))
-        if b >= 0:
-            out += [b]
-        i += 1
-    return out
-
-action bc_text_field(s):
-    return (bc_u32_bytes(len(s)) + bc_text_bytes(s))
-
 # A whole number as text. Both engines agree on "" + n only when the left
 # side is a string, and the interpreter refuses text + number outright, so
 # every message that names a line spells the number out here.
@@ -18492,104 +18610,146 @@ action bc_num_text(n):
         rest = ((rest - d) / 10)
     return out
 
-action bc_hex_of(bytes):
-    let digits = "0123456789abcdef"
-    let out = ""
-    for b in bytes:
-        let lo = (b % 16)
-        let hi = ((b - lo) / 16)
-        out = (out + ((digits)[hi] otherwise "0") + ((digits)[lo] otherwise "0"))
-    return out
-
 # ── the lowering state ──────────────────────────────────────────────────
 #
-# A Kaze record cannot be mutated, so the compiler threads one list through
-# the walk instead:
+# A Kaze record cannot be mutated, so the compiler threads one state buffer
+# (a vbuf of the fields below) through the walk instead:
 #   0 next free local slot      5 the first error ("" while the walk is clean)
 #   1 lexical scopes            6 the item being lowered
 #   2 the code words            7 every item in the module (call targets)
 #   3 the constant pool         8 the item's ensures clauses
-#   4 the capability table
+#   4 the capability table     10 the slot base of each open scope
+#   5 the first error          11 the number of open scopes
+#                               12 the slot high-water mark
 
-action bc_set_at(lst, i, v):
-    let out = []
-    let k = 0
-    for x in lst:
-        if k == i:
-            out += [v]
-        else:
-            out += [x]
-        k += 1
-    return out
+action bc_set_at(st, i, v):
+    # The state is a vbuf of eleven fields, so a field update is one in-place
+    # store. It used to be a list rebuilt field by field: 99,000 stores on the
+    # monolith allocated 82 MB in singleton lists and concatenation copies.
+    vbuf_set(st, i, v)
+    return st
 
 action bc_state(item_name, items_nodes, ensures, consts, caps, hw_family):
-    return [0, [[]], [], consts, caps, "", item_name, items_nodes, ensures, hw_family]
+    # Field 10 is the slot base of each open scope, parallel to field 1. Popping
+    # a scope returns its slots to the pool: a routine with a long if/elif chain
+    # otherwise runs out of the module format's one-byte slot field even though
+    # only a few values are live at once. Field 12 keeps the high-water mark so
+    # the module header still reports the frame the routine needed.
+    # Field 2 is a nums buffer, not a list or vbuf. The instruction stream is a
+    # sequence of numbers; a list copied the whole stream per word and a vbuf
+    # spends 32 bytes per word, four times the packed width. `nums_set` patches
+    # a jump displacement in place once its target is known.
+    let st = vbuf_new()
+    vbuf_add(st, 0)
+    vbuf_add(st, vbuf_new())
+    vbuf_add(st, nums_new())
+    vbuf_add(st, consts)
+    vbuf_add(st, caps)
+    vbuf_add(st, "")
+    vbuf_add(st, item_name)
+    vbuf_add(st, items_nodes)
+    vbuf_add(st, ensures)
+    vbuf_add(st, hw_family)
+    vbuf_add(st, vbuf_new())
+    vbuf_add(st, 0)
+    vbuf_add(st, 0)
+    return st
 
 action bc_fail(st, msg):
-    if len(((st)[5] otherwise "")) > 0:
+    if len(vbuf_at(st, 5)) > 0:
         return st
     return bc_set_at(st, 5, msg)
 
 action bc_emit(st, op, a):
     if bc_opcode_known(op) == 0:
         return bc_fail(st, ("E_KAZE_BAD_OPCODE: " + bc_num_text(op) + " is not in the frozen ISA table"))
-    let code = ((st)[2] otherwise [])
-    return bc_set_at(st, 2, (code + [(op + (a * 256))]))
+    nums_add(vbuf_at(st, 2), (op + (a * 256)))
+    return st
 
 action bc_wide(st, op, a, imm):
+    # Returns the word offset of the reserved displacement. The state is one
+    # mutable buffer, so the caller still has it; the old [state, offset] pair
+    # allocated a two-element list for every jump, 91,700 lists on the monolith.
     if bc_opcode_known(op) == 0:
-        return [bc_fail(st, ("E_KAZE_BAD_OPCODE: " + bc_num_text(op) + " is not in the frozen ISA table")), 0]
-    let code = ((st)[2] otherwise [])
-    let at = len(code)
-    return [bc_set_at(st, 2, (code + [(op + (a * 256)), bc_u32(imm)])), at]
+        bc_fail(st, ("E_KAZE_BAD_OPCODE: " + bc_num_text(op) + " is not in the frozen ISA table"))
+        return 0
+    let code = vbuf_at(st, 2)
+    let at = nums_len(code)
+    nums_add(code, (op + (a * 256)))
+    nums_add(code, bc_u32(imm))
+    return at
 
 action bc_wide1(st, op, a, imm):
-    let r = bc_wide(st, op, a, imm)
-    return ((r)[0] otherwise [])
+    bc_wide(st, op, a, imm)
+    return st
 
 action bc_mark(st):
-    return len(((st)[2] otherwise []))
+    return nums_len(vbuf_at(st, 2))
 
 action bc_patch(st, at):
-    let code = ((st)[2] otherwise [])
-    let rel = (len(code) - (at + 2))
-    return bc_set_at(st, 2, bc_set_at(code, (at + 1), bc_u32(rel)))
+    let code = vbuf_at(st, 2)
+    let rel = (nums_len(code) - (at + 2))
+    nums_set(code, (at + 1), bc_u32(rel))
+    return st
 
 action bc_jump_back(st, head):
-    let code = ((st)[2] otherwise [])
-    let at = len(code)
+    let code = vbuf_at(st, 2)
+    let at = nums_len(code)
     let rel = (head - (at + 2))
-    return bc_set_at(st, 2, (code + [20, bc_u32(rel)]))
+    nums_add(code, 20)
+    nums_add(code, bc_u32(rel))
+    return st
 
 action bc_temp(st):
-    let n = ((st)[0] otherwise 0)
+    let n = vbuf_at(st, 0)
     if n >= 255:
-        return [bc_fail(st, "this block uses more than 255 values; split it into actions"), 0]
+        return [bc_fail(st, ("this block uses more than 255 values in '" + vbuf_at(st, 6) + "'; split it into actions")), 0]
+    # Field 12 is the high-water mark. Field 0 falls back when a scope closes
+    # (its storage is reused by the next sibling block), but the module header
+    # must still report the largest frame the routine ever needed.
+    if (n + 1) > vbuf_at(st, 12):
+        vbuf_set(st, 12, (n + 1))
     return [bc_set_at(st, 0, (n + 1)), n]
 
 action bc_push_scope(st):
-    return bc_set_at(st, 1, (((st)[1] otherwise []) + [[]]))
+    # Lexical scopes are reusable vbufs. The state keeps every scope it has ever
+    # opened in field 1 and the number of live ones in field 11; pushing past the
+    # live depth clears the parked scope instead of allocating a new one, and
+    # popping is a depth decrement. Rebuilding the scope list per block was 4 MB
+    # on the monolith before this shape.
+    let scopes = vbuf_at(st, 1)
+    let depth = vbuf_at(st, 11)
+    if depth < vbuf_len(scopes):
+        vbuf_clear(vbuf_at(scopes, depth))
+    else:
+        vbuf_add(scopes, vbuf_new())
+    let bases = vbuf_at(st, 10)
+    let base = vbuf_at(st, 0)
+    if depth < vbuf_len(bases):
+        vbuf_set(bases, depth, base)
+    else:
+        vbuf_add(bases, base)
+    vbuf_set(st, 11, (depth + 1))
+    return st
 
 action bc_pop_scope(st):
-    let scopes = ((st)[1] otherwise [])
-    let n = len(scopes)
-    if n == 0:
+    let depth = vbuf_at(st, 11)
+    if depth == 0:
         return st
-    let out = []
-    let i = 0
-    while i < (n - 1) bounded 400:
-        out += [((scopes)[i] otherwise [])]
-        i += 1
-    return bc_set_at(st, 1, out)
+    let d = (depth - 1)
+    let base = vbuf_at(vbuf_at(st, 10), d)
+    vbuf_set(st, 11, d)
+    vbuf_set(st, 0, base)
+    return st
 
-action bc_resolve(scopes, name):
+action bc_resolve(scopes, depth, name):
     let found = (0 - 1)
-    let i = (len(scopes) - 1)
+    let i = (depth - 1)
     while i >= 0 bounded 400:
-        let scope = ((scopes)[i] otherwise [])
-        let j = (len(scope) - 1)
+        let scope = vbuf_at(scopes, i)
+        let j = (vbuf_len(scope) - 1)
         while j >= 0 bounded 400:
-            let pair = ((scope)[j] otherwise [])
+            let pair = vbuf_at(scope, j)
             if (found < 0) and (((pair)[0] otherwise "") == name):
                 found = ((pair)[1] otherwise (0 - 1))
             j -= 1
@@ -18598,23 +18758,29 @@ action bc_resolve(scopes, name):
 
 action bc_bind(st, name):
     let t = bc_temp(st)
-    let st1 = ((t)[0] otherwise [])
+    let st1 = ((t)[0] otherwise st)
     let slot = ((t)[1] otherwise 0)
-    let scopes = ((st1)[1] otherwise [])
-    let n = len(scopes)
-    if n == 0:
-        return [bc_set_at(st1, 1, [[[name, slot]]]), slot]
-    let last = ((scopes)[(n - 1)] otherwise [])
-    return [bc_set_at(st1, 1, bc_set_at(scopes, (n - 1), (last + [[name, slot]]))), slot]
+    let depth = vbuf_at(st1, 11)
+    if depth == 0:
+        vbuf_add(vbuf_at(st1, 1), vbuf_new())
+        vbuf_add(vbuf_at(st1, 10), 0)
+        vbuf_set(st1, 11, 1)
+        depth = 1
+    let scope = vbuf_at(vbuf_at(st1, 1), (depth - 1))
+    vbuf_add(scope, [name, slot])
+    return [st1, slot]
 
 # Bind a name to a slot the caller already reserved (a try handler's error).
 action bc_bind_named(st, name, slot):
-    let scopes = ((st)[1] otherwise [])
-    let n = len(scopes)
-    if n == 0:
-        return bc_set_at(st, 1, [[[name, slot]]])
-    let last = ((scopes)[(n - 1)] otherwise [])
-    return bc_set_at(st, 1, bc_set_at(scopes, (n - 1), (last + [[name, slot]])))
+    let depth = vbuf_at(st, 11)
+    if depth == 0:
+        vbuf_add(vbuf_at(st, 1), vbuf_new())
+        vbuf_add(vbuf_at(st, 10), 0)
+        vbuf_set(st, 11, 1)
+        depth = 1
+    let scope = vbuf_at(vbuf_at(st, 1), (depth - 1))
+    vbuf_add(scope, [name, slot])
+    return st
 
 action bc_same_bytes(a, b):
     if len(a) != len(b):
@@ -18629,73 +18795,77 @@ action bc_same_bytes(a, b):
     return same
 
 action bc_push_num(st, val):
-    let consts = ((st)[3] otherwise [])
-    let n = len(consts)
-    let want = bc_bytes_of_num(val)
+    # The pool scan compares numerically first. Two finite doubles that are
+    # numerically equal have the same bits except for the sign of zero, so the
+    # byte image is only built when the value is zero or when the constant is
+    # actually appended. Computing it up front for every push allocated an
+    # eight-element list per candidate: 21,900 lists on the monolith.
+    let consts = vbuf_at(st, 3)
+    let n = vbuf_len(consts)
     let i = 0
     let found = (0 - 1)
     while (i < n) and (found < 0) bounded 1000000000:
-        let c = ((consts)[i] otherwise BcConst(kind: "", text: "", bits: [], val: 0))
-        # The numeric compare is the cheap filter; the cached bits only run for
-        # a candidate that is numerically equal, where they distinguish -0.0
-        # from +0.0. The scan stops at the first hit instead of walking the
-        # whole pool.
+        let c = vbuf_at(consts, i)
         if ((c).kind == "num") and ((c).val == val):
-            if bc_same_bytes((c).bits, want) == 1:
+            if val != 0:
+                found = i
+            elif bc_same_bytes((c).bits, bc_bytes_of_num(val)) == 1:
                 found = i
         i += 1
     if found >= 0:
         return [st, found]
-    return [bc_set_at(st, 3, (consts + [BcConst(kind: "num", text: "", bits: want, val: val)])), n]
+    vbuf_add(consts, BcConst(kind: "num", text: "", bits: bc_bytes_of_num(val), val: val))
+    return [st, n]
 
 action bc_push_text(st, text):
     if len(text) > 100000:
         return [bc_fail(st, "E_KAZE_BYTECODE_TEXT: a text constant is longer than 100000 bytes; the module writer's field cap cannot name it without truncating the payload"), 0]
-    if bc_text_ok(text) == 0:
-        return [bc_fail(st, "E_KAZE_BYTECODE_TEXT: a text constant holds a non-ASCII character; the minimal module writer has no UTF-8 encoder"), 0]
-    let consts = ((st)[3] otherwise [])
-    let n = len(consts)
+    let consts = vbuf_at(st, 3)
+    let n = vbuf_len(consts)
     let i = 0
     let found = (0 - 1)
     while (i < n) and (found < 0) bounded 1000000000:
-        let c = ((consts)[i] otherwise BcConst(kind: "", text: "", bits: [], val: 0))
+        let c = vbuf_at(consts, i)
         if ((c).kind == "str") and ((c).text == text):
             found = i
         i += 1
     if found >= 0:
         return [st, found]
-    return [bc_set_at(st, 3, (consts + [BcConst(kind: "str", text: text, bits: [], val: 0)])), n]
+    vbuf_add(consts, BcConst(kind: "str", text: text, bits: [], val: 0))
+    return [st, n]
 
 action bc_push_bool(st, which):
     let spelling = "false"
     if which == 1:
         spelling = "true"
-    let consts = ((st)[3] otherwise [])
-    let n = len(consts)
+    let consts = vbuf_at(st, 3)
+    let n = vbuf_len(consts)
     let i = 0
     let found = (0 - 1)
     while (i < n) and (found < 0) bounded 1000000000:
-        let c = ((consts)[i] otherwise BcConst(kind: "", text: "", bits: [], val: 0))
+        let c = vbuf_at(consts, i)
         if ((c).kind == "bool") and ((c).text == spelling):
             found = i
         i += 1
     if found >= 0:
         return [st, found]
-    return [bc_set_at(st, 3, (consts + [BcConst(kind: "bool", text: spelling, bits: [], val: 0)])), n]
+    vbuf_add(consts, BcConst(kind: "bool", text: spelling, bits: [], val: 0))
+    return [st, n]
 
 action bc_push_cap(st, family, op, argc):
-    let caps = ((st)[4] otherwise [])
-    let n = len(caps)
+    let caps = vbuf_at(st, 4)
+    let n = vbuf_len(caps)
     let i = 0
     let found = (0 - 1)
     while (i < n) and (found < 0) bounded 1000000000:
-        let c = ((caps)[i] otherwise BcCap(family: "", op: "", argc: 0))
+        let c = vbuf_at(caps, i)
         if ((c).family == family) and ((c).op == op) and ((c).argc == argc):
             found = i
         i += 1
     if found >= 0:
         return [st, found]
-    return [bc_set_at(st, 4, (caps + [BcCap(family: family, op: op, argc: argc)])), n]
+    vbuf_add(caps, BcCap(family: family, op: op, argc: argc))
+    return [st, n]
 
 # ── names ───────────────────────────────────────────────────────────────
 
@@ -18819,6 +18989,59 @@ action bc_math_op(name):
         return 39
     return 40
 
+# Builtins that have a dedicated instruction in the bytecode writer. Each one
+# takes its operands from the stack in source order and leaves exactly one
+# result, like a routine call. Host intrinsics (source_read, env_text, ...) are
+# capabilities instead, because the VM owns no filesystem or environment.
+action bc_builtin_op(name):
+    if name == "character":
+        return 49
+    if name == "code":
+        return 50
+    if name == "slice":
+        return 51
+    if name == "floor":
+        return 52
+    if name == "nums_new":
+        return 53
+    if name == "nums_reserve":
+        return 54
+    if name == "nums_add":
+        return 55
+    if name == "nums_at":
+        return 56
+    if name == "nums_len":
+        return 57
+    if name == "vbuf_new":
+        return 58
+    if name == "vbuf_add":
+        return 59
+    if name == "vbuf_list":
+        return 60
+    if name == "vbuf_len":
+        return 61
+    if name == "vbuf_clear":
+        return 62
+    if name == "vbuf_at":
+        return 63
+    if name == "vbuf_reserve":
+        return 64
+    if name == "vbuf_set":
+        return 65
+    if name == "buf_new":
+        return 66
+    if name == "buf_add":
+        return 67
+    if name == "buf_text":
+        return 68
+    if name == "buf_len":
+        return 69
+    if name == "buf_clear":
+        return 70
+    if name == "nums_set":
+        return 71
+    return 0
+
 action bc_has_named(args):
     let found = 0
     for a in args:
@@ -18875,7 +19098,7 @@ action bc_link_lost(st, e: AstNode):
 
 action bc_record_init(st, e: AstNode):
     recursion bounded 200
-    let items = ((st)[7] otherwise [])
+    let items = vbuf_at(st, 7)
     let target = bc_item_index(items, (e).name)
     if target < 0:
         return bc_fail(st, ("line " + bc_num_text((e).line) + ": record '" + (e).name + "' is not defined in this module"))
@@ -18920,6 +19143,30 @@ action bc_call(st, e: AstNode, root):
     if target == "geo.bearing_from":
         let st1 = bc_expr_args(st, args)
         return bc_emit(st1, 36, 0)
+    let bop = bc_builtin_op(target)
+    if bop > 0:
+        let st1 = bc_expr_args(st, args)
+        return bc_emit(st1, bop, len(args))
+    # Phase boundaries have no bytecode meaning: the VM has one arena and no
+    # scratch scope, so the call is a value-free no-op that still leaves a value
+    # for an expression context.
+    if (target == "scratch_begin") or (target == "scratch_end"):
+        let r = bc_push_num(st, 0)
+        return bc_wide1(((r)[0] otherwise []), 0, 0, ((r)[1] otherwise 0))
+    # exit_code is a host status setter that returns its argument. The VM has no
+    # process status, so the value passes through unchanged.
+    if target == "exit_code":
+        if len(args) == 0:
+            let r0 = bc_push_num(st, 0)
+            return bc_wide1(((r0)[0] otherwise []), 0, 0, ((r0)[1] otherwise 0))
+        return bc_expr(st, bc_kid(e, 0), root)
+    # Compiler host intrinsics: the VM has no ambient filesystem or environment.
+    # A host that embeds the VM answers these through its capability dispatch;
+    # without one the VM traps E_KAZE_HOST instead of inventing a value.
+    if (target == "source_read") or (target == "source_exists") or (target == "env_text") or (target == "source_path"):
+        let st1 = bc_expr_args(st, args)
+        let c = bc_push_cap(st1, "host", target, len(args))
+        return bc_wide1(((c)[0] otherwise []), 22, len(args), ((c)[1] otherwise 0))
     if len(bc_tail(target)) > 0:
         let family = family_of_word(bc_head(target))
         let op = bc_tail(target)
@@ -18928,7 +19175,7 @@ action bc_call(st, e: AstNode, root):
         return bc_wide1(((c)[0] otherwise []), 22, len(args), ((c)[1] otherwise 0))
     if bc_has_named(args) == 1:
         return bc_record_init(st, e)
-    let idx = bc_item_index(((st)[7] otherwise []), target)
+    let idx = bc_item_index(vbuf_at(st, 7), target)
     if idx < 0:
         return bc_fail(st, ("line " + bc_num_text((e).line) + ": '" + target + "' is not defined in this module"))
     let st1 = bc_expr_args(st, args)
@@ -18960,15 +19207,15 @@ action bc_expr(st, e: AstNode, root):
             st1 = bc_expr(st1, it, 0)
         return bc_emit(st1, 3, n)
     if k == "IDENT":
-        let slot = bc_resolve(((st)[1] otherwise []), (e).name)
+        let slot = bc_resolve(vbuf_at(st, 1), vbuf_at(st, 11), (e).name)
         if slot < 0:
-            let hw = ((st)[9] otherwise "")
+            let hw = vbuf_at(st, 9)
             if (is_telemetry((e).name) == 1) and (hw != ""):
                 let r = bc_push_text(st, (e).name)
                 let st1 = bc_wide1(((r)[0] otherwise []), 0, 0, ((r)[1] otherwise 0))
                 let c = bc_push_cap(st1, hw, "telemetry", 1)
                 return bc_wide1(((c)[0] otherwise []), 22, 1, ((c)[1] otherwise 0))
-            return bc_fail(st, ("line " + bc_num_text((e).line) + ": '" + (e).name + "' is not defined in '" + ((st)[6] otherwise "") + "'"))
+            return bc_fail(st, ("line " + bc_num_text((e).line) + ": '" + (e).name + "' is not defined in '" + vbuf_at(st, 6) + "'"))
         return bc_emit(st, 1, slot)
     if k == "LEN":
         let st1 = bc_expr(st, bc_kid(e, 0), 0)
@@ -18982,12 +19229,10 @@ action bc_expr(st, e: AstNode, root):
         return bc_emit(st2, 4, 0)
     if k == "FIELD":
         let base = bc_kid(e, 0)
-        if (base).kind != "IDENT":
-            return bc_fail(st, ("line " + bc_num_text((e).line) + ": a field is read from a name, not from another expression"))
-        let slot = bc_resolve(((st)[1] otherwise []), (base).name)
-        if slot < 0:
-            return bc_fail(st, ("line " + bc_num_text((e).line) + ": '" + (base).name + "' is not a value here"))
-        let st1 = bc_emit(st, 1, slot)
+        # A field is read from any value, not only a local: `(f(x)).field` and
+        # `record.field.field` are ordinary expressions. The VM's GET_FIELD takes
+        # the value and the field name off the stack.
+        let st1 = bc_expr(st, base, 0)
         let r = bc_push_text(st1, (e).name)
         let st2 = bc_wide1(((r)[0] otherwise []), 0, 0, ((r)[1] otherwise 0))
         return bc_emit(st2, 30, 0)
@@ -19013,21 +19258,21 @@ action bc_bin(st, e: AstNode, root):
     if op == "and":
         let st1 = bc_expr(st, bc_kid(e, 0), 0)
         let to_false = bc_wide(st1, 21, 0, 0)
-        let st2 = bc_expr(((to_false)[0] otherwise []), bc_kid(e, 1), 0)
+        let st2 = bc_expr(st1, bc_kid(e, 1), 0)
         let to_end = bc_wide(st2, 20, 0, 0)
-        let st3 = bc_patch(((to_end)[0] otherwise []), ((to_false)[1] otherwise 0))
+        let st3 = bc_patch(st2, to_false)
         let r = bc_push_bool(st3, 0)
         let st4 = bc_wide1(((r)[0] otherwise []), 0, 0, ((r)[1] otherwise 0))
-        return bc_patch(st4, ((to_end)[1] otherwise 0))
+        return bc_patch(st4, to_end)
     if op == "or":
         let st1 = bc_expr(st, bc_kid(e, 0), 0)
         let to_rhs = bc_wide(st1, 21, 0, 0)
-        let r = bc_push_bool(((to_rhs)[0] otherwise []), 1)
+        let r = bc_push_bool(st1, 1)
         let st2 = bc_wide1(((r)[0] otherwise []), 0, 0, ((r)[1] otherwise 0))
         let to_end = bc_wide(st2, 20, 0, 0)
-        let st3 = bc_patch(((to_end)[0] otherwise []), ((to_rhs)[1] otherwise 0))
+        let st3 = bc_patch(st2, to_rhs)
         let st4 = bc_expr(st3, bc_kid(e, 1), 0)
-        return bc_patch(st4, ((to_end)[1] otherwise 0))
+        return bc_patch(st4, to_end)
     let st1 = bc_expr(st, bc_kid(e, 0), 0)
     let st2 = bc_expr(st1, bc_kid(e, 1), 0)
     return bc_emit(st2, bc_bin_op(op), 0)
@@ -19050,16 +19295,16 @@ action bc_fallback(st, inner: AstNode, fb: AstNode, line, root):
         let r = bc_push_num(st3, 0)
         let st4 = bc_wide1(((r)[0] otherwise []), 0, 0, ((r)[1] otherwise 0))
         let to_fb = bc_wide(st4, 31, 0, 0)
-        let st5 = bc_expr(((to_fb)[0] otherwise []), bc_kid(inner, 0), 0)
+        let st5 = bc_expr(st4, bc_kid(inner, 0), 0)
         let st6 = bc_emit(st5, 1, divisor)
         let op = 10
         if (inner).name == "%":
             op = 11
         let st7 = bc_emit(st6, op, 0)
         let to_end = bc_wide(st7, 20, 0, 0)
-        let st8 = bc_patch(((to_end)[0] otherwise []), ((to_fb)[1] otherwise 0))
+        let st8 = bc_patch(st7, to_fb)
         let st9 = bc_expr(st8, fb, 0)
-        return bc_patch(st9, ((to_end)[1] otherwise 0))
+        return bc_patch(st9, to_end)
     if k == "INDEX":
         let c = bc_temp(st)
         let i = bc_temp(((c)[0] otherwise []))
@@ -19074,29 +19319,29 @@ action bc_fallback(st, inner: AstNode, fb: AstNode, line, root):
         let st6 = bc_wide1(((r)[0] otherwise []), 0, 0, ((r)[1] otherwise 0))
         let st7 = bc_emit(st6, 13, 0)
         let too_low = bc_wide(st7, 29, 0, 0)
-        let st8 = bc_emit(((too_low)[0] otherwise []), 1, idx_slot)
+        let st8 = bc_emit(st7, 1, idx_slot)
         let st9 = bc_emit(st8, 1, coll_slot)
         let st10 = bc_emit(st9, 5, 0)
         let st11 = bc_emit(st10, 16, 0)
         let too_high = bc_wide(st11, 29, 0, 0)
-        let st12 = bc_emit(((too_high)[0] otherwise []), 1, coll_slot)
+        let st12 = bc_emit(st11, 1, coll_slot)
         let st13 = bc_emit(st12, 1, idx_slot)
         let st14 = bc_emit(st13, 4, 0)
         let to_end = bc_wide(st14, 20, 0, 0)
-        let st15 = bc_patch(((to_end)[0] otherwise []), ((too_low)[1] otherwise 0))
-        let st16 = bc_patch(st15, ((too_high)[1] otherwise 0))
+        let st15 = bc_patch(st14, too_low)
+        let st16 = bc_patch(st15, too_high)
         let st17 = bc_expr(st16, fb, 0)
-        return bc_patch(st17, ((to_end)[1] otherwise 0))
+        return bc_patch(st17, to_end)
     if k == "CALL":
         if root == 0:
             return bc_fail(st, ("line " + line + ": a capability fallback must be the whole value of its statement; give it a 'let' of its own (or wrap the statement in 'try:')"))
         let h = bc_wide(st, 44, 255, 0)
-        let st1 = bc_expr(((h)[0] otherwise []), inner, 0)
+        let st1 = bc_expr(st, inner, 0)
         let st2 = bc_emit(st1, 45, 0)
         let to_end = bc_wide(st2, 20, 0, 0)
-        let st3 = bc_patch(((to_end)[0] otherwise []), ((h)[1] otherwise 0))
+        let st3 = bc_patch(st2, h)
         let st4 = bc_expr(st3, fb, 0)
-        return bc_patch(st4, ((to_end)[1] otherwise 0))
+        return bc_patch(st4, to_end)
     return bc_expr(st, inner, root)
 
 # Branch when cond is false. a == b and a != b fuse into one
@@ -19132,7 +19377,7 @@ action bc_stmt(st, s: AstNode):
         return bc_emit(((b)[0] otherwise []), 2, ((b)[1] otherwise 0))
     if k == "SET":
         let st1 = bc_expr(st, bc_kid(s, 0), 1)
-        let slot = bc_resolve(((st1)[1] otherwise []), (s).name)
+        let slot = bc_resolve(vbuf_at(st1, 1), vbuf_at(st1, 11), (s).name)
         if slot < 0:
             return bc_fail(st1, ("line " + bc_num_text((s).line) + ": '" + (s).name + "' is not defined"))
         return bc_emit(st1, 2, slot)
@@ -19144,14 +19389,14 @@ action bc_stmt(st, s: AstNode):
         return bc_emit(st1, 6, 0)
     if k == "IF":
         let j = bc_jump_if_false(st, bc_kid(s, 0))
-        let st1 = bc_stmts(((j)[0] otherwise []), bc_kid(s, 1))
+        let st1 = bc_stmts(st, bc_kid(s, 1))
         let other = bc_kid(s, 2)
         if len((other).children) == 0:
-            return bc_patch(st1, ((j)[1] otherwise 0))
+            return bc_patch(st1, j)
         let to_end = bc_wide(st1, 20, 0, 0)
-        let st2 = bc_patch(((to_end)[0] otherwise []), ((j)[1] otherwise 0))
+        let st2 = bc_patch(st1, j)
         let st3 = bc_stmts(st2, other)
-        return bc_patch(st3, ((to_end)[1] otherwise 0))
+        return bc_patch(st3, to_end)
     if k == "WHILE":
         return bc_while(st, s)
     if k == "FOR_EACH":
@@ -19161,9 +19406,9 @@ action bc_stmt(st, s: AstNode):
     if k == "GUARD":
         let st1 = bc_expr(st, bc_kid(s, 0), 1)
         let held = bc_wide(st1, 29, 0, 0)
-        let r = bc_push_text(((held)[0] otherwise []), ("E_KAZE_GUARD: the invariant at line " + bc_num_text((s).line) + " is false"))
+        let r = bc_push_text(st1, ("E_KAZE_GUARD: the invariant at line " + bc_num_text((s).line) + " is false"))
         let st2 = bc_wide1(((r)[0] otherwise []), 27, 0, ((r)[1] otherwise 0))
-        return bc_patch(st2, ((held)[1] otherwise 0))
+        return bc_patch(st2, held)
     if k == "RETURN":
         return bc_return(st, s)
     return bc_fail(st, ("line " + bc_num_text((s).line) + ": " + k + " is not lowered by the minimal bytecode writer"))
@@ -19195,11 +19440,11 @@ action bc_while(st, s: AstNode):
         let st3 = bc_wide1(((r)[0] otherwise []), 0, 0, ((r)[1] otherwise 0))
         let st4 = bc_emit(st3, 16, 0)
         let j = bc_wide(st4, 29, 0, 0)
-        st1 = ((j)[0] otherwise [])
-        to_trap = ((j)[1] otherwise 0)
+        st1 = st4
+        to_trap = j
     let jf = bc_jump_if_false(st1, cond)
-    let to_end = ((jf)[1] otherwise 0)
-    let st5 = ((jf)[0] otherwise [])
+    let to_end = jf
+    let st5 = st1
     for b in (body).children:
         st5 = bc_stmt(st5, b)
     let st6 = st5
@@ -19213,11 +19458,11 @@ action bc_while(st, s: AstNode):
     if limited == 0:
         return bc_patch(st10, to_end)
     let over = bc_wide(st10, 20, 0, 0)
-    let st11 = bc_patch(((over)[0] otherwise []), to_trap)
+    let st11 = bc_patch(st10, to_trap)
     let r = bc_push_text(st11, ("E_KAZE_LOOP_BOUND: the loop at line " + bc_num_text((s).line) + " ran past its declared bound of " + bound_text + " iterations"))
     let st12 = bc_wide1(((r)[0] otherwise []), 27, 0, ((r)[1] otherwise 0))
     let st13 = bc_emit(st12, 25, 0)
-    let st14 = bc_patch(st13, ((over)[1] otherwise 0))
+    let st14 = bc_patch(st13, over)
     return bc_patch(st14, to_end)
 
 action bc_for_each(st, s: AstNode):
@@ -19238,7 +19483,7 @@ action bc_for_each(st, s: AstNode):
     let st8 = bc_emit(st7, 1, idx_slot)
     let st9 = bc_emit(st8, 14, 0)
     let j = bc_wide(st9, 29, 0, 0)
-    let st10 = bc_push_scope(((j)[0] otherwise []))
+    let st10 = bc_push_scope(st9)
     let b = bc_bind(st10, (s).name)
     let st11 = bc_emit(((b)[0] otherwise []), 1, list_slot)
     let st12 = bc_emit(st11, 1, idx_slot)
@@ -19255,7 +19500,7 @@ action bc_for_each(st, s: AstNode):
     let st19 = bc_emit(st18, 7, 0)
     let st20 = bc_emit(st19, 2, idx_slot)
     let st21 = bc_jump_back(st20, head)
-    return bc_patch(st21, ((j)[1] otherwise 0))
+    return bc_patch(st21, j)
 
 action bc_try(st, s: AstNode):
     recursion bounded 200
@@ -19267,17 +19512,17 @@ action bc_try(st, s: AstNode):
         st1 = ((t)[0] otherwise [])
         slot = ((t)[1] otherwise 0)
     let h = bc_wide(st1, 44, slot, 0)
-    let st2 = bc_stmts(((h)[0] otherwise []), bc_kid(s, 0))
+    let st2 = bc_stmts(st1, bc_kid(s, 0))
     let st3 = bc_emit(st2, 45, 0)
     let to_end = bc_wide(st3, 20, 0, 0)
-    let st4 = bc_patch(((to_end)[0] otherwise []), ((h)[1] otherwise 0))
+    let st4 = bc_patch(st3, h)
     let st5 = bc_push_scope(st4)
     let st6 = st5
     if len(err) > 0:
         st6 = bc_bind_named(st5, err, slot)
     let st7 = bc_stmts(st6, bc_kid(s, 1))
     let st8 = bc_pop_scope(st7)
-    return bc_patch(st8, ((to_end)[1] otherwise 0))
+    return bc_patch(st8, to_end)
 
 action bc_return(st, s: AstNode):
     if len((s).children) == 0:
@@ -19296,23 +19541,23 @@ action bc_entry_assertions(st, contracts):
         if ((c).kind == "CONTRACT") and ((c).name == "requires"):
             let st2 = bc_expr(st1, bc_kid(c, 0), 1)
             let held = bc_wide(st2, 29, 0, 0)
-            let r = bc_push_text(((held)[0] otherwise []), ("E_KAZE_CONTRACT: the requires clause at line " + bc_num_text((c).line) + " is false for these arguments"))
+            let r = bc_push_text(st2, ("E_KAZE_CONTRACT: the requires clause at line " + bc_num_text((c).line) + " is false for these arguments"))
             let st3 = bc_wide1(((r)[0] otherwise []), 27, 0, ((r)[1] otherwise 0))
-            st1 = bc_patch(st3, ((held)[1] otherwise 0))
+            st1 = bc_patch(st3, held)
     return st1
 
 action bc_exit_assertions(st, slot):
     let st1 = st
-    for c in ((st)[8] otherwise []):
+    for c in vbuf_at(st, 8):
         if ((c).kind == "CONTRACT") and ((c).name == "ensures"):
             let st2 = bc_push_scope(st1)
             let st3 = bc_bind_named(st2, "result", slot)
             let st4 = bc_expr(st3, bc_kid(c, 0), 1)
             let st5 = bc_pop_scope(st4)
             let held = bc_wide(st5, 29, 0, 0)
-            let r = bc_push_text(((held)[0] otherwise []), ("E_KAZE_CONTRACT: the ensures clause at line " + bc_num_text((c).line) + " is false for this result"))
+            let r = bc_push_text(st5, ("E_KAZE_CONTRACT: the ensures clause at line " + bc_num_text((c).line) + " is false for this result"))
             let st6 = bc_wide1(((r)[0] otherwise []), 27, 0, ((r)[1] otherwise 0))
-            st1 = bc_patch(st6, ((held)[1] otherwise 0))
+            st1 = bc_patch(st6, held)
     return st1
 
 # ── items ───────────────────────────────────────────────────────────────
@@ -19549,9 +19794,9 @@ action bc_item(st, item: AstNode, items_nodes):
     if kind == "WHEN":
         let st1 = bc_expr(st, bc_kid(item, 0), 0)
         let skip = bc_wide(st1, 21, 0, 0)
-        let st2 = bc_stmts(((skip)[0] otherwise []), bc_kid(item, 1))
+        let st2 = bc_stmts(st1, bc_kid(item, 1))
         let st3 = bc_emit(st2, 25, 0)
-        let st4 = bc_patch(st3, ((skip)[1] otherwise 0))
+        let st4 = bc_patch(st3, skip)
         return bc_emit(st4, 25, 0)
     if kind == "EVERY":
         let st1 = bc_stmts(st, bc_kid(item, 1))
@@ -19563,7 +19808,7 @@ action bc_item(st, item: AstNode, items_nodes):
         st1 = ((b)[0] otherwise [])
     let cnode = bc_kid(item, 1)
     let st2 = st1
-    if bc_requires_proved(((st1)[7] otherwise []), item) == 0:
+    if bc_requires_proved(vbuf_at(st1, 7), item) == 0:
         st2 = bc_entry_assertions(st1, (cnode).children)
     let st3 = bc_stmts(st2, bc_kid(item, 2))
     return bc_emit(st3, 25, 0)
@@ -19586,9 +19831,9 @@ action bc_module(prog: AstNode):
             elif hw_family != wf:
                 hw_family = ""
     let items_nodes = program_items(prog)
-    let consts = []
-    let caps = []
-    let out = []
+    let consts = vbuf_new()
+    let caps = vbuf_new()
+    let out = vbuf_new()
     let hooks = 0
     for item in items_nodes:
         let kind = (item).kind
@@ -19605,11 +19850,11 @@ action bc_module(prog: AstNode):
                 params += [(p).name]
         let st = bc_state((item).name, items_nodes, contracts, consts, caps, hw_family)
         let st1 = bc_item(st, item, items_nodes)
-        if len(((st1)[5] otherwise "")) > 0:
-            return [((st1)[5] otherwise ""), []]
-        consts = ((st1)[3] otherwise [])
-        caps = ((st1)[4] otherwise [])
-        let slots = ((st1)[0] otherwise 0)
+        if len(vbuf_at(st1, 5)) > 0:
+            return [vbuf_at(st1, 5), []]
+        consts = vbuf_at(st1, 3)
+        caps = vbuf_at(st1, 4)
+        let slots = vbuf_at(st1, 12)
         if len(params) > slots:
             slots = len(params)
         let bound = 0
@@ -19619,46 +19864,111 @@ action bc_module(prog: AstNode):
             if (c).kind == "RECURSION_BOUND":
                 bound = bc_num_of((c).val_str)
             i += 1
-        let code = ((st1)[2] otherwise [])
+        let code = vbuf_at(st1, 2)
         let label = (item).name
         if (kind == "WHEN") or (kind == "EVERY"):
             hooks += 1
             label = bc_hook_name(kind, hooks)
-        out += [BcItem(name: label, tag: bc_tag_of(kind), params: params, code: code, line: (item).line, period: bc_period_of(item), slots: slots, bound: bound)]
-    return ["", bc_serialize(needs, consts, caps, out)]
+        vbuf_add(out, BcItem(name: label, tag: bc_tag_of(kind), params: params, code: code, line: (item).line, period: bc_period_of(item), slots: slots, bound: bound))
+    return ["", bc_serialize(needs, vbuf_list(consts), vbuf_list(caps), vbuf_list(out))]
+
+# The module leaves as lowercase hex. Writing raw bytes into a list first costs
+# 32 bytes per byte (a KzValue) and a growth copy, so the monolith serialised
+# 1.8 MB through a 58 MB list before encoding it. These helpers append the two
+# hex digits of one byte straight into a char buffer: the module text is the
+# only thing retained, and `buf_add` grows it geometrically.
+action bc_hex_byte(out, b):
+    let v = bc_u32(b)
+    let lo = (v % 16)
+    let hi = ((v - lo) / 16)
+    let digits = "0123456789abcdef"
+    buf_add(out, slice(digits, hi, (hi + 1)))
+    buf_add(out, slice(digits, lo, (lo + 1)))
+
+action bc_out_u16(out, n):
+    let v = bc_u32(n)
+    let b0 = (v % 256)
+    let r0 = ((v - b0) / 256)
+    bc_hex_byte(out, b0)
+    bc_hex_byte(out, r0)
+
+action bc_out_u32(out, n):
+    let v = bc_u32(n)
+    let b0 = (v % 256)
+    let r0 = ((v - b0) / 256)
+    let b1 = (r0 % 256)
+    let r1 = ((r0 - b1) / 256)
+    let b2 = (r1 % 256)
+    let b3 = ((r1 - b2) / 256)
+    bc_hex_byte(out, b0)
+    bc_hex_byte(out, b1)
+    bc_hex_byte(out, b2)
+    bc_hex_byte(out, b3)
+
+action bc_out_num(out, x):
+    for b in bc_bytes_of_num(x):
+        bc_hex_byte(out, b)
+
+action bc_out_text(out, s):
+    bc_out_u32(out, len(s))
+    let i = 0
+    while i < len(s) bounded 100000:
+        bc_hex_byte(out, code(((s)[i] otherwise "x")))
+        i += 1
 
 action bc_serialize(needs, consts, caps, items):
-    let out = [75, 65, 90, 69, 66, 67, 49, 0]
-    out += bc_u16_bytes(5)
-    out += bc_text_field("")
-    out += bc_u32_bytes(len(needs))
+    let out = buf_new()
+    bc_hex_byte(out, 75)
+    bc_hex_byte(out, 65)
+    bc_hex_byte(out, 90)
+    bc_hex_byte(out, 69)
+    bc_hex_byte(out, 66)
+    bc_hex_byte(out, 67)
+    bc_hex_byte(out, 49)
+    bc_hex_byte(out, 0)
+    bc_out_u16(out, 5)
+    bc_out_text(out, "")
+    bc_out_u32(out, len(needs))
     for nm in needs:
-        out += bc_text_field(nm)
-    out += bc_u32_bytes(len(consts))
+        bc_out_text(out, nm)
+    bc_out_u32(out, len(consts))
     for c in consts:
         if (c).kind == "num":
-            out = (out + [0] + bc_bytes_of_num((c).val))
+            bc_hex_byte(out, 0)
+            for b in (c).bits:
+                bc_hex_byte(out, b)
         elif (c).kind == "str":
-            out = (out + [1] + bc_text_field((c).text))
+            bc_hex_byte(out, 1)
+            bc_out_text(out, (c).text)
         else:
             let bv = 0
             if (c).text == "true":
                 bv = 1
-            out += [2, bv]
-    out += bc_u32_bytes(len(caps))
+            bc_hex_byte(out, 2)
+            bc_hex_byte(out, bv)
+    bc_out_u32(out, len(caps))
     for c in caps:
-        out = (out + bc_text_field((c).family) + bc_text_field((c).op) + [(c).argc])
-    out += bc_u32_bytes(len(items))
+        bc_out_text(out, (c).family)
+        bc_out_text(out, (c).op)
+        bc_hex_byte(out, (c).argc)
+    bc_out_u32(out, len(items))
     for it in items:
-        out = (out + [(it).tag] + bc_bytes_of_num((it).period) + bc_u32_bytes((it).line) + [(it).slots] + bc_u16_bytes((it).bound))
-        out = (out + bc_text_field((it).name) + bc_text_field(""))
-        out += bc_u32_bytes(len((it).params))
+        bc_hex_byte(out, (it).tag)
+        bc_out_num(out, (it).period)
+        bc_out_u32(out, (it).line)
+        bc_hex_byte(out, (it).slots)
+        bc_out_u16(out, (it).bound)
+        bc_out_text(out, (it).name)
+        bc_out_text(out, "")
+        bc_out_u32(out, len((it).params))
         for p in (it).params:
-            out += bc_text_field(p)
-        out += bc_u32_bytes(len((it).code))
-        for w in (it).code:
-            out += bc_u32_bytes(w)
-    return out
+            bc_out_text(out, p)
+        bc_out_u32(out, nums_len((it).code))
+        let ci = 0
+        while ci < nums_len((it).code) bounded 1000000000:
+            bc_out_u32(out, nums_at((it).code, ci))
+            ci += 1
+    return buf_text(out)
 
 # The self-hosted parser recovers from a syntax error into an UNKNOWN node
 # instead of failing, so a module must not be written for a tree that holds
@@ -19712,15 +20022,28 @@ action compile_program(program: AstNode) -> text:
     if len(unread) > 0:
         let status = exit_code(1)
         return ("compile: E_KAZE_PARSE at line " + unread + ": the parser could not read this source; no module written\n")
+    # The checker's tables (call graph, SCC rows, per-node worklists) are dead
+    # once the diagnostics are known, and the bytecode writer's state is dead
+    # once the module text exists. Both phases run in the scratch arena, one
+    # after the other, so the blocks the checker filled are handed back to the
+    # allocator and reused for emission instead of being added to the main
+    # program's footprint. Only the module text is copied out, so a caller can
+    # keep it after the next phase begins.
+    scratch_begin()
     let diags = check_program(program)
     if len(diags) > 0:
+        scratch_end()
         let status = exit_code(1)
         return compile_diag_text(diags)
+    scratch_begin()
     let r = bc_module(program)
-    if len(((r)[0] otherwise "")) > 0:
+    let err = ((r)[0] otherwise "")
+    let text = ((r)[1] otherwise "")
+    scratch_end()
+    if len(err) > 0:
         let status = exit_code(1)
-        return ("compile: " + ((r)[0] otherwise "") + "\n")
-    return bc_hex_of(((r)[1] otherwise []))
+        return ("compile: " + err + "\n")
+    return ("" + text)
 
 # embed_api.kaze — the source-level half of libsofuu_kaze.a.
 #

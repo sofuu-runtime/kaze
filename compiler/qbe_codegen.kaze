@@ -577,6 +577,7 @@ action emit_qbe_phase(prog: AstNode) -> text:
     # the expensive tables are never built for an error path -- which is the path
     # this command is on today.
     let errs = ""
+    let seen_names = []
     for item in items:
         if (item).kind == "ACTION":
             let skip = 0
@@ -591,11 +592,19 @@ action emit_qbe_phase(prog: AstNode) -> text:
                 scratch_end()
                 for e in ((r)[1] otherwise []):
                     errs += (e + "\n")
-                # Duplicate actions are refused by the checker now. The slot
-                # table is still validated here: qbe_slot_type returns "" for a
-                # name the lowering never declared, and the back end must not
-                # guess a type or drop the instruction.
+                # Duplicate actions are refused by the checker now, and this is
+                # the one rule ir_lower_program used to add on top of the
+                # per-routine errors. It moved here so emit-qbe can keep the
+                # one-routine-at-a-time peak instead of lowering the whole
+                # program once more just to find a repeated name.
                 for f in ((r)[0] otherwise []):
+                    for old in seen_names:
+                        if old == (f).name:
+                            errs += ("E_KAZE_IR_INVALID: duplicate routine '" + (f).name + "'\n")
+                    seen_names += [(f).name]
+                    # The slot table is still validated here: qbe_slot_type
+                    # returns "" for a name the lowering never declared, and the
+                    # back end must not guess a type or drop the instruction.
                     let sl = qbe_slots_with_params(f)
                     for ins in (f).body:
                         if ((ins).op == "load") or ((ins).op == "store"):

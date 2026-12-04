@@ -38,6 +38,7 @@ typedef struct kz_str {
 
 typedef struct kz_arr kz_arr;
 typedef struct kz_map kz_map;
+typedef struct kz_buf kz_buf;
 
 typedef enum {
     KZV_UNIT = 0,
@@ -46,8 +47,14 @@ typedef enum {
     KZV_STR,
     KZV_ARR,
     KZV_MAP,
-    KZV_POINT
+    KZV_POINT,
+    KZV_NUMS,
+    KZV_VBUF,
+    KZV_BUF
 } kzv_kind;
+
+typedef struct kz_nums kz_nums;
+typedef struct kz_vbuf kz_vbuf;
 
 typedef struct kz_value {
     kzv_kind kind;
@@ -58,6 +65,9 @@ typedef struct kz_value {
         kz_arr *arr;
         kz_map *map;
         struct { double x, y, z; } pt;
+        kz_nums *nums;
+        kz_vbuf *vbuf;
+        kz_buf *buf;
     } u;
 } kz_value;
 
@@ -73,6 +83,21 @@ struct kz_map {
     size_t len;
     size_t cap;
     kz_pair *items;
+};
+
+/* The two append-only buffers the language exposes. They are opaque handles:
+ * the value never moves, storage grows behind it, and nothing outside the
+ * builtins reads the fields. The C emitter has the same pair in its preamble. */
+struct kz_nums {
+    size_t len;
+    size_t cap;
+    double *items;
+};
+
+struct kz_vbuf {
+    size_t len;
+    size_t cap;
+    kz_value *items;
 };
 
 typedef struct kz_const {
@@ -132,13 +157,13 @@ typedef enum {
     KZ_STATE_ERR
 } kz_state;
 
-typedef struct kz_buf {
+struct kz_buf {
     kz_vm_t *vm;
     char *data;
     size_t len;
     size_t cap;
     int failed;
-} kz_buf;
+};
 
 struct kz_vm_t {
     kaze_arena_t arena;
@@ -315,6 +340,79 @@ static kz_value kz_point_v(double x, double y, double z)
     return v;
 }
 
+static bool kz_nums_room(kz_vm_t *vm, kz_nums *b, size_t want, int line)
+{
+    size_t cap;
+    double *items;
+    if (want <= b->cap) return true;
+    cap = b->cap ? b->cap : 64;
+    while (cap < want) {
+        if (cap > SIZE_MAX / 2) { cap = want; break; }
+        cap *= 2;
+    }
+    if (!kz_heap_charge(vm, (cap - b->cap) * sizeof(double), line)) return false;
+    items = (double *)kz_vm_alloc(vm, cap * sizeof *items);
+    if (items == NULL) return false;
+    if (b->len > 0) memcpy(items, b->items, b->len * sizeof *items);
+    b->items = items;
+    b->cap = cap;
+    return true;
+}
+
+static bool kz_vbuf_room(kz_vm_t *vm, kz_vbuf *b, size_t want, int line)
+{
+    size_t cap;
+    kz_value *items;
+    if (want <= b->cap) return true;
+    cap = b->cap ? b->cap : 64;
+    while (cap < want) {
+        if (cap > SIZE_MAX / 2) { cap = want; break; }
+        cap *= 2;
+    }
+    if (!kz_heap_charge(vm, (cap - b->cap) * sizeof(kz_value), line)) return false;
+    items = (kz_value *)kz_vm_alloc(vm, cap * sizeof *items);
+    if (items == NULL) return false;
+    if (b->len > 0) memcpy(items, b->items, b->len * sizeof *items);
+    b->items = items;
+    b->cap = cap;
+    return true;
+}
+
+static bool kz_nums_make(kz_vm_t *vm, int line, kz_value *out)
+{
+    kz_nums *b;
+    if (!kz_heap_charge(vm, sizeof *b, line)) return false;
+    b = (kz_nums *)kz_vm_alloc(vm, sizeof *b);
+    if (b == NULL) return false;
+    b->len = 0;
+    b->cap = 0;
+    b->items = NULL;
+    *out = kz_unit();
+    out->kind = KZV_NUMS;
+    out->u.nums = b;
+    return true;
+}
+
+static bool kz_vbuf_make(kz_vm_t *vm, int line, kz_value *out)
+{
+    kz_vbuf *b;
+    if (!kz_heap_charge(vm, sizeof *b, line)) return false;
+    b = (kz_vbuf *)kz_vm_alloc(vm, sizeof *b);
+    if (b == NULL) return false;
+    b->len = 0;
+    b->cap = 0;
+    b->items = NULL;
+    *out = kz_unit();
+    out->kind = KZV_VBUF;
+    out->u.vbuf = b;
+    return true;
+}
+
+static double kz_index_num(kz_value v)
+{
+    return (v.kind == KZV_NUM && v.u.n >= 0.0 && isfinite(v.u.n)) ? v.u.n : 0.0;
+}
+
 static bool kz_is_truthy(kz_value v)
 {
     switch (v.kind) {
@@ -324,6 +422,9 @@ static bool kz_is_truthy(kz_value v)
     case KZV_ARR: return v.u.arr != NULL && v.u.arr->len > 0;
     case KZV_MAP: return true;
     case KZV_POINT: return true;
+    case KZV_NUMS: return v.u.nums != NULL && v.u.nums->len > 0;
+    case KZV_VBUF: return v.u.vbuf != NULL && v.u.vbuf->len > 0;
+    case KZV_BUF: return v.u.buf != NULL && v.u.buf->len > 0;
     case KZV_UNIT:
     default: return false;
     }
@@ -339,6 +440,9 @@ static const char *kz_type_name(kz_value v)
     case KZV_ARR: return "list";
     case KZV_MAP: return "record";
     case KZV_POINT: return "point";
+    case KZV_NUMS:
+    case KZV_VBUF:
+    case KZV_BUF: return "buffer";
     default: return "value";
     }
 }
@@ -434,6 +538,7 @@ static bool kz_buf_put_json_string(kz_buf *b, const char *s, size_t len)
 }
 
 static bool kz_buf_put_render(kz_vm_t *vm, kz_buf *b, kz_value v, unsigned depth);
+static bool kz_buf_put_num(kz_buf *b, double n);
 
 static bool kz_buf_put_json(kz_vm_t *vm, kz_buf *b, kz_value v, unsigned depth)
 {
@@ -475,6 +580,27 @@ static bool kz_buf_put_json(kz_vm_t *vm, kz_buf *b, kz_value v, unsigned depth)
         snprintf(tmp, sizeof tmp, "[%.17g,%.17g,%.17g]", v.u.pt.x, v.u.pt.y, v.u.pt.z);
         return kz_buf_puts(b, tmp);
     }
+    case KZV_NUMS:
+        if (!kz_buf_putc(b, '[')) return false;
+        if (v.u.nums != NULL) {
+            for (i = 0; i < v.u.nums->len; i++) {
+                if (i > 0 && !kz_buf_putc(b, ',')) return false;
+                if (!kz_buf_put_num(b, v.u.nums->items[i])) return false;
+            }
+        }
+        return kz_buf_putc(b, ']');
+    case KZV_VBUF:
+        if (!kz_buf_putc(b, '[')) return false;
+        if (v.u.vbuf != NULL) {
+            for (i = 0; i < v.u.vbuf->len; i++) {
+                if (i > 0 && !kz_buf_putc(b, ',')) return false;
+                if (!kz_buf_put_json(vm, b, v.u.vbuf->items[i], depth + 1)) return false;
+            }
+        }
+        return kz_buf_putc(b, ']');
+    case KZV_BUF:
+        if (v.u.buf == NULL) return kz_buf_puts(b, "\"\"");
+        return kz_buf_put_json_string(b, v.u.buf->data ? v.u.buf->data : "", v.u.buf->len);
     default: b->failed = 1; return false;
     }
 }
@@ -535,7 +661,52 @@ static bool kz_buf_put_render(kz_vm_t *vm, kz_buf *b, kz_value v, unsigned depth
             !kz_buf_put_num(b, v.u.pt.y) || !kz_buf_puts(b, ", ") ||
             !kz_buf_put_num(b, v.u.pt.z) || !kz_buf_putc(b, ')')) return false;
         return true;
+    case KZV_NUMS:
+        if (!kz_buf_putc(b, '[')) return false;
+        if (v.u.nums != NULL) {
+            for (i = 0; i < v.u.nums->len; i++) {
+                if (i > 0 && !kz_buf_puts(b, ", ")) return false;
+                if (!kz_buf_put_num(b, v.u.nums->items[i])) return false;
+            }
+        }
+        return kz_buf_putc(b, ']');
+    case KZV_VBUF:
+        if (!kz_buf_putc(b, '[')) return false;
+        if (v.u.vbuf != NULL) {
+            for (i = 0; i < v.u.vbuf->len; i++) {
+                if (i > 0 && !kz_buf_puts(b, ", ")) return false;
+                if (!kz_buf_put_render(vm, b, v.u.vbuf->items[i], depth + 1)) return false;
+            }
+        }
+        return kz_buf_putc(b, ']');
+    case KZV_BUF:
+        if (v.u.buf == NULL || v.u.buf->data == NULL) return true;
+        return kz_buf_putn(b, v.u.buf->data, v.u.buf->len);
     default: b->failed = 1; return false;
+    }
+}
+
+static bool kz_valbuf_make(kz_vm_t *vm, int line, kz_value *out)
+{
+    kz_buf *b;
+    if (!kz_heap_charge(vm, sizeof *b + 64u, line)) return false;
+    b = (kz_buf *)kz_vm_alloc(vm, sizeof *b);
+    if (b == NULL) return false;
+    if (!kz_buf_init(vm, b, 64)) return false;
+    *out = kz_unit();
+    out->kind = KZV_BUF;
+    out->u.buf = b;
+    return true;
+}
+
+static bool kz_valbuf_add(kz_vm_t *vm, kz_buf *b, kz_value v, int line)
+{
+    if (v.kind == KZV_STR) return kz_buf_putn(b, v.u.s.p, v.u.s.len);
+    {
+        kz_buf tmp;
+        if (!kz_buf_init(vm, &tmp, 64)) return false;
+        if (!kz_buf_put_render(vm, &tmp, v, 0)) return false;
+        return kz_buf_putn(b, tmp.data, tmp.len);
     }
 }
 
@@ -1274,6 +1445,10 @@ static bool kz_values_equal(kz_value a, kz_value b, unsigned depth)
         return true;
     case KZV_POINT:
         return a.u.pt.x == b.u.pt.x && a.u.pt.y == b.u.pt.y && a.u.pt.z == b.u.pt.z;
+    case KZV_NUMS:
+    case KZV_VBUF:
+    case KZV_BUF:
+        return a.u.buf == b.u.buf;
     default: return false;
     }
 }
@@ -2191,6 +2366,223 @@ static bool kz_step(kz_vm_t *vm, kz_slice_status_t *status)
         }
         out = kz_unit(); out.kind = KZV_MAP; out.u.map = m;
         return kz_push(vm, out, line);
+    }
+    case 49: { /* Character */
+        kz_value a;
+        char *s;
+        int c;
+        if (((w >> 8) & 0xffu) != 1u) return kz_raise(vm, "E_KAZE_BADCODE", line, "CHARACTER needs one argument") || false;
+        if (!kz_pop(vm, &a, line)) return false;
+        c = (a.kind == KZV_NUM && a.u.n >= 0.0 && a.u.n <= 255.0) ? (int)a.u.n : -1;
+        if (c < 0) { out = kz_str_v(kz_str_from_cstr("")); }
+        else {
+            s = (char *)kz_vm_alloc(vm, 2);
+            if (s == NULL) { vm->state = KZ_STATE_ERR; *status = KZ_SLICE_ERR; return false; }
+            s[0] = (char)c; s[1] = 0;
+            out = kz_str_v(kz_str_from_cstr(s));
+            out.u.s.len = 1;
+        }
+        return kz_push(vm, out, line);
+    }
+    case 50: { /* Code */
+        kz_value a;
+        if (((w >> 8) & 0xffu) != 1u) return kz_raise(vm, "E_KAZE_BADCODE", line, "CODE needs one argument") || false;
+        if (!kz_pop(vm, &a, line)) return false;
+        if (a.kind != KZV_STR || a.u.s.p == NULL || a.u.s.len == 0) out = kz_num_v(0.0);
+        else out = kz_num_v((double)(unsigned char)a.u.s.p[0]);
+        return kz_push(vm, out, line);
+    }
+    case 51: { /* Slice */
+        kz_value s, a, b;
+        size_t from, to;
+        if (((w >> 8) & 0xffu) != 3u) return kz_raise(vm, "E_KAZE_BADCODE", line, "SLICE needs three arguments") || false;
+        if (!kz_pop(vm, &b, line) || !kz_pop(vm, &a, line) || !kz_pop(vm, &s, line)) return false;
+        if (s.kind != KZV_STR || s.u.s.p == NULL) { out = kz_str_v(kz_str_from_cstr("")); return kz_push(vm, out, line); }
+        from = (size_t)kz_index_num(a);
+        to = (size_t)kz_index_num(b);
+        if (from > s.u.s.len) from = s.u.s.len;
+        if (to > s.u.s.len) to = s.u.s.len;
+        if (to < from) to = from;
+        out = kz_str_v(kz_str_from_cstr(""));
+        out.u.s.p = s.u.s.p + from;
+        out.u.s.len = to - from;
+        return kz_push(vm, out, line);
+    }
+    case 52: { /* Floor */
+        kz_value a;
+        if (((w >> 8) & 0xffu) != 1u) return kz_raise(vm, "E_KAZE_BADCODE", line, "FLOOR needs one argument") || false;
+        if (!kz_pop(vm, &a, line)) return false;
+        return kz_push(vm, kz_num_v(floor(a.kind == KZV_NUM ? a.u.n : 0.0)), line);
+    }
+    case 53: /* NumsNew */
+        if (((w >> 8) & 0xffu) != 0u) return kz_raise(vm, "E_KAZE_BADCODE", line, "NUMSNEW takes no arguments") || false;
+        if (!kz_nums_make(vm, line, &out)) { vm->state = KZ_STATE_ERR; *status = KZ_SLICE_ERR; return false; }
+        return kz_push(vm, out, line);
+    case 54: { /* NumsReserve */
+        kz_value v, n;
+        size_t want;
+        if (((w >> 8) & 0xffu) != 2u) return kz_raise(vm, "E_KAZE_BADCODE", line, "NUMSRESERVE needs two arguments") || false;
+        if (!kz_pop(vm, &n, line) || !kz_pop(vm, &v, line)) return false;
+        want = (size_t)kz_index_num(n);
+        if (want < 64) want = 64;
+        if (v.kind == KZV_NUMS && v.u.nums != NULL && !kz_nums_room(vm, v.u.nums, want, line)) { *status = KZ_SLICE_ERR; return false; }
+        return kz_push(vm, v, line);
+    }
+    case 55: { /* NumsAdd */
+        kz_value v, x;
+        if (((w >> 8) & 0xffu) != 2u) return kz_raise(vm, "E_KAZE_BADCODE", line, "NUMSADD needs two arguments") || false;
+        if (!kz_pop(vm, &x, line) || !kz_pop(vm, &v, line)) return false;
+        if (v.kind == KZV_NUMS && v.u.nums != NULL) {
+            kz_nums *b = v.u.nums;
+            if (!kz_nums_room(vm, b, b->len + 1, line)) { *status = KZ_SLICE_ERR; return false; }
+            b->items[b->len++] = (x.kind == KZV_NUM) ? x.u.n : 0.0;
+        }
+        return kz_push(vm, v, line);
+    }
+    case 56: { /* NumsAt */
+        kz_value v, i;
+        size_t idx;
+        if (((w >> 8) & 0xffu) != 2u) return kz_raise(vm, "E_KAZE_BADCODE", line, "NUMSAT needs two arguments") || false;
+        if (!kz_pop(vm, &i, line) || !kz_pop(vm, &v, line)) return false;
+        idx = (size_t)kz_index_num(i);
+        if (v.kind == KZV_NUMS && v.u.nums != NULL && idx < v.u.nums->len) out = kz_num_v(v.u.nums->items[idx]);
+        else out = kz_num_v(0.0);
+        return kz_push(vm, out, line);
+    }
+    case 57: { /* NumsLen */
+        kz_value v;
+        if (((w >> 8) & 0xffu) != 1u) return kz_raise(vm, "E_KAZE_BADCODE", line, "NUMSLEN needs one argument") || false;
+        if (!kz_pop(vm, &v, line)) return false;
+        return kz_push(vm, kz_num_v(v.kind == KZV_NUMS && v.u.nums != NULL ? (double)v.u.nums->len : 0.0), line);
+    }
+    case 58: /* VbufNew */
+        if (((w >> 8) & 0xffu) != 0u) return kz_raise(vm, "E_KAZE_BADCODE", line, "VBUFNEW takes no arguments") || false;
+        if (!kz_vbuf_make(vm, line, &out)) { vm->state = KZ_STATE_ERR; *status = KZ_SLICE_ERR; return false; }
+        return kz_push(vm, out, line);
+    case 59: { /* VbufAdd */
+        kz_value v, x;
+        if (((w >> 8) & 0xffu) != 2u) return kz_raise(vm, "E_KAZE_BADCODE", line, "VBUFADD needs two arguments") || false;
+        if (!kz_pop(vm, &x, line) || !kz_pop(vm, &v, line)) return false;
+        if (v.kind == KZV_VBUF && v.u.vbuf != NULL) {
+            kz_vbuf *b = v.u.vbuf;
+            if (!kz_vbuf_room(vm, b, b->len + 1, line)) { *status = KZ_SLICE_ERR; return false; }
+            b->items[b->len++] = x;
+        }
+        return kz_push(vm, v, line);
+    }
+    case 60: { /* VbufList */
+        kz_value v;
+        kz_arr *a;
+        if (((w >> 8) & 0xffu) != 1u) return kz_raise(vm, "E_KAZE_BADCODE", line, "VBUFLIST needs one argument") || false;
+        if (!kz_pop(vm, &v, line)) return false;
+        if (v.kind != KZV_VBUF || v.u.vbuf == NULL) {
+            out = kz_unit(); out.kind = KZV_ARR; out.u.arr = NULL;
+            return kz_push(vm, out, line);
+        }
+        if (!kz_heap_charge(vm, v.u.vbuf->len * 16u + 24u, line)) { *status = KZ_SLICE_ERR; return false; }
+        a = (kz_arr *)kz_vm_alloc(vm, sizeof *a);
+        if (a == NULL) { vm->state = KZ_STATE_ERR; *status = KZ_SLICE_ERR; return false; }
+        a->len = v.u.vbuf->len;
+        a->cap = v.u.vbuf->len;
+        a->items = NULL;
+        if (a->len > 0) {
+            a->items = (kz_value *)kz_vm_alloc(vm, a->len * sizeof *a->items);
+            if (a->items == NULL) { vm->state = KZ_STATE_ERR; *status = KZ_SLICE_ERR; return false; }
+            memcpy(a->items, v.u.vbuf->items, a->len * sizeof *a->items);
+        }
+        out = kz_unit(); out.kind = KZV_ARR; out.u.arr = a;
+        return kz_push(vm, out, line);
+    }
+    case 61: { /* VbufLen */
+        kz_value v;
+        if (((w >> 8) & 0xffu) != 1u) return kz_raise(vm, "E_KAZE_BADCODE", line, "VBUFLEN needs one argument") || false;
+        if (!kz_pop(vm, &v, line)) return false;
+        return kz_push(vm, kz_num_v(v.kind == KZV_VBUF && v.u.vbuf != NULL ? (double)v.u.vbuf->len : 0.0), line);
+    }
+    case 62: { /* VbufClear */
+        kz_value v;
+        if (((w >> 8) & 0xffu) != 1u) return kz_raise(vm, "E_KAZE_BADCODE", line, "VBUFCLEAR needs one argument") || false;
+        if (!kz_pop(vm, &v, line)) return false;
+        if (v.kind == KZV_VBUF && v.u.vbuf != NULL) v.u.vbuf->len = 0;
+        return kz_push(vm, v, line);
+    }
+    case 63: { /* VbufAt */
+        kz_value v, i;
+        size_t idx;
+        if (((w >> 8) & 0xffu) != 2u) return kz_raise(vm, "E_KAZE_BADCODE", line, "VBUFAT needs two arguments") || false;
+        if (!kz_pop(vm, &i, line) || !kz_pop(vm, &v, line)) return false;
+        idx = (size_t)kz_index_num(i);
+        if (v.kind == KZV_VBUF && v.u.vbuf != NULL && idx < v.u.vbuf->len) out = v.u.vbuf->items[idx];
+        else out = kz_unit();
+        return kz_push(vm, out, line);
+    }
+    case 64: { /* VbufReserve */
+        kz_value v, n;
+        size_t want;
+        if (((w >> 8) & 0xffu) != 2u) return kz_raise(vm, "E_KAZE_BADCODE", line, "VBUFRESERVE needs two arguments") || false;
+        if (!kz_pop(vm, &n, line) || !kz_pop(vm, &v, line)) return false;
+        want = (size_t)kz_index_num(n);
+        if (want < 64) want = 64;
+        if (v.kind == KZV_VBUF && v.u.vbuf != NULL && !kz_vbuf_room(vm, v.u.vbuf, want, line)) { *status = KZ_SLICE_ERR; return false; }
+        return kz_push(vm, v, line);
+    }
+    case 65: { /* VbufSet */
+        kz_value v, i, x;
+        size_t idx;
+        if (((w >> 8) & 0xffu) != 3u) return kz_raise(vm, "E_KAZE_BADCODE", line, "VBUFSET needs three arguments") || false;
+        if (!kz_pop(vm, &x, line) || !kz_pop(vm, &i, line) || !kz_pop(vm, &v, line)) return false;
+        idx = (size_t)kz_index_num(i);
+        if (v.kind == KZV_VBUF && v.u.vbuf != NULL && idx < v.u.vbuf->len) v.u.vbuf->items[idx] = x;
+        return kz_push(vm, v, line);
+    }
+    case 66: /* BufNew */
+        if (((w >> 8) & 0xffu) != 0u) return kz_raise(vm, "E_KAZE_BADCODE", line, "BUFNEW takes no arguments") || false;
+        if (!kz_valbuf_make(vm, line, &out)) { vm->state = KZ_STATE_ERR; *status = KZ_SLICE_ERR; return false; }
+        return kz_push(vm, out, line);
+    case 67: { /* BufAdd */
+        kz_value b, x;
+        if (((w >> 8) & 0xffu) != 2u) return kz_raise(vm, "E_KAZE_BADCODE", line, "BUFADD needs two arguments") || false;
+        if (!kz_pop(vm, &x, line) || !kz_pop(vm, &b, line)) return false;
+        if (b.kind == KZV_BUF && b.u.buf != NULL && !kz_valbuf_add(vm, b.u.buf, x, line)) {
+            vm->state = KZ_STATE_ERR; *status = KZ_SLICE_ERR; return false;
+        }
+        return kz_push(vm, b, line);
+    }
+    case 68: { /* BufText */
+        kz_value b;
+        if (((w >> 8) & 0xffu) != 1u) return kz_raise(vm, "E_KAZE_BADCODE", line, "BUFTEXT needs one argument") || false;
+        if (!kz_pop(vm, &b, line)) return false;
+        if (b.kind == KZV_BUF && b.u.buf != NULL && b.u.buf->data != NULL)
+            out = kz_str_v((kz_str){ b.u.buf->data, b.u.buf->len });
+        else
+            out = kz_str_v(kz_str_from_cstr(""));
+        return kz_push(vm, out, line);
+    }
+    case 69: { /* BufLen */
+        kz_value b;
+        if (((w >> 8) & 0xffu) != 1u) return kz_raise(vm, "E_KAZE_BADCODE", line, "BUFLEN needs one argument") || false;
+        if (!kz_pop(vm, &b, line)) return false;
+        return kz_push(vm, kz_num_v(b.kind == KZV_BUF && b.u.buf != NULL ? (double)b.u.buf->len : 0.0), line);
+    }
+    case 70: { /* BufClear */
+        kz_value b;
+        if (((w >> 8) & 0xffu) != 1u) return kz_raise(vm, "E_KAZE_BADCODE", line, "BUFCLEAR needs one argument") || false;
+        if (!kz_pop(vm, &b, line)) return false;
+        if (b.kind == KZV_BUF && b.u.buf != NULL) {
+            b.u.buf->len = 0;
+            if (b.u.buf->data != NULL) b.u.buf->data[0] = 0;
+        }
+        return kz_push(vm, b, line);
+    }
+    case 71: { /* NumsSet */
+        kz_value v, i, x;
+        size_t idx;
+        if (((w >> 8) & 0xffu) != 3u) return kz_raise(vm, "E_KAZE_BADCODE", line, "NUMSSET needs three arguments") || false;
+        if (!kz_pop(vm, &x, line) || !kz_pop(vm, &i, line) || !kz_pop(vm, &v, line)) return false;
+        idx = (size_t)kz_index_num(i);
+        if (v.kind == KZV_NUMS && v.u.nums != NULL && idx < v.u.nums->len)
+            v.u.nums->items[idx] = (x.kind == KZV_NUM) ? x.u.n : 0.0;
+        return kz_push(vm, v, line);
     }
     default:
         return kz_raise(vm, "E_KAZE_BADCODE", line, "this module has an unknown instruction") || false;
