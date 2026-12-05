@@ -23,6 +23,12 @@ action batch_x(ds: num) -> tensor<f32,[B,F]>:
 action batch_y(ds: num) -> tensor<f32,[B,C]>:
     return dataset_y(ds)
 
+# A 1-D view of the class ids in the current batch.  CSV's `batch_y` is
+# [B, 1]; losses such as cross-entropy document [B] targets.  The view lives in
+# the dataset arena and dies with the batch, exactly like batch_y itself.
+action batch_y_1d(ds: num) -> tensor<f32,[B]>:
+    return dataset_y_1d(ds)
+
 action shuffle(ds: num, seed: num) -> bool:
     return dataset_reset(ds, seed)
 

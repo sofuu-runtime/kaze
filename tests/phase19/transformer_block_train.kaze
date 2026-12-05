@@ -1,0 +1,73 @@
+use "../../lib/nn.kaze"
+use "../../lib/optim.kaze"
+needs log, memory
+# Plan 19 gate 19.8: one pre-norm transformer block (RMSNorm, rank-4 MHA,
+# SwiGLU MLP, two residuals) trained end to end. This exercises split_heads,
+# merge_heads, taped masked_fill and the [B,H,S,D] matmul path together.
+action main() -> num:
+    let x = param_randn([1, 4, 8], 0.0, 0.5, 41)
+    let target = param_randn([1, 4, 8], 0.0, 0.3, 42)
+    let wn = param_zeros([8])
+    let wq = param_xavier([8, 8], 43)
+    let wk = param_xavier([8, 8], 44)
+    let wv = param_xavier([8, 8], 45)
+    let wo = param_xavier([8, 8], 46)
+    let w1 = param_xavier([8, 16], 47)
+    let b1 = param_zeros([16])
+    let w2 = param_xavier([16, 8], 48)
+    let b2 = param_zeros([8])
+    let mwn = param_zeros([8])
+    let mq = param_zeros([8, 8])
+    let mk = param_zeros([8, 8])
+    let mv = param_zeros([8, 8])
+    let mo = param_zeros([8, 8])
+    let m1 = param_zeros([8, 16])
+    let mb1 = param_zeros([16])
+    let m2 = param_zeros([16, 8])
+    let mb2 = param_zeros([8])
+    let vwn = param_zeros([8])
+    let vq = param_zeros([8, 8])
+    let vk = param_zeros([8, 8])
+    let vv = param_zeros([8, 8])
+    let vo = param_zeros([8, 8])
+    let v1 = param_zeros([8, 16])
+    let vb1 = param_zeros([16])
+    let v2 = param_zeros([16, 8])
+    let vb2 = param_zeros([8])
+    let mask = causal_bool_mask(4)
+    let tape = tape_new()
+    let step = 0
+    let first = 0.0
+    let last = 0.0
+    while step < 80 bounded 200:
+        tape_clear(tape)
+        let twn = tape_watch(tape, wn)
+        let tq = tape_watch(tape, wq)
+        let tk = tape_watch(tape, wk)
+        let tv = tape_watch(tape, wv)
+        let to = tape_watch(tape, wo)
+        let t1 = tape_watch(tape, w1)
+        let tb1 = tape_watch(tape, b1)
+        let t2 = tape_watch(tape, w2)
+        let tb2 = tape_watch(tape, b2)
+        let out = transformer_block(tape, x, twn, tq, tk, tv, to, t1, tb1, t2, tb2, mask, 2, 0.00001)
+        let loss = tape_mse(tape, out, target)
+        if step == 0:
+            first = tensor_get(loss, 0)
+        last = tensor_get(loss, 0)
+        tape_backward(tape, loss)
+        adamw_default(wn, tape_grad(tape, twn), mwn, vwn, 0.03, (step + 1))
+        adamw_default(wq, tape_grad(tape, tq), mq, vq, 0.03, (step + 1))
+        adamw_default(wk, tape_grad(tape, tk), mk, vk, 0.03, (step + 1))
+        adamw_default(wv, tape_grad(tape, tv), mv, vv, 0.03, (step + 1))
+        adamw_default(wo, tape_grad(tape, to), mo, vo, 0.03, (step + 1))
+        adamw_default(w1, tape_grad(tape, t1), m1, v1, 0.03, (step + 1))
+        adamw_default(b1, tape_grad(tape, tb1), mb1, vb1, 0.03, (step + 1))
+        adamw_default(w2, tape_grad(tape, t2), m2, v2, 0.03, (step + 1))
+        adamw_default(b2, tape_grad(tape, tb2), mb2, vb2, 0.03, (step + 1))
+        step += 1
+        tensor_step()
+    log.info(("block first=" + first + " last=" + last))
+    if last < (first * 0.5):
+        return 0
+    return 1

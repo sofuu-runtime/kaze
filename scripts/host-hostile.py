@@ -59,13 +59,16 @@ check('long diagnostic does not crash', p.returncode == 0, 'exit %d' % p.returnc
 
 # 7-8. `run` works and leaves nothing behind (a review found pid-named temp dirs
 # never removed; the host now uses mkdtemp and cleans up on every exit path).
+# Use the platform temp root: macOS points TMPDIR at /var/folders, not /tmp.
 import glob, tempfile
-before = set(glob.glob('/tmp/kaze-run-*'))
+tmp = tempfile.gettempdir()
+before = set(glob.glob(os.path.join(tmp, 'kaze-run-*')))
 hello = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'examples', 'hello.kaze')
 r = subprocess.run([BIN, 'run', hello], capture_output=True, env=ENV, timeout=60)
-after = set(glob.glob('/tmp/kaze-run-*'))
+after = set(glob.glob(os.path.join(tmp, 'kaze-run-*')))
+left = after - before
 check('run executes the program', b'10' in r.stdout, 'output: %r' % r.stdout[-40:]) 
-check('run leaves no temp directory', before == after, '%d left' % len(after - before))
+check('run leaves no temp directory', not left, '%d left' % len(left))
 
 # 9. a burst of edits produces one publishDiagnostics, not one per keystroke
 burst = [frame({'jsonrpc':'2.0','id':1,'method':'initialize','params':{}})]

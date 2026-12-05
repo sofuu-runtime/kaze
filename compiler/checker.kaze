@@ -253,6 +253,21 @@ action pure_builtin(name):
         return 1
     if (name == "tape_im2col") or (name == "tape_maxpool2d") or (name == "tape_avgpool2d"):
         return 1
+    # Plan 19.8: differentiable math, axis reductions, indexing and sequences.
+    if (name == "tape_matmul_t") or (name == "tape_neg") or (name == "tape_div"):
+        return 1
+    if (name == "tape_exp") or (name == "tape_log") or (name == "tape_sqrt") or (name == "tape_pow"):
+        return 1
+    if (name == "tape_tanh") or (name == "tape_sigmoid") or (name == "tape_sin") or (name == "tape_cos"):
+        return 1
+    if (name == "tape_clamp") or (name == "tape_sum_axis") or (name == "tape_mean_axis") or (name == "tape_max_axis"):
+        return 1
+    if (name == "tape_bce_with_logits") or (name == "tape_huber") or (name == "tape_gather"):
+        return 1
+    if (name == "tape_scatter_add") or (name == "tape_rope") or (name == "tape_masked_fill"):
+        return 1
+    if (name == "tape_conv1d") or (name == "tape_conv_transpose2d") or (name == "tape_slice_last"):
+        return 1
     if (name == "param_zeros") or (name == "param_tensor") or (name == "param_randn"):
         return 1
     if (name == "param_xavier") or (name == "param_kaiming"):
@@ -261,13 +276,15 @@ action pure_builtin(name):
         return 1
     if (name == "grad_clip") or (name == "grad_norm"):
         return 1
-    if (name == "causal_mask") or (name == "gguf_tensor") or (name == "gguf_quant"):
+    if (name == "causal_mask") or (name == "causal_bool_mask") or (name == "gguf_tensor") or (name == "gguf_quant"):
         return 1
     if (name == "dataset_csv_open") or (name == "dataset_tokens_open") or (name == "dataset_jsonl_open"):
         return 1
     if (name == "dataset_jsonl_tokens_open") or (name == "dataset_images_open"):
         return 1
     if (name == "dataset_next") or (name == "dataset_x") or (name == "dataset_y"):
+        return 1
+    if name == "dataset_y_1d":
         return 1
     if (name == "dataset_reset") or (name == "dataset_rows") or (name == "dataset_records"):
         return 1
@@ -1852,7 +1869,10 @@ action spec_swap_last2(spec: list) -> list:
 action spec_matmul_result(a: list, b: list, transpose_right: num) -> list:
     # a's leading dims, then b's trailing dims (or leading dims when b is
     # contracted transposed). Both leading/trailing parts exclude the contracted
-    # dimension itself.
+    # dimension itself. Rank-4 products (attention) broadcast their leading axes,
+    # which this simple concatenation cannot describe, so the shape stays open.
+    if (rank_of(a) > 3) or (rank_of(b) > 3):
+        return ["?"]
     let out = ["tensor"]
     let i = 0
     while i < (rank_of(a) - 1) bounded 1000:
@@ -2078,8 +2098,10 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
         if len(ps2) > 0:
             return [ps2, binds, diags]
         return [["tensor", "?", "?"], binds, diags]
-    if (name == "gguf_tensor") or (name == "gguf_quant") or (name == "causal_mask"):
+    if (name == "gguf_tensor") or (name == "gguf_quant") or (name == "causal_mask") or (name == "causal_bool_mask"):
         return [["tensor", "?", "?"], binds, diags]
+    if name == "dataset_y_1d":
+        return [["tensor", "?"], binds, diags]
     if (name == "dataset_x") or (name == "dataset_y"):
         return [["tensor", "?", "?"], binds, diags]
     if (name == "tape_watch") or (name == "tape_grad"):
@@ -2103,6 +2125,14 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
         if rank_of(sb) > 0:
             return [sb, ((rtb)[1] otherwise binds), ((rtb)[2] otherwise diags)]
         return [["?"], ((rtb)[1] otherwise binds), ((rtb)[2] otherwise diags)]
+    if name == "tape_matmul_t":
+        let rtm2 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        let rtn2 = infer_expr(child_at(e, 2), env, ((rtm2)[1] otherwise binds), items, ((rtm2)[2] otherwise diags))
+        let am2 = ((rtm2)[0] otherwise "")
+        let bm2 = ((rtn2)[0] otherwise "")
+        if (rank_of(am2) >= 2) and (rank_of(bm2) >= 2):
+            return [spec_matmul_result(am2, bm2, 1), ((rtn2)[1] otherwise binds), ((rtn2)[2] otherwise diags)]
+        return [["?"], ((rtn2)[1] otherwise binds), ((rtn2)[2] otherwise diags)]
     if name == "tape_add_bias":
         let rtb2 = infer_expr(child_at(e, 1), env, binds, items, diags)
         return [((rtb2)[0] otherwise ["?"]), ((rtb2)[1] otherwise binds), ((rtb2)[2] otherwise diags)]
@@ -2110,13 +2140,58 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
         let rts = spec_of_list_dims(child_at(e, 2))
         if len(rts) > 0:
             return [rts, binds, diags]
+        # A shape built from runtime dims can change the rank; leave it open so
+        # a following transpose/split_heads is not held to the old rank.
         let rtx = infer_expr(child_at(e, 1), env, binds, items, diags)
-        return [((rtx)[0] otherwise ["?"]), ((rtx)[1] otherwise binds), ((rtx)[2] otherwise diags)]
+        return [["?"], ((rtx)[1] otherwise binds), ((rtx)[2] otherwise diags)]
+    if name == "tape_transpose":
+        let rtt = infer_expr(child_at(e, 1), env, binds, items, diags)
+        if rank_of(((rtt)[0] otherwise "")) > 2:
+            return [["?"], ((rtt)[1] otherwise binds), ((rtt)[2] otherwise diags)]
+        return [((rtt)[0] otherwise ["?"]), ((rtt)[1] otherwise binds), ((rtt)[2] otherwise diags)]
     if (name == "tape_transpose") or (name == "tape_slice") or (name == "tape_concat") or (name == "tape_scale") or (name == "tape_dropout") or (name == "tape_embedding") or (name == "tape_im2col") or (name == "tape_maxpool2d") or (name == "tape_avgpool2d") or (name == "tape_softmax") or (name == "tape_relu") or (name == "tape_silu") or (name == "tape_gelu") or (name == "tape_rms_norm") or (name == "tape_layer_norm") or (name == "tape_batch_norm"):
         let rtx2 = infer_expr(child_at(e, 1), env, binds, items, diags)
         return [((rtx2)[0] otherwise ["?"]), ((rtx2)[1] otherwise binds), ((rtx2)[2] otherwise diags)]
-    if (name == "tape_mse") or (name == "tape_cross_entropy") or (name == "tape_cross_entropy_batch"):
+    if (name == "tape_mse") or (name == "tape_cross_entropy"):
         return [["tensor", "1", "1"], binds, diags]
+    if name == "tape_cross_entropy_batch":
+        # 3 args (tape, logits, targets) means no ignored class; the compiler
+        # emits -1 for it.  4 args carry an explicit ignore index.
+        let nce = len((e).children)
+        if (nce < 3) or (nce > 4):
+            return [["tensor", "1", "1"], binds, (diags + [diag("E_KAZE_ARITY", (e).line, "tape_cross_entropy_batch takes 3 or 4 arguments: tape, logits, targets[, ignore_index]")])]
+        let rl = infer_expr(child_at(e, 1), env, binds, items, diags)
+        let rt = infer_expr(child_at(e, 2), env, ((rl)[1] otherwise binds), items, ((rl)[2] otherwise diags))
+        let sl = ((rl)[0] otherwise "")
+        let st = ((rt)[0] otherwise "")
+        let out = ((rt)[2] otherwise "")
+        let known = ((rank_of(sl) > 0) and (rank_of(st) > 0))
+        if known == 1:
+            if rank_of(sl) != 2:
+                return [["tensor", "1", "1"], ((rt)[1] otherwise binds), shape_error(out, (e).line, ("tape_cross_entropy_batch needs [B, V] logits; got " + render_spec(sl)))]
+            if (rank_of(st) < 1) or (rank_of(st) > 2):
+                return [["tensor", "1", "1"], ((rt)[1] otherwise binds), shape_error(out, (e).line, ("tape_cross_entropy_batch targets must be [B] or [B, 1]; got " + render_spec(st)))]
+            let u = bind_dim(dim_of(sl, 0), dim_of(st, 0), ((rt)[1] otherwise binds))
+            if ((u)[0] otherwise "") == "0":
+                return [["tensor", "1", "1"], ((u)[1] otherwise binds), shape_error(out, (e).line, ("tape_cross_entropy_batch target rows do not match the logits batch: " + render_spec(sl) + " and " + render_spec(st)))]
+            return [["tensor", "1", "1"], ((u)[1] otherwise binds), out]
+        return [["tensor", "1", "1"], ((rt)[1] otherwise binds), out]
+    if (name == "tape_bce_with_logits") or (name == "tape_huber"):
+        return [["tensor", "1", "1"], binds, diags]
+    if (name == "tape_neg") or (name == "tape_exp") or (name == "tape_log") or (name == "tape_sqrt") or (name == "tape_pow") or (name == "tape_tanh") or (name == "tape_sigmoid") or (name == "tape_sin") or (name == "tape_cos") or (name == "tape_clamp") or (name == "tape_rope") or (name == "tape_masked_fill") or (name == "tape_slice_last"):
+        let rtx4 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [((rtx4)[0] otherwise ["?"]), ((rtx4)[1] otherwise binds), ((rtx4)[2] otherwise diags)]
+    if name == "tape_div":
+        let rta2 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [((rta2)[0] otherwise ["?"]), ((rta2)[1] otherwise binds), ((rta2)[2] otherwise diags)]
+    if name == "tape_gather":
+        let rti = infer_expr(child_at(e, 2), env, binds, items, diags)
+        return [((rti)[0] otherwise ["?"]), ((rti)[1] otherwise binds), ((rti)[2] otherwise diags)]
+    if name == "tape_scatter_add":
+        let rtd = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [((rtd)[0] otherwise ["?"]), ((rtd)[1] otherwise binds), ((rtd)[2] otherwise diags)]
+    if (name == "tape_sum_axis") or (name == "tape_mean_axis") or (name == "tape_max_axis") or (name == "tape_conv1d") or (name == "tape_conv_transpose2d"):
+        return [["tensor", "?", "?"], binds, diags]
     if (name == "tape_sum") or (name == "tape_mean"):
         let rtx3 = infer_expr(child_at(e, 1), env, binds, items, diags)
         return [spec_with_last_one(((rtx3)[0] otherwise "")), ((rtx3)[1] otherwise binds), ((rtx3)[2] otherwise diags)]

@@ -1,6 +1,6 @@
 # ensure-baseline.txt -- routines returning a record or list
-# without an ensure clause, frozen on 2026-12-04.
-# Reason: A-6 Wave 6 re-freeze plus two dated waivers. text_split and ml_permutation return to the legacy list/record waiver because the Phase 16 linear verifier cannot prove a list length across a bounded loop (text_split) or through list_shuffle (ml_permutation); A-6 allows a dated waiver rather than an unprovable contract. qbe_single_func was deleted (BE2-F-16) and regex_search_from was added (LIB1-F-15) in the same re-freeze.
+# without an ensure clause, frozen on 2026-12-05.
+# Reason: Plan 22 adds batch_y_1d, cross_entropy_ignore and cross_entropy_seq beside the Phase 19.8 init_rnn/init_lstm/init_gru helpers. The Phase 16 linear verifier cannot prove a list length through param_xavier/param_zeros, so the three list constructors join the dated baseline like init_mlp instead of carrying an unprovable ensure.
 # Format: <path>::<routine>. Remove an entry when the routine gains an ensure.
 compiler/ast.kaze::use_symbols
 compiler/ast.kaze::with_pub
@@ -384,9 +384,12 @@ lib/ml.kaze::train_test_split_indices
 lib/ml.kaze::tree_fit
 lib/ml.kaze::tree_predict
 lib/ml.kaze::tree_rules
+lib/nn.kaze::init_gru
 lib/nn.kaze::init_linear
 lib/nn.kaze::init_linear_xavier
+lib/nn.kaze::init_lstm
 lib/nn.kaze::init_mlp
+lib/nn.kaze::init_rnn
 lib/protobuf.kaze::field_bytes
 lib/protobuf.kaze::field_varint
 lib/protobuf.kaze::read_tag

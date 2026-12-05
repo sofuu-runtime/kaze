@@ -1765,6 +1765,32 @@ action parse_stmt(tokens: TokenStream, pos):
             let le = parse_expr(tokens, q)
             let lep = vbuf_at((tokens).work, 0)
             let q2 = lep
+            # `for batch in ds bounded n:` is dataset iteration sugar: it
+            # desugars at parse time to the existing bounded while loop over
+            # dataset_next, with one list binding [dataset_x, dataset_y]. No
+            # new AST kind is needed, so the checker, IR and emitters are
+            # unchanged and the Plan 01 loop ceiling still applies.
+            if is_word(tokens, q2, "bounded"):
+                let bound = make_bound("", l)
+                if tok_kind(tokens, (q2 + 1)) == "NUM":
+                    bound = make_bound(tok_text(tokens, (q2 + 1)), tok_line(tokens, (q2 + 1)))
+                else:
+                    bound = make_bound("?", tok_line(tokens, (q2 + 1)))
+                q2 += 2
+                if is_sym(tokens, q2, ":"):
+                    q2 += 1
+                let bd = parse_block(tokens, q2)
+                let bdp = vbuf_at((tokens).work, 0)
+                let pkeep24d = bdp
+                vbuf_clear((tokens).work)
+                vbuf_add((tokens).work, pkeep24d)
+                let nx = make_call(make_ident("dataset_x", l), [le], l)
+                let ny = make_call(make_ident("dataset_y", l), [le], l)
+                let pair = make_list_expr([nx, ny], l)
+                let bind = make_stmt("LET", var, [pair], l)
+                let inner = make_block((bd).label, ([bind] + (bd).children), l)
+                let cond = make_call(make_ident("dataset_next", l), [le], l)
+                return make_while(cond, inner, bound, l)
             if is_sym(tokens, q2, ":"):
                 q2 += 1
             let b = parse_block(tokens, q2)
@@ -2812,6 +2838,21 @@ action pure_builtin(name):
         return 1
     if (name == "tape_im2col") or (name == "tape_maxpool2d") or (name == "tape_avgpool2d"):
         return 1
+    # Plan 19.8: differentiable math, axis reductions, indexing and sequences.
+    if (name == "tape_matmul_t") or (name == "tape_neg") or (name == "tape_div"):
+        return 1
+    if (name == "tape_exp") or (name == "tape_log") or (name == "tape_sqrt") or (name == "tape_pow"):
+        return 1
+    if (name == "tape_tanh") or (name == "tape_sigmoid") or (name == "tape_sin") or (name == "tape_cos"):
+        return 1
+    if (name == "tape_clamp") or (name == "tape_sum_axis") or (name == "tape_mean_axis") or (name == "tape_max_axis"):
+        return 1
+    if (name == "tape_bce_with_logits") or (name == "tape_huber") or (name == "tape_gather"):
+        return 1
+    if (name == "tape_scatter_add") or (name == "tape_rope") or (name == "tape_masked_fill"):
+        return 1
+    if (name == "tape_conv1d") or (name == "tape_conv_transpose2d") or (name == "tape_slice_last"):
+        return 1
     if (name == "param_zeros") or (name == "param_tensor") or (name == "param_randn"):
         return 1
     if (name == "param_xavier") or (name == "param_kaiming"):
@@ -2820,13 +2861,15 @@ action pure_builtin(name):
         return 1
     if (name == "grad_clip") or (name == "grad_norm"):
         return 1
-    if (name == "causal_mask") or (name == "gguf_tensor") or (name == "gguf_quant"):
+    if (name == "causal_mask") or (name == "causal_bool_mask") or (name == "gguf_tensor") or (name == "gguf_quant"):
         return 1
     if (name == "dataset_csv_open") or (name == "dataset_tokens_open") or (name == "dataset_jsonl_open"):
         return 1
     if (name == "dataset_jsonl_tokens_open") or (name == "dataset_images_open"):
         return 1
     if (name == "dataset_next") or (name == "dataset_x") or (name == "dataset_y"):
+        return 1
+    if name == "dataset_y_1d":
         return 1
     if (name == "dataset_reset") or (name == "dataset_rows") or (name == "dataset_records"):
         return 1
@@ -4411,7 +4454,10 @@ action spec_swap_last2(spec: list) -> list:
 action spec_matmul_result(a: list, b: list, transpose_right: num) -> list:
     # a's leading dims, then b's trailing dims (or leading dims when b is
     # contracted transposed). Both leading/trailing parts exclude the contracted
-    # dimension itself.
+    # dimension itself. Rank-4 products (attention) broadcast their leading axes,
+    # which this simple concatenation cannot describe, so the shape stays open.
+    if (rank_of(a) > 3) or (rank_of(b) > 3):
+        return ["?"]
     let out = ["tensor"]
     let i = 0
     while i < (rank_of(a) - 1) bounded 1000:
@@ -4637,8 +4683,10 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
         if len(ps2) > 0:
             return [ps2, binds, diags]
         return [["tensor", "?", "?"], binds, diags]
-    if (name == "gguf_tensor") or (name == "gguf_quant") or (name == "causal_mask"):
+    if (name == "gguf_tensor") or (name == "gguf_quant") or (name == "causal_mask") or (name == "causal_bool_mask"):
         return [["tensor", "?", "?"], binds, diags]
+    if name == "dataset_y_1d":
+        return [["tensor", "?"], binds, diags]
     if (name == "dataset_x") or (name == "dataset_y"):
         return [["tensor", "?", "?"], binds, diags]
     if (name == "tape_watch") or (name == "tape_grad"):
@@ -4662,6 +4710,14 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
         if rank_of(sb) > 0:
             return [sb, ((rtb)[1] otherwise binds), ((rtb)[2] otherwise diags)]
         return [["?"], ((rtb)[1] otherwise binds), ((rtb)[2] otherwise diags)]
+    if name == "tape_matmul_t":
+        let rtm2 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        let rtn2 = infer_expr(child_at(e, 2), env, ((rtm2)[1] otherwise binds), items, ((rtm2)[2] otherwise diags))
+        let am2 = ((rtm2)[0] otherwise "")
+        let bm2 = ((rtn2)[0] otherwise "")
+        if (rank_of(am2) >= 2) and (rank_of(bm2) >= 2):
+            return [spec_matmul_result(am2, bm2, 1), ((rtn2)[1] otherwise binds), ((rtn2)[2] otherwise diags)]
+        return [["?"], ((rtn2)[1] otherwise binds), ((rtn2)[2] otherwise diags)]
     if name == "tape_add_bias":
         let rtb2 = infer_expr(child_at(e, 1), env, binds, items, diags)
         return [((rtb2)[0] otherwise ["?"]), ((rtb2)[1] otherwise binds), ((rtb2)[2] otherwise diags)]
@@ -4669,13 +4725,58 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
         let rts = spec_of_list_dims(child_at(e, 2))
         if len(rts) > 0:
             return [rts, binds, diags]
+        # A shape built from runtime dims can change the rank; leave it open so
+        # a following transpose/split_heads is not held to the old rank.
         let rtx = infer_expr(child_at(e, 1), env, binds, items, diags)
-        return [((rtx)[0] otherwise ["?"]), ((rtx)[1] otherwise binds), ((rtx)[2] otherwise diags)]
+        return [["?"], ((rtx)[1] otherwise binds), ((rtx)[2] otherwise diags)]
+    if name == "tape_transpose":
+        let rtt = infer_expr(child_at(e, 1), env, binds, items, diags)
+        if rank_of(((rtt)[0] otherwise "")) > 2:
+            return [["?"], ((rtt)[1] otherwise binds), ((rtt)[2] otherwise diags)]
+        return [((rtt)[0] otherwise ["?"]), ((rtt)[1] otherwise binds), ((rtt)[2] otherwise diags)]
     if (name == "tape_transpose") or (name == "tape_slice") or (name == "tape_concat") or (name == "tape_scale") or (name == "tape_dropout") or (name == "tape_embedding") or (name == "tape_im2col") or (name == "tape_maxpool2d") or (name == "tape_avgpool2d") or (name == "tape_softmax") or (name == "tape_relu") or (name == "tape_silu") or (name == "tape_gelu") or (name == "tape_rms_norm") or (name == "tape_layer_norm") or (name == "tape_batch_norm"):
         let rtx2 = infer_expr(child_at(e, 1), env, binds, items, diags)
         return [((rtx2)[0] otherwise ["?"]), ((rtx2)[1] otherwise binds), ((rtx2)[2] otherwise diags)]
-    if (name == "tape_mse") or (name == "tape_cross_entropy") or (name == "tape_cross_entropy_batch"):
+    if (name == "tape_mse") or (name == "tape_cross_entropy"):
         return [["tensor", "1", "1"], binds, diags]
+    if name == "tape_cross_entropy_batch":
+        # 3 args (tape, logits, targets) means no ignored class; the compiler
+        # emits -1 for it.  4 args carry an explicit ignore index.
+        let nce = len((e).children)
+        if (nce < 3) or (nce > 4):
+            return [["tensor", "1", "1"], binds, (diags + [diag("E_KAZE_ARITY", (e).line, "tape_cross_entropy_batch takes 3 or 4 arguments: tape, logits, targets[, ignore_index]")])]
+        let rl = infer_expr(child_at(e, 1), env, binds, items, diags)
+        let rt = infer_expr(child_at(e, 2), env, ((rl)[1] otherwise binds), items, ((rl)[2] otherwise diags))
+        let sl = ((rl)[0] otherwise "")
+        let st = ((rt)[0] otherwise "")
+        let out = ((rt)[2] otherwise "")
+        let known = ((rank_of(sl) > 0) and (rank_of(st) > 0))
+        if known == 1:
+            if rank_of(sl) != 2:
+                return [["tensor", "1", "1"], ((rt)[1] otherwise binds), shape_error(out, (e).line, ("tape_cross_entropy_batch needs [B, V] logits; got " + render_spec(sl)))]
+            if (rank_of(st) < 1) or (rank_of(st) > 2):
+                return [["tensor", "1", "1"], ((rt)[1] otherwise binds), shape_error(out, (e).line, ("tape_cross_entropy_batch targets must be [B] or [B, 1]; got " + render_spec(st)))]
+            let u = bind_dim(dim_of(sl, 0), dim_of(st, 0), ((rt)[1] otherwise binds))
+            if ((u)[0] otherwise "") == "0":
+                return [["tensor", "1", "1"], ((u)[1] otherwise binds), shape_error(out, (e).line, ("tape_cross_entropy_batch target rows do not match the logits batch: " + render_spec(sl) + " and " + render_spec(st)))]
+            return [["tensor", "1", "1"], ((u)[1] otherwise binds), out]
+        return [["tensor", "1", "1"], ((rt)[1] otherwise binds), out]
+    if (name == "tape_bce_with_logits") or (name == "tape_huber"):
+        return [["tensor", "1", "1"], binds, diags]
+    if (name == "tape_neg") or (name == "tape_exp") or (name == "tape_log") or (name == "tape_sqrt") or (name == "tape_pow") or (name == "tape_tanh") or (name == "tape_sigmoid") or (name == "tape_sin") or (name == "tape_cos") or (name == "tape_clamp") or (name == "tape_rope") or (name == "tape_masked_fill") or (name == "tape_slice_last"):
+        let rtx4 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [((rtx4)[0] otherwise ["?"]), ((rtx4)[1] otherwise binds), ((rtx4)[2] otherwise diags)]
+    if name == "tape_div":
+        let rta2 = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [((rta2)[0] otherwise ["?"]), ((rta2)[1] otherwise binds), ((rta2)[2] otherwise diags)]
+    if name == "tape_gather":
+        let rti = infer_expr(child_at(e, 2), env, binds, items, diags)
+        return [((rti)[0] otherwise ["?"]), ((rti)[1] otherwise binds), ((rti)[2] otherwise diags)]
+    if name == "tape_scatter_add":
+        let rtd = infer_expr(child_at(e, 1), env, binds, items, diags)
+        return [((rtd)[0] otherwise ["?"]), ((rtd)[1] otherwise binds), ((rtd)[2] otherwise diags)]
+    if (name == "tape_sum_axis") or (name == "tape_mean_axis") or (name == "tape_max_axis") or (name == "tape_conv1d") or (name == "tape_conv_transpose2d"):
+        return [["tensor", "?", "?"], binds, diags]
     if (name == "tape_sum") or (name == "tape_mean"):
         let rtx3 = infer_expr(child_at(e, 1), env, binds, items, diags)
         return [spec_with_last_one(((rtx3)[0] otherwise "")), ((rtx3)[1] otherwise binds), ((rtx3)[2] otherwise diags)]
@@ -5246,6 +5347,30 @@ action mz_std_candidates(name: text, from_dir: text) -> list:
     out += [("/usr/share/kaze/std/" + name)]
     return out
 
+# A failed bare import such as `use "nn.kaze"` gets a hint when that module is
+# available under std/.  External projects should write `use "std/nn"`.
+action mz_std_hint(spec: text, from_dir: text) -> text:
+    let bare = 1
+    if mz_starts(spec, "./") == 1:
+        bare = 0
+    if mz_starts(spec, "../") == 1:
+        bare = 0
+    if mz_starts(spec, "/") == 1:
+        bare = 0
+    if mz_starts(spec, "std/") == 1:
+        bare = 0
+    if bare == 0:
+        return ""
+    let name = mz_with_extension(spec)
+    if len(name) <= 5:
+        return ""
+    let stem = mz_slice(name, 0, (len(name) - 5))
+    let hint = ""
+    for cand in mz_std_candidates(name, from_dir):
+        if (hint == "") and source_exists(cand):
+            hint = (" (hint: stdlib module available via 'use \"std/" + stem + "\"')")
+    return hint
+
 # The nearest directory with a kaze.toml is the project root `@/` denotes.
 action mz_project_root(from_dir: text) -> text:
     let explicit = env_text("KAZE_PROJECT_ROOT", "")
@@ -5380,7 +5505,7 @@ action mz_load_one(path: text, stack: list, mods: list, diags: list, root: num) 
         else:
             let target = mz_resolve(spec, base)
             if target == "":
-                cur_diags += [diag_in("E_KAZE_MODULE_NOT_FOUND", (u).line, ("'" + spec + "' was imported from " + norm + " but no such module exists"), norm)]
+                cur_diags += [diag_in("E_KAZE_MODULE_NOT_FOUND", (u).line, ("'" + spec + "' was imported from " + norm + " but no such module exists" + mz_std_hint(spec, base)), norm)]
             elif mz_list_has(next_stack, target) == 1:
                 cur_diags += [diag_in("E_KAZE_CYCLIC_IMPORT", (u).line, ("cyclic module dependency: " + mz_cycle_text(next_stack, target)), norm)]
             else:
@@ -14083,6 +14208,54 @@ action emit_c_call(node: AstNode):
         return ("kz_tensor_wrap(kaze_tape_matmul_frozen(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + "))")
     if name == "tape_add_bias":
         return ("kz_tensor_wrap(kaze_tape_add_bias(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + "))")
+    if name == "tape_matmul_t":
+        return ("kz_tensor_wrap(kaze_tape_matmul_t(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + "))")
+    if name == "tape_neg":
+        return ("kz_tensor_wrap(kaze_tape_neg(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + "))")
+    if name == "tape_div":
+        return ("kz_tensor_wrap(kaze_tape_div(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + "))")
+    if name == "tape_exp":
+        return ("kz_tensor_wrap(kaze_tape_exp(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + "))")
+    if name == "tape_log":
+        return ("kz_tensor_wrap(kaze_tape_log(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + "))")
+    if name == "tape_sqrt":
+        return ("kz_tensor_wrap(kaze_tape_sqrt(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + "))")
+    if name == "tape_pow":
+        return ("kz_tensor_wrap(kaze_tape_pow(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", (float)kz_f32(" + nth_arg(args, 2) + ")))")
+    if name == "tape_tanh":
+        return ("kz_tensor_wrap(kaze_tape_tanh(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + "))")
+    if name == "tape_sigmoid":
+        return ("kz_tensor_wrap(kaze_tape_sigmoid(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + "))")
+    if name == "tape_sin":
+        return ("kz_tensor_wrap(kaze_tape_sin(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + "))")
+    if name == "tape_cos":
+        return ("kz_tensor_wrap(kaze_tape_cos(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + "))")
+    if name == "tape_clamp":
+        return ("kz_tensor_wrap(kaze_tape_clamp(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", (float)kz_f32(" + nth_arg(args, 2) + "), (float)kz_f32(" + nth_arg(args, 3) + ")))")
+    if name == "tape_sum_axis":
+        return ("kz_tensor_wrap(kaze_tape_sum_axis(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", (int32_t)kz_f32(" + nth_arg(args, 2) + "), (int32_t)kz_f32(" + nth_arg(args, 3) + ")))")
+    if name == "tape_mean_axis":
+        return ("kz_tensor_wrap(kaze_tape_mean_axis(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", (int32_t)kz_f32(" + nth_arg(args, 2) + "), (int32_t)kz_f32(" + nth_arg(args, 3) + ")))")
+    if name == "tape_max_axis":
+        return ("kz_tensor_wrap(kaze_tape_max_axis(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", (int32_t)kz_f32(" + nth_arg(args, 2) + "), (int32_t)kz_f32(" + nth_arg(args, 3) + ")))")
+    if name == "tape_bce_with_logits":
+        return ("kz_tensor_wrap(kaze_tape_bce_with_logits(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + "))")
+    if name == "tape_huber":
+        return ("kz_tensor_wrap(kaze_tape_huber(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + ", (float)kz_f32(" + nth_arg(args, 3) + ")))")
+    if name == "tape_gather":
+        return ("kz_tensor_wrap(kaze_tape_gather(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + ", (int32_t)kz_f32(" + nth_arg(args, 3) + ")))")
+    if name == "tape_scatter_add":
+        return ("kz_tensor_wrap(kaze_tape_scatter_add(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + ", " + tensor_unwrap(child_at(node, 3)) + ", (int32_t)kz_f32(" + nth_arg(args, 4) + ")))")
+    if name == "tape_rope":
+        return ("kz_tensor_wrap(kaze_tape_rope(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", (int32_t)kz_f32(" + nth_arg(args, 2) + "), (int32_t)kz_f32(" + nth_arg(args, 3) + "), (int64_t)kz_f32(" + nth_arg(args, 4) + "), (float)kz_f32(" + nth_arg(args, 5) + ")))")
+    if name == "tape_slice_last":
+        return ("kz_tensor_wrap(kaze_tape_slice_last(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", (int64_t)kz_f32(" + nth_arg(args, 2) + "), (int64_t)kz_f32(" + nth_arg(args, 3) + ")))")
+    if name == "tape_masked_fill":
+        return ("kz_tensor_wrap(kaze_tape_masked_fill(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + ", (float)kz_f32(" + nth_arg(args, 3) + ")))")
+    if name == "tape_conv1d":
+        return ("kz_tensor_wrap(kaze_tape_conv1d(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + ", " + tensor_unwrap(child_at(node, 3)) + ", (int32_t)kz_f32(" + nth_arg(args, 4) + "), (int32_t)kz_f32(" + nth_arg(args, 5) + ")))")
+    if name == "tape_conv_transpose2d":
+        return ("kz_tensor_wrap(kaze_tape_conv_transpose2d(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + ", " + tensor_unwrap(child_at(node, 3)) + ", (int32_t)kz_f32(" + nth_arg(args, 4) + "), (int32_t)kz_f32(" + nth_arg(args, 5) + ")))")
     if name == "tape_relu":
         return ("kz_tensor_wrap(kaze_tape_relu(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + "))")
     if name == "tape_silu":
@@ -14102,7 +14275,13 @@ action emit_c_call(node: AstNode):
     if name == "tape_cross_entropy":
         return ("kz_tensor_wrap(kaze_tape_cross_entropy(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", (int32_t)kz_f32(" + nth_arg(args, 2) + ")))")
     if name == "tape_cross_entropy_batch":
-        return ("kz_tensor_wrap(kaze_tape_cross_entropy_batch(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + ", (int32_t)kz_f32(" + nth_arg(args, 3) + ")))")
+        # A three-argument call means "no ignored class".  The default must be
+        # -1; the old kz_nil() default cast to 0 and silently skipped every
+        # class-0 target in the batch.
+        let ignore = "-1"
+        if len(args) >= 4:
+            ignore = ("(int32_t)kz_f32(" + nth_arg(args, 3) + ")")
+        return ("kz_tensor_wrap(kaze_tape_cross_entropy_batch(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + ", " + ignore + "))")
     if name == "tape_transpose":
         return ("kz_tensor_wrap(kaze_tape_transpose(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", (int32_t)kz_f32(" + nth_arg(args, 2) + "), (int32_t)kz_f32(" + nth_arg(args, 3) + ")))")
     if name == "tape_reshape":
@@ -14147,6 +14326,8 @@ action emit_c_call(node: AstNode):
         return ("kz_num(kz_grad_l2(kz_tensor_unwrap(" + nth_arg(args, 0) + ")))")
     if name == "causal_mask":
         return ("kz_tensor_wrap(kz_causal_mask((double)kz_f32(" + nth_arg(args, 0) + ")))")
+    if name == "causal_bool_mask":
+        return ("kz_tensor_wrap(kz_causal_bool_mask((double)kz_f32(" + nth_arg(args, 0) + ")))")
     if name == "gguf_tensor":
         return ("kz_tensor_wrap(kz_gguf_frozen(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + "))")
     if name == "gguf_quant":
@@ -14167,6 +14348,8 @@ action emit_c_call(node: AstNode):
         return ("kz_tensor_wrap(dataset_batch_x(kz_dataset_unwrap(" + nth_arg(args, 0) + ")))")
     if name == "dataset_y":
         return ("kz_tensor_wrap(dataset_batch_y(kz_dataset_unwrap(" + nth_arg(args, 0) + ")))")
+    if name == "dataset_y_1d":
+        return ("kz_tensor_wrap(dataset_batch_y_1d(kz_dataset_unwrap(" + nth_arg(args, 0) + ")))")
     if name == "dataset_reset":
         return ("kz_bool(dataset_reset(kz_dataset_unwrap(" + nth_arg(args, 0) + "), (uint64_t)kz_f32(" + nth_arg(args, 1) + ")))")
     if name == "dataset_rows":
@@ -15496,13 +15679,15 @@ action is_training_builtin(name: text) -> num:
         return 1
     if (name == "opt_adamw_step") or (name == "opt_sgd_step") or (name == "grad_clip") or (name == "grad_norm"):
         return 1
-    if (name == "causal_mask") or (name == "gguf_tensor") or (name == "gguf_quant"):
+    if (name == "causal_mask") or (name == "causal_bool_mask") or (name == "gguf_tensor") or (name == "gguf_quant"):
         return 1
     if (name == "dataset_csv_open") or (name == "dataset_tokens_open") or (name == "dataset_jsonl_open"):
         return 1
     if (name == "dataset_jsonl_tokens_open") or (name == "dataset_images_open"):
         return 1
     if (name == "dataset_next") or (name == "dataset_x") or (name == "dataset_y"):
+        return 1
+    if name == "dataset_y_1d":
         return 1
     if (name == "dataset_reset") or (name == "dataset_rows") or (name == "dataset_records"):
         return 1

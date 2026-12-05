@@ -1,0 +1,107 @@
+use "../../lib/nn.kaze"
+use "../../lib/optim.kaze"
+needs log, memory
+# Plan 19 gate 19.8: RNN, LSTM and GRU cells trained through the same tape.
+# Each cell is a single step; the loss is the MSE to a fixed target so the
+# check is "the gradient reaches every gate" rather than a corpus benchmark.
+action main() -> num:
+    let x = param_randn([2, 3], 0.0, 0.5, 21)
+    let h0 = param_zeros([2, 4])
+    let c0 = param_zeros([2, 4])
+    let target = param_randn([2, 4], 0.0, 0.3, 22)
+    let tape = tape_new()
+    let rnn_wx = param_xavier([3, 4], 31)
+    let rnn_wh = param_xavier([4, 4], 32)
+    let rnn_b = param_zeros([4])
+    let mwx = param_zeros([3, 4])
+    let mwh = param_zeros([4, 4])
+    let mb = param_zeros([4])
+    let vwx = param_zeros([3, 4])
+    let vwh = param_zeros([4, 4])
+    let vb = param_zeros([4])
+    let step = 0
+    let first = 0.0
+    let last = 0.0
+    while step < 100 bounded 200:
+        tape_clear(tape)
+        let twx = tape_watch(tape, rnn_wx)
+        let twh = tape_watch(tape, rnn_wh)
+        let tb = tape_watch(tape, rnn_b)
+        let h = rnn_step(tape, x, h0, twx, twh, tb)
+        let loss = tape_mse(tape, h, target)
+        if step == 0:
+            first = tensor_get(loss, 0)
+        last = tensor_get(loss, 0)
+        tape_backward(tape, loss)
+        adamw_default(rnn_wx, tape_grad(tape, twx), mwx, vwx, 0.05, (step + 1))
+        adamw_default(rnn_wh, tape_grad(tape, twh), mwh, vwh, 0.05, (step + 1))
+        adamw_default(rnn_b, tape_grad(tape, tb), mb, vb, 0.05, (step + 1))
+        step += 1
+        tensor_step()
+    log.info(("rnn first=" + first + " last=" + last))
+    if last >= (first * 0.5):
+        return 1
+    let l_wx = param_xavier([3, 16], 33)
+    let l_wh = param_xavier([4, 16], 34)
+    let l_b = param_zeros([16])
+    let lmwx = param_zeros([3, 16])
+    let lmwh = param_zeros([4, 16])
+    let lmb = param_zeros([16])
+    let lvwx = param_zeros([3, 16])
+    let lvwh = param_zeros([4, 16])
+    let lvb = param_zeros([16])
+    step = 0
+    first = 0.0
+    last = 0.0
+    while step < 120 bounded 200:
+        tape_clear(tape)
+        let twx = tape_watch(tape, l_wx)
+        let twh = tape_watch(tape, l_wh)
+        let tb = tape_watch(tape, l_b)
+        let r = lstm_step(tape, x, h0, c0, twx, twh, tb)
+        let h = ((r)[0] otherwise h0)
+        let loss = tape_mse(tape, h, target)
+        if step == 0:
+            first = tensor_get(loss, 0)
+        last = tensor_get(loss, 0)
+        tape_backward(tape, loss)
+        adamw_default(l_wx, tape_grad(tape, twx), lmwx, lvwx, 0.05, (step + 1))
+        adamw_default(l_wh, tape_grad(tape, twh), lmwh, lvwh, 0.05, (step + 1))
+        adamw_default(l_b, tape_grad(tape, tb), lmb, lvb, 0.05, (step + 1))
+        step += 1
+        tensor_step()
+    log.info(("lstm first=" + first + " last=" + last))
+    if last >= (first * 0.5):
+        return 1
+    let g_wx = param_xavier([3, 12], 35)
+    let g_wh = param_xavier([4, 12], 36)
+    let g_b = param_zeros([12])
+    let gmwx = param_zeros([3, 12])
+    let gmwh = param_zeros([4, 12])
+    let gmb = param_zeros([12])
+    let gvwx = param_zeros([3, 12])
+    let gvwh = param_zeros([4, 12])
+    let gvb = param_zeros([12])
+    step = 0
+    first = 0.0
+    last = 0.0
+    while step < 120 bounded 200:
+        tape_clear(tape)
+        let twx = tape_watch(tape, g_wx)
+        let twh = tape_watch(tape, g_wh)
+        let tb = tape_watch(tape, g_b)
+        let h = gru_step(tape, x, h0, twx, twh, tb)
+        let loss = tape_mse(tape, h, target)
+        if step == 0:
+            first = tensor_get(loss, 0)
+        last = tensor_get(loss, 0)
+        tape_backward(tape, loss)
+        adamw_default(g_wx, tape_grad(tape, twx), gmwx, gvwx, 0.05, (step + 1))
+        adamw_default(g_wh, tape_grad(tape, twh), gmwh, gvwh, 0.05, (step + 1))
+        adamw_default(g_b, tape_grad(tape, tb), gmb, gvb, 0.05, (step + 1))
+        step += 1
+        tensor_step()
+    log.info(("gru first=" + first + " last=" + last))
+    if last < (first * 0.5):
+        return 0
+    return 1

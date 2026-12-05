@@ -159,7 +159,10 @@ else
 fi
 
 # --- 19.6c LoRA on a real quantized GGUF weight ----------------------------
-if [ -f tests/phase19/lora_gguf_test.kaze ]; then
+# AGENTS.md: never download weights.  The fixture names a model already on this
+# Mac; when the sandbox cannot read it the pillar is SKIP, not a fake pass.
+GGUF=${KAZE_TEST_GGUF:-/Users/priyanshuboruah/Downloads/SmolLM2-360M-Instruct-Q8_0.gguf}
+if [ -f tests/phase19/lora_gguf_test.kaze ] && [ -r "$GGUF" ]; then
     cat > "$WORK/lora_gguf.sh" <<'EOS'
 set -eu
 cd "$ROOT"
@@ -170,11 +173,11 @@ echo "PASS GGUF (Q8_0) base frozen, adapters trained"
 EOS
     run '19.6c LoRA on GGUF weight' env ROOT="$ROOT" WORK="$WORK" bash "$WORK/lora_gguf.sh"
 else
-    printf '%-34s SKIP  (gguf lora fixture missing)\n' '19.6c LoRA on GGUF weight'; SKIP=$((SKIP + 1))
+    printf '%-34s SKIP  (local GGUF not readable; no download attempted)\n' '19.6c LoRA on GGUF weight'; SKIP=$((SKIP + 1))
 fi
 
 # --- 19.6d zero-copy quantized LoRA ---------------------------------------
-if [ -f tests/phase19/lora_quant_test.kaze ]; then
+if [ -f tests/phase19/lora_quant_test.kaze ] && [ -r "$GGUF" ]; then
     cat > "$WORK/lora_quant.sh" <<'EOS'
 set -eu
 cd "$ROOT"
@@ -198,7 +201,7 @@ PY
 EOS
     run '19.6d zero-copy quantized LoRA' env ROOT="$ROOT" WORK="$WORK" bash "$WORK/lora_quant.sh"
 else
-    printf '%-34s SKIP  (quant lora fixture missing)\n' '19.6d zero-copy quantized LoRA'; SKIP=$((SKIP + 1))
+    printf '%-34s SKIP  (local GGUF not readable; no download attempted)\n' '19.6d zero-copy quantized LoRA'; SKIP=$((SKIP + 1))
 fi
 
 # --- 19.3c CNN backward, pure .kaze ---------------------------------------
@@ -365,6 +368,54 @@ EOS
     run '19.7d JSONL token collation' env ROOT="$ROOT" WORK="$WORK" CC="$CC" bash "$WORK/jsontok.sh"
 else
     printf '%-34s SKIP  (jsonl token fixtures missing)\n' '19.7d JSONL token collation'; SKIP=$((SKIP + 1))
+fi
+
+# --- 19.8 differentiable math, 4D attention, RNN/LSTM/GRU -----------------
+if [ -f tests/phase19/test_gradcheck_198.c ]; then
+    cat > "$WORK/build_gradcheck198.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+"$CC" -std=c99 -Wall -Wextra -Werror -I dist \
+    tests/phase19/test_gradcheck_198.c dist/kaze_autograd.c dist/kaze_tensor.c \
+    dist/kaze_quant.c dist/kaze_gguf.c dist/kaze_rt.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c \
+    -lm -o "$WORK/gradcheck198"
+"$WORK/gradcheck198"
+EOS
+    run '19.8 differentiable op gradcheck' env ROOT="$ROOT" WORK="$WORK" CC="$CC" bash "$WORK/build_gradcheck198.sh"
+else
+    printf '%-34s SKIP  (19.8 gradcheck missing)\n' '19.8 differentiable op gradcheck'; SKIP=$((SKIP + 1))
+fi
+
+if [ -f tests/phase19/mha_train.kaze ] && [ -f tests/phase19/rnn_train.kaze ] && [ -f tests/phase19/transformer_block_train.kaze ]; then
+    cat > "$WORK/nn198.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+mha=$(./bin/kaze run tests/phase19/mha_train.kaze 2>&1)
+printf '%s\n' "$mha" | grep -q 'mha first=' || { echo "FAIL mha fixture produced no loss"; echo "$mha" | tail -4; exit 1; }
+rnn=$(./bin/kaze run tests/phase19/rnn_train.kaze 2>&1)
+printf '%s\n' "$rnn" | grep -q 'rnn first=' || { echo "FAIL rnn fixture produced no loss"; echo "$rnn" | tail -4; exit 1; }
+blk=$(./bin/kaze run tests/phase19/transformer_block_train.kaze 2>&1)
+printf '%s\n' "$blk" | grep -q 'block first=' || { echo "FAIL transformer block produced no loss"; echo "$blk" | tail -4; exit 1; }
+python3 - "$mha" "$rnn" "$blk" <<'PY'
+import re, sys
+NUM = r"(-?[0-9.eE+-]+)"
+def pair(text, key):
+    m = re.search(key + r" first=" + NUM + r" last=" + NUM, text)
+    assert m, "missing loss pair for %s" % key
+    return float(m.group(1)), float(m.group(2))
+for label, text, key in [("mha", sys.argv[1], "mha"),
+                         ("rnn", sys.argv[2], "rnn"),
+                         ("lstm", sys.argv[2], "lstm"),
+                         ("gru", sys.argv[2], "gru"),
+                         ("block", sys.argv[3], "block")]:
+    f, l = pair(text, key)
+    assert l < f * 0.5, "%s loss did not halve: %.5f -> %.5f" % (label, f, l)
+print("PASS mha/rnn/lstm/gru/block losses all halved")
+PY
+EOS
+    run '19.8 attention + recurrent training' env ROOT="$ROOT" WORK="$WORK" CC="$CC" bash "$WORK/nn198.sh"
+else
+    printf '%-34s SKIP  (19.8 training fixtures missing)\n' '19.8 attention + recurrent training'; SKIP=$((SKIP + 1))
 fi
 
 echo

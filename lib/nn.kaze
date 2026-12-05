@@ -25,8 +25,26 @@ action mlp3(tape, x: tensor<f32,[B,D]>, w1: tensor<f32,[D,H1]>, b1: tensor<f32,[
 action mse(tape, pred: tensor<f32,[B,O]>, target: tensor<f32,[B,O]>) -> tensor<f32,[1,1]>:
     return tape_mse(tape, pred, target)
 
-action cross_entropy(tape, logits: tensor<f32,[B,V]>, targets: tensor<f32,[B]>) -> tensor<f32,[1,1]>:
-    return tape_cross_entropy_batch(tape, logits, targets)
+# Accepts targets shaped [B] (class ids) or [B, 1] (the shape a CSV
+# `batch_y(ds)` returns).  The runtime only requires numel(targets) == B, so
+# leaving the parameter untyped keeps both call sites compiling while the
+# 4-argument form pins the default ignore index to -1.
+action cross_entropy(tape, logits: tensor<f32,[B,V]>, targets) -> tensor<f32,[1,1]>:
+    return tape_cross_entropy_batch(tape, logits, targets, (0 - 1))
+
+action cross_entropy_ignore(tape, logits: tensor<f32,[B,V]>, targets, ignore_idx: num) -> tensor<f32,[1,1]>:
+    return tape_cross_entropy_batch(tape, logits, targets, ignore_idx)
+
+# Language-model loss: [B, S, V] logits and [B, S] class ids flatten to one
+# [B*S, V] / [B*S] batch, with padding ids (for example -100) ignored.
+action cross_entropy_seq(tape, logits: tensor<f32,[B,S,V]>, targets: tensor<f32,[B,S]>, ignore_index: num) -> tensor<f32,[1,1]>:
+    let ls = tensor_shape(logits)
+    let b = ((ls)[0] otherwise 0)
+    let s = ((ls)[1] otherwise 0)
+    let v = ((ls)[2] otherwise 0)
+    let flat_logits = tape_reshape(tape, logits, [(b * s), v])
+    let flat_targets = tape_reshape(tape, targets, [(b * s)])
+    return tape_cross_entropy_batch(tape, flat_logits, flat_targets, ignore_index)
 
 action norm_rms(tape, x: tensor<f32,[B,D]>, w: tensor<f32,[D]>, eps: num) -> tensor<f32,[B,D]>:
     return tape_rms_norm(tape, x, w, eps)
@@ -81,3 +99,87 @@ action conv2d(tape, x: tensor<f32,[B,C,H,W]>, w: tensor<f32,[O,C,KH,KW]>, b: ten
 
 action attention_mask(seq: num):
     return causal_mask(seq)
+
+# ---------------------------------------------------------------------------
+# Plan 19.8: attention, transformer blocks and recurrent cells.
+# ---------------------------------------------------------------------------
+
+action split_heads(tape, x: tensor<f32,[B,S,D]>, heads: num, head_dim: num) -> tensor<f32,[B,H,S,HD]>:
+    let xs = tensor_shape(x)
+    let b = ((xs)[0] otherwise 0)
+    let s = ((xs)[1] otherwise 0)
+    let shaped = tape_reshape(tape, x, [b, s, heads, head_dim])
+    return tape_transpose(tape, shaped, 1, 2)
+
+action merge_heads(tape, x: tensor<f32,[B,H,S,HD]>, heads: num, head_dim: num) -> tensor<f32,[B,S,D]>:
+    let xs = tensor_shape(x)
+    let b = ((xs)[0] otherwise 0)
+    let s = ((xs)[2] otherwise 0)
+    let joined = tape_transpose(tape, x, 1, 2)
+    return tape_reshape(tape, joined, [b, s, (heads * head_dim)])
+
+action mha(tape, q: tensor<f32,[B,H,S,D]>, k: tensor<f32,[B,H,S,D]>, v: tensor<f32,[B,H,S,D]>, mask: tensor<bool,[S,S]>, scale: num) -> tensor<f32,[B,H,S,D]>:
+    let scores = tape_matmul_t(tape, q, k)
+    let scaled = tape_scale(tape, scores, scale)
+    let masked = tape_masked_fill(tape, scaled, mask, (0 - 1000000000.0))
+    let probs = tape_softmax(tape, masked)
+    return tape_matmul(tape, probs, v)
+
+# A pre-norm LLaMA-style block: RMSNorm -> attention -> residual, then
+# RMSNorm -> SwiGLU-style gated MLP -> residual. Every value is taped, so one
+# backward pass reaches all seven matrices.
+action transformer_block(tape, x: tensor<f32,[B,S,D]>, wn: tensor<f32,[D]>, wq: tensor<f32,[D,D]>, wk: tensor<f32,[D,D]>, wv: tensor<f32,[D,D]>, wo: tensor<f32,[D,D]>, w1: tensor<f32,[D,F]>, b1: tensor<f32,[F]>, w2: tensor<f32,[F,D]>, b2: tensor<f32,[D]>, mask: tensor<bool,[S,S]>, heads: num, eps: num) -> tensor<f32,[B,S,D]>:
+    let xs = tensor_shape(x)
+    let width = ((xs)[2] otherwise 0)
+    let head_dim = ((width / heads) otherwise 1)
+    let hn = tape_rms_norm(tape, x, wn, eps)
+    let q = split_heads(tape, tape_matmul(tape, hn, wq), heads, head_dim)
+    let k = split_heads(tape, tape_matmul(tape, hn, wk), heads, head_dim)
+    let v = split_heads(tape, tape_matmul(tape, hn, wv), heads, head_dim)
+    let a = mha(tape, q, k, v, mask, ((1.0 / sqrt(head_dim)) otherwise 1.0))
+    let merged = merge_heads(tape, a, heads, head_dim)
+    let x1 = tape_add(tape, x, tape_matmul(tape, merged, wo))
+    let hn2 = tape_rms_norm(tape, x1, wn, eps)
+    let g = tape_silu(tape, tape_add_bias(tape, tape_matmul(tape, hn2, w1), b1))
+    let ff = tape_add_bias(tape, tape_matmul(tape, g, w2), b2)
+    return tape_add(tape, x1, ff)
+
+action rnn_step(tape, x: tensor<f32,[B,I]>, h: tensor<f32,[B,H]>, wx: tensor<f32,[I,H]>, wh: tensor<f32,[H,H]>, b: tensor<f32,[H]>) -> tensor<f32,[B,H]>:
+    let z = tape_add(tape, tape_add_bias(tape, tape_matmul(tape, x, wx), b), tape_matmul(tape, h, wh))
+    return tape_tanh(tape, z)
+
+# Gates are laid out [input, forget, cell, output] along the last axis.
+action lstm_step(tape, x: tensor<f32,[B,I]>, h: tensor<f32,[B,H]>, c: tensor<f32,[B,H]>, wx: tensor<f32,[I,4,H]>, wh: tensor<f32,[H,4,H]>, b: tensor<f32,[4,H]>):
+    let z = tape_add(tape, tape_add_bias(tape, tape_matmul(tape, x, wx), b), tape_matmul(tape, h, wh))
+    let hs = tensor_shape(h)
+    let width = ((hs)[1] otherwise 0)
+    let i = tape_sigmoid(tape, tape_slice_last(tape, z, 0, width))
+    let f = tape_sigmoid(tape, tape_slice_last(tape, z, width, width))
+    let g = tape_tanh(tape, tape_slice_last(tape, z, (2 * width), width))
+    let o = tape_sigmoid(tape, tape_slice_last(tape, z, (3 * width), width))
+    let c2 = tape_add(tape, tape_mul(tape, f, c), tape_mul(tape, i, g))
+    let h2 = tape_mul(tape, o, tape_tanh(tape, c2))
+    return [h2, c2]
+
+# Gates are laid out [update, reset, candidate] along the last axis. h = n +
+# z * (h - n) is the same update as (1-z)*n + z*h without needing a ones tensor.
+action gru_step(tape, x: tensor<f32,[B,I]>, h: tensor<f32,[B,H]>, wx: tensor<f32,[I,3,H]>, wh: tensor<f32,[H,3,H]>, b: tensor<f32,[3,H]>):
+    let gx = tape_add_bias(tape, tape_matmul(tape, x, wx), b)
+    let gh = tape_matmul(tape, h, wh)
+    let zr = tape_add(tape, gx, gh)
+    let hs = tensor_shape(h)
+    let width = ((hs)[1] otherwise 0)
+    let z = tape_sigmoid(tape, tape_slice_last(tape, zr, 0, width))
+    let r = tape_sigmoid(tape, tape_slice_last(tape, zr, width, width))
+    let rh = tape_mul(tape, r, tape_slice_last(tape, gh, (2 * width), width))
+    let n = tape_tanh(tape, tape_add(tape, tape_slice_last(tape, gx, (2 * width), width), rh))
+    return tape_add(tape, n, tape_mul(tape, z, tape_sub(tape, h, n)))
+
+action init_rnn(indim: num, hidden: num, seed: num) -> list:
+    return [param_xavier([indim, hidden], seed), param_xavier([hidden, hidden], (seed + 1)), param_zeros([hidden])]
+
+action init_lstm(indim: num, hidden: num, seed: num) -> list:
+    return [param_xavier([indim, (4 * hidden)], seed), param_xavier([hidden, (4 * hidden)], (seed + 1)), param_zeros([(4 * hidden)])]
+
+action init_gru(indim: num, hidden: num, seed: num) -> list:
+    return [param_xavier([indim, (3 * hidden)], seed), param_xavier([hidden, (3 * hidden)], (seed + 1)), param_zeros([(3 * hidden)])]

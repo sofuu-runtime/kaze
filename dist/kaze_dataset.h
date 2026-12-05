@@ -165,6 +165,12 @@ bool dataset_next_batch(kaze_dataset_t *d);
 
 kaze_tensor_t *dataset_batch_x(kaze_dataset_t *d);
 kaze_tensor_t *dataset_batch_y(kaze_dataset_t *d);
+/* A rank-1 view of the current batch's class ids.  batch_y is [B, 1] for a
+ * numeric CSV label; losses such as cross-entropy document [B].  The view is a
+ * header in the dataset arena, so it lives exactly as long as the batch it
+ * describes and costs no tape.  A one-hot label (width > 1) is returned as-is:
+ * flattening it would silently mislabel every row. */
+kaze_tensor_t *dataset_batch_y_1d(kaze_dataset_t *d);
 /* Rows in the current batch (0 before the first successful next_batch). */
 int32_t dataset_batch_rows(const kaze_dataset_t *d);
 

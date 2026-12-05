@@ -127,6 +127,7 @@ run 'tooling' bash scripts/tooling-smoke.sh
 run 'http' python3 scripts/http-smoke.py
 run 'parallel' bash scripts/phase7-bench.sh
 run 'sitl (phase 15)' bash scripts/phase15-gates.sh
+run 'std portability (plan 22)' bash scripts/std-portability-check.sh
 run 'dist regenerates itself' bash scripts/regen-dist.sh
 
 echo

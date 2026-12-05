@@ -1,0 +1,42 @@
+use "../../lib/nn.kaze"
+use "../../lib/optim.kaze"
+needs log, memory
+# Plan 19 gate 19.8: a rank-4 multi-head attention layer trained end to end.
+# q/k/v are [B,H,S,D], the causal mask broadcasts over B,H, and the whole
+# scores -> scale -> mask -> softmax -> value chain is one tape graph.
+action main() -> num:
+    let q = param_randn([2, 2, 4, 4], 0.0, 0.4, 11)
+    let k = param_randn([2, 2, 4, 4], 0.0, 0.4, 12)
+    let v = param_randn([2, 2, 4, 4], 0.0, 0.4, 13)
+    let target = param_randn([2, 2, 4, 4], 0.0, 0.3, 14)
+    let mq = param_zeros([2, 2, 4, 4])
+    let mk = param_zeros([2, 2, 4, 4])
+    let mv = param_zeros([2, 2, 4, 4])
+    let vq = param_zeros([2, 2, 4, 4])
+    let vk = param_zeros([2, 2, 4, 4])
+    let vv = param_zeros([2, 2, 4, 4])
+    let mask = causal_bool_mask(4)
+    let tape = tape_new()
+    let step = 0
+    let first = 0.0
+    let last = 0.0
+    while step < 100 bounded 200:
+        tape_clear(tape)
+        let tq = tape_watch(tape, q)
+        let tk = tape_watch(tape, k)
+        let tv = tape_watch(tape, v)
+        let out = mha(tape, tq, tk, tv, mask, 0.5)
+        let loss = tape_mse(tape, out, target)
+        if step == 0:
+            first = tensor_get(loss, 0)
+        last = tensor_get(loss, 0)
+        tape_backward(tape, loss)
+        adamw_default(q, tape_grad(tape, tq), mq, vq, 0.05, (step + 1))
+        adamw_default(k, tape_grad(tape, tk), mk, vk, 0.05, (step + 1))
+        adamw_default(v, tape_grad(tape, tv), mv, vv, 0.05, (step + 1))
+        step += 1
+        tensor_step()
+    log.info(("mha first=" + first + " last=" + last))
+    if last < (first * 0.5):
+        return 0
+    return 1

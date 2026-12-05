@@ -653,23 +653,43 @@ static void init_paths(const char *argv0) {
     g_prefix_dir = path_dirname(g_exe_dir);
 }
 
+/* An auto-discovered stdlib is only used when the Plan 19 ML modules are
+ * present.  An older install can leave share/kaze/std behind with only the
+ * original modules; preferring it would keep `std/nn` broken after an
+ * upgrade.  An explicit KAZE_STD_DIR is always trusted as the developer's
+ * override. */
+static int std_dir_has_core(const char *dir) {
+    static const char *core[] = {
+        "nn.kaze", "optim.kaze", "data.kaze", "json.kaze", "ml.kaze"
+    };
+    int i;
+    for (i = 0; i < (int)(sizeof core / sizeof core[0]); i++) {
+        char *path = path_join(dir, core[i]);
+        int ok = is_regular(path);
+        free(path);
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
 /* The stdlib directory.  Search order is explicit, then installed, then a
- * source checkout (bin/kaze -> ../lib). */
+ * source checkout (bin/kaze -> ../lib).  When none is usable the caller
+ * materialises the stdlib embedded in this executable. */
 static char *find_std_dir(void) {
     const char *env = getenv("KAZE_STD_DIR");
     char *cand;
     if (env != NULL && env[0] != 0 && is_dir(env)) return xstrdup(env);
     cand = path_join(g_prefix_dir, "share/kaze/std");
-    if (is_dir(cand)) return cand;
+    if (is_dir(cand) && std_dir_has_core(cand)) return cand;
     free(cand);
     cand = path_join(g_exe_dir, "../share/kaze/std");
-    if (is_dir(cand)) return cand;
+    if (is_dir(cand) && std_dir_has_core(cand)) return cand;
     free(cand);
     cand = path_join(g_exe_dir, "../lib");
-    if (is_dir(cand)) return cand;
+    if (is_dir(cand) && std_dir_has_core(cand)) return cand;
     free(cand);
     cand = path_join(g_prefix_dir, "lib");
-    if (is_dir(cand)) return cand;
+    if (is_dir(cand) && std_dir_has_core(cand)) return cand;
     free(cand);
     return NULL;
 }
@@ -725,6 +745,34 @@ static int embedded_write_suffix(const char *dir, const char *suffix) {
         }
     }
     return 0;
+}
+
+/* Extract the embedded stdlib into a tracked temp directory.  The compiler is
+ * handed the path through KAZE_STD_DIR, so every verb (check, run, build,
+ * compile, verify, test, fmt, lsp) resolves std/ identically.  The directory
+ * is registered with cleanup_temps and removed on normal exit or a signal. */
+static char *materialize_embedded_std(void) {
+#ifdef KAZE_EMBEDDED_STD_COUNT
+    char *dir = make_temp_dir("kaze-std-");
+    int i;
+    if (dir == NULL) return NULL;
+    for (i = 0; i < KAZE_EMBEDDED_STD_COUNT; i++) {
+        const struct kaze_embedded_blob *b = &kaze_embedded_std_blobs[i];
+        char *path = path_join(dir, b->name);
+        int rc;
+        if (path == NULL) return NULL;
+        rc = write_tracked(path, b->data, (size_t)b->size, 0644);
+        free(path);
+        if (rc != 0) {
+            fprintf(stderr, "kaze: cannot materialise embedded stdlib %s: %s\n",
+                    b->name, strerror(errno));
+            return NULL;
+        }
+    }
+    return dir;
+#else
+    return NULL;
+#endif
 }
 
 /* ------------------------------------------------------------------ */
@@ -4732,11 +4780,16 @@ int main(int argc, char **argv) {
      * prefixes.  An arbitrary installation prefix (the isolated gate uses
      * /tmp/...) is not conventional, so publish the directory discovered from
      * the executable before the compiler child runs.  An explicit user value
-     * always wins. */
+     * always wins.
+     *
+     * When no on-disk stdlib is usable, extract the copy carried inside this
+     * executable.  That is what makes a lone `kaze` binary work on a machine
+     * with no share/ tree and no source checkout. */
     {
         const char *explicit_std = getenv("KAZE_STD_DIR");
         if (explicit_std == NULL || explicit_std[0] == 0) {
             char *std_dir = find_std_dir();
+            if (std_dir == NULL) std_dir = materialize_embedded_std();
             if (std_dir != NULL) {
                 setenv("KAZE_STD_DIR", std_dir, 1);
                 free(std_dir);

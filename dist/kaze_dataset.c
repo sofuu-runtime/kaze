@@ -2214,6 +2214,22 @@ kaze_tensor_t *dataset_batch_y(kaze_dataset_t *d)
     return d != NULL ? d->y : NULL;
 }
 
+kaze_tensor_t *dataset_batch_y_1d(kaze_dataset_t *d)
+{
+    int64_t shape[1];
+    if (d == NULL || d->y == NULL) {
+        return NULL;
+    }
+    if (d->y->rank == 1) {
+        return d->y;
+    }
+    if (d->y->rank != 2 || d->y->shape[1] != 1) {
+        return d->y;    /* one-hot, token grid: not a class-id vector */
+    }
+    shape[0] = d->y->shape[0];
+    return kaze_tensor_view(&d->arena, d->y, 1, shape);
+}
+
 int32_t dataset_batch_rows(const kaze_dataset_t *d)
 {
     return d != NULL ? d->rows_in_batch : 0;

@@ -11,6 +11,7 @@ diagnostic cannot land undocumented.
 | `E_CAP_UNDECLARED` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   1. a capability family used but not declared in needs:   E_CAP_UNDECLARED` |
 | `E_KAZE_ALIAS_CONFLICT` | `compiler/kaze_self.kaze`, `compiler/module.kaze` | `cur_diags += [diag_in("E_KAZE_ALIAS_CONFLICT", 1, "two imports in this module share one alias", norm)]` |
 | `E_KAZE_AMBIGUOUS_SYMBOL` | `compiler/kaze_self.kaze`, `compiler/module.kaze` | `out += [diag_in("E_KAZE_AMBIGUOUS_SYMBOL", line, ("'" + name + "' is exported by more than one imported module"), (module).path)]` |
+| `E_KAZE_ARITY` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `return [["tensor", "1", "1"], binds, (diags + [diag("E_KAZE_ARITY", (e).line, "tape_cross_entropy_batch takes 3 or 4 arguments: tape, logits, targets[, ignor...` |
 | `E_KAZE_BACKEND_UNSUPPORTED` | `compiler/ir.kaze`, `compiler/kaze_self.kaze`, `compiler/main.kaze` | `# E_KAZE_BACKEND_UNSUPPORTED for a successful empty program.` |
 | `E_KAZE_BAD_OPCODE` | `compiler/kaze_self.kaze`, `compiler/main.kaze` | `bc_fail(st, ("E_KAZE_BAD_OPCODE: " + bc_num_text(op) + " is not in the frozen ISA table"))` |
 | `E_KAZE_BOUNDS` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   7. a constant index outside a literal's length:           E_KAZE_BOUNDS` |
@@ -64,4 +65,4 @@ diagnostic cannot land undocumented.
 | `E_KAZE_UNSUPPORTED` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze`, `compiler/machine.kaze` | `h += "    fprintf(stderr, \"E_KAZE_UNSUPPORTED: %s is not lowered by the pure-Kaze C emitter\\n\", what);\n"` |
 | `E_KAZE_YIELD` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   a. yield only inside a fiber body                 E_KAZE_YIELD` |
 
-Total: 56 codes in 17 compiler files.
+Total: 57 codes in 17 compiler files.

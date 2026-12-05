@@ -234,6 +234,30 @@ action mz_std_candidates(name: text, from_dir: text) -> list:
     out += [("/usr/share/kaze/std/" + name)]
     return out
 
+# A failed bare import such as `use "nn.kaze"` gets a hint when that module is
+# available under std/.  External projects should write `use "std/nn"`.
+action mz_std_hint(spec: text, from_dir: text) -> text:
+    let bare = 1
+    if mz_starts(spec, "./") == 1:
+        bare = 0
+    if mz_starts(spec, "../") == 1:
+        bare = 0
+    if mz_starts(spec, "/") == 1:
+        bare = 0
+    if mz_starts(spec, "std/") == 1:
+        bare = 0
+    if bare == 0:
+        return ""
+    let name = mz_with_extension(spec)
+    if len(name) <= 5:
+        return ""
+    let stem = mz_slice(name, 0, (len(name) - 5))
+    let hint = ""
+    for cand in mz_std_candidates(name, from_dir):
+        if (hint == "") and source_exists(cand):
+            hint = (" (hint: stdlib module available via 'use \"std/" + stem + "\"')")
+    return hint
+
 # The nearest directory with a kaze.toml is the project root `@/` denotes.
 action mz_project_root(from_dir: text) -> text:
     let explicit = env_text("KAZE_PROJECT_ROOT", "")
@@ -368,7 +392,7 @@ action mz_load_one(path: text, stack: list, mods: list, diags: list, root: num) 
         else:
             let target = mz_resolve(spec, base)
             if target == "":
-                cur_diags += [diag_in("E_KAZE_MODULE_NOT_FOUND", (u).line, ("'" + spec + "' was imported from " + norm + " but no such module exists"), norm)]
+                cur_diags += [diag_in("E_KAZE_MODULE_NOT_FOUND", (u).line, ("'" + spec + "' was imported from " + norm + " but no such module exists" + mz_std_hint(spec, base)), norm)]
             elif mz_list_has(next_stack, target) == 1:
                 cur_diags += [diag_in("E_KAZE_CYCLIC_IMPORT", (u).line, ("cyclic module dependency: " + mz_cycle_text(next_stack, target)), norm)]
             else:

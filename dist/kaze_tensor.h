@@ -259,6 +259,43 @@ bool kaze_llama_forward(kaze_llama_t *model, const int32_t *tokens,
                         size_t n_tokens, size_t start_pos,
                         float *logits);
 
+/* Plan 19.8 forward kernels. Every one is differentiable through the tape
+ * wrappers below; the plain tensor form exists for inference and gradcheck. */
+kaze_tensor_t *kaze_tensor_neg(kaze_arena_t *arena, const kaze_tensor_t *a);
+kaze_tensor_t *kaze_tensor_exp(kaze_arena_t *arena, const kaze_tensor_t *a);
+kaze_tensor_t *kaze_tensor_log(kaze_arena_t *arena, const kaze_tensor_t *a);
+kaze_tensor_t *kaze_tensor_sqrt(kaze_arena_t *arena, const kaze_tensor_t *a);
+kaze_tensor_t *kaze_tensor_pow(kaze_arena_t *arena, const kaze_tensor_t *a, float p);
+kaze_tensor_t *kaze_tensor_tanh(kaze_arena_t *arena, const kaze_tensor_t *a);
+kaze_tensor_t *kaze_tensor_sigmoid(kaze_arena_t *arena, const kaze_tensor_t *a);
+kaze_tensor_t *kaze_tensor_sin(kaze_arena_t *arena, const kaze_tensor_t *a);
+kaze_tensor_t *kaze_tensor_cos(kaze_arena_t *arena, const kaze_tensor_t *a);
+kaze_tensor_t *kaze_tensor_clamp(kaze_arena_t *arena, const kaze_tensor_t *a,
+                                 float lo, float hi);
+kaze_tensor_t *kaze_tensor_sum_axis(kaze_arena_t *arena, const kaze_tensor_t *a,
+                                    int32_t axis, int32_t keepdim);
+kaze_tensor_t *kaze_tensor_mean_axis(kaze_arena_t *arena, const kaze_tensor_t *a,
+                                     int32_t axis, int32_t keepdim);
+kaze_tensor_t *kaze_tensor_max_axis(kaze_arena_t *arena, const kaze_tensor_t *a,
+                                    int32_t axis, int32_t keepdim);
+kaze_tensor_t *kaze_tensor_bce_with_logits(kaze_arena_t *arena,
+                                           const kaze_tensor_t *logits,
+                                           const kaze_tensor_t *targets);
+kaze_tensor_t *kaze_tensor_huber(kaze_arena_t *arena, const kaze_tensor_t *pred,
+                                 const kaze_tensor_t *target, float delta);
+kaze_tensor_t *kaze_tensor_gather(kaze_arena_t *arena, const kaze_tensor_t *src,
+                                  const kaze_tensor_t *idx, int32_t axis);
+kaze_tensor_t *kaze_tensor_scatter_add(kaze_arena_t *arena, const kaze_tensor_t *dst,
+                                       const kaze_tensor_t *idx,
+                                       const kaze_tensor_t *src, int32_t axis);
+kaze_tensor_t *kaze_tensor_conv1d(kaze_arena_t *arena, const kaze_tensor_t *x,
+                                  const kaze_tensor_t *w, const kaze_tensor_t *bias,
+                                  int32_t stride, int32_t pad);
+kaze_tensor_t *kaze_tensor_conv_transpose2d(kaze_arena_t *arena,
+                                            const kaze_tensor_t *x,
+                                            const kaze_tensor_t *w,
+                                            const kaze_tensor_t *bias,
+                                            int32_t stride, int32_t pad);
 /* ------------------------------------------------------------------------- */
 /* Reverse-mode automatic differentiation (training substrate)                 */
 /* ------------------------------------------------------------------------- */
@@ -293,7 +330,32 @@ typedef enum kaze_tape_op_t {
     KAZE_TAPE_IM2COL,
     KAZE_TAPE_MAXPOOL2D,
     KAZE_TAPE_AVGPOOL2D,
-    KAZE_TAPE_MATMUL_FROZEN
+    KAZE_TAPE_MATMUL_FROZEN,
+    /* Plan 19.8: differentiable math, indexing and sequence ops. */
+    KAZE_TAPE_NEG,
+    KAZE_TAPE_DIV,
+    KAZE_TAPE_EXP,
+    KAZE_TAPE_LOG,
+    KAZE_TAPE_SQRT,
+    KAZE_TAPE_POW,
+    KAZE_TAPE_TANH,
+    KAZE_TAPE_SIGMOID,
+    KAZE_TAPE_SIN,
+    KAZE_TAPE_COS,
+    KAZE_TAPE_CLAMP,
+    KAZE_TAPE_SUM_AXIS,
+    KAZE_TAPE_MEAN_AXIS,
+    KAZE_TAPE_MAX_AXIS,
+    KAZE_TAPE_BCE_LOGITS,
+    KAZE_TAPE_HUBER,
+    KAZE_TAPE_GATHER,
+    KAZE_TAPE_SCATTER_ADD,
+    KAZE_TAPE_ROPE,
+    KAZE_TAPE_MASKED_FILL,
+    KAZE_TAPE_CONV1D,
+    KAZE_TAPE_CONV_TRANSPOSE2D,
+    KAZE_TAPE_MATMUL_T,
+    KAZE_TAPE_SLICE_LAST
 } kaze_tape_op_t;
 
 kaze_tape_t *kaze_tape_new(kaze_arena_t *arena);
@@ -426,6 +488,71 @@ void kaze_gemm_f32(const float *a, const float *b,
                    float *c, int64_t m, int64_t n, int64_t k);
 bool kaze_tensor_has_neon(void);
 bool kaze_tensor_has_metal(void);
+
+kaze_tensor_t *kaze_tape_matmul_t(kaze_tape_t *tape, kaze_arena_t *arena,
+                                  const kaze_tensor_t *a, const kaze_tensor_t *b);
+kaze_tensor_t *kaze_tape_neg(kaze_tape_t *tape, kaze_arena_t *arena,
+                             const kaze_tensor_t *a);
+kaze_tensor_t *kaze_tape_div(kaze_tape_t *tape, kaze_arena_t *arena,
+                             const kaze_tensor_t *a, const kaze_tensor_t *b);
+kaze_tensor_t *kaze_tape_exp(kaze_tape_t *tape, kaze_arena_t *arena,
+                             const kaze_tensor_t *a);
+kaze_tensor_t *kaze_tape_log(kaze_tape_t *tape, kaze_arena_t *arena,
+                             const kaze_tensor_t *a);
+kaze_tensor_t *kaze_tape_sqrt(kaze_tape_t *tape, kaze_arena_t *arena,
+                              const kaze_tensor_t *a);
+kaze_tensor_t *kaze_tape_pow(kaze_tape_t *tape, kaze_arena_t *arena,
+                             const kaze_tensor_t *a, float p);
+kaze_tensor_t *kaze_tape_tanh(kaze_tape_t *tape, kaze_arena_t *arena,
+                              const kaze_tensor_t *a);
+kaze_tensor_t *kaze_tape_sigmoid(kaze_tape_t *tape, kaze_arena_t *arena,
+                                 const kaze_tensor_t *a);
+kaze_tensor_t *kaze_tape_sin(kaze_tape_t *tape, kaze_arena_t *arena,
+                             const kaze_tensor_t *a);
+kaze_tensor_t *kaze_tape_cos(kaze_tape_t *tape, kaze_arena_t *arena,
+                             const kaze_tensor_t *a);
+kaze_tensor_t *kaze_tape_clamp(kaze_tape_t *tape, kaze_arena_t *arena,
+                               const kaze_tensor_t *a, float lo, float hi);
+kaze_tensor_t *kaze_tape_sum_axis(kaze_tape_t *tape, kaze_arena_t *arena,
+                                  const kaze_tensor_t *a, int32_t axis,
+                                  int32_t keepdim);
+kaze_tensor_t *kaze_tape_mean_axis(kaze_tape_t *tape, kaze_arena_t *arena,
+                                   const kaze_tensor_t *a, int32_t axis,
+                                   int32_t keepdim);
+kaze_tensor_t *kaze_tape_max_axis(kaze_tape_t *tape, kaze_arena_t *arena,
+                                  const kaze_tensor_t *a, int32_t axis,
+                                  int32_t keepdim);
+kaze_tensor_t *kaze_tape_bce_with_logits(kaze_tape_t *tape, kaze_arena_t *arena,
+                                         const kaze_tensor_t *logits,
+                                         const kaze_tensor_t *targets);
+kaze_tensor_t *kaze_tape_huber(kaze_tape_t *tape, kaze_arena_t *arena,
+                               const kaze_tensor_t *pred,
+                               const kaze_tensor_t *target, float delta);
+kaze_tensor_t *kaze_tape_gather(kaze_tape_t *tape, kaze_arena_t *arena,
+                                const kaze_tensor_t *src,
+                                const kaze_tensor_t *idx, int32_t axis);
+kaze_tensor_t *kaze_tape_scatter_add(kaze_tape_t *tape, kaze_arena_t *arena,
+                                     const kaze_tensor_t *dst,
+                                     const kaze_tensor_t *idx,
+                                     const kaze_tensor_t *src, int32_t axis);
+kaze_tensor_t *kaze_tape_rope(kaze_tape_t *tape, kaze_arena_t *arena,
+                              const kaze_tensor_t *x, int32_t heads,
+                              int32_t head_dim, int64_t pos0, float theta);
+kaze_tensor_t *kaze_tape_slice_last(kaze_tape_t *tape, kaze_arena_t *arena,
+                                    const kaze_tensor_t *x, int64_t start,
+                                    int64_t len);
+kaze_tensor_t *kaze_tape_masked_fill(kaze_tape_t *tape, kaze_arena_t *arena,
+                                     const kaze_tensor_t *x,
+                                     const kaze_tensor_t *mask, float value);
+kaze_tensor_t *kaze_tape_conv1d(kaze_tape_t *tape, kaze_arena_t *arena,
+                                const kaze_tensor_t *x, const kaze_tensor_t *w,
+                                const kaze_tensor_t *bias, int32_t stride,
+                                int32_t pad);
+kaze_tensor_t *kaze_tape_conv_transpose2d(kaze_tape_t *tape, kaze_arena_t *arena,
+                                          const kaze_tensor_t *x,
+                                          const kaze_tensor_t *w,
+                                          const kaze_tensor_t *bias,
+                                          int32_t stride, int32_t pad);
 
 #ifdef __cplusplus
 } /* extern "C" */

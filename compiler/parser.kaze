@@ -870,6 +870,32 @@ action parse_stmt(tokens: TokenStream, pos):
             let le = parse_expr(tokens, q)
             let lep = vbuf_at((tokens).work, 0)
             let q2 = lep
+            # `for batch in ds bounded n:` is dataset iteration sugar: it
+            # desugars at parse time to the existing bounded while loop over
+            # dataset_next, with one list binding [dataset_x, dataset_y]. No
+            # new AST kind is needed, so the checker, IR and emitters are
+            # unchanged and the Plan 01 loop ceiling still applies.
+            if is_word(tokens, q2, "bounded"):
+                let bound = make_bound("", l)
+                if tok_kind(tokens, (q2 + 1)) == "NUM":
+                    bound = make_bound(tok_text(tokens, (q2 + 1)), tok_line(tokens, (q2 + 1)))
+                else:
+                    bound = make_bound("?", tok_line(tokens, (q2 + 1)))
+                q2 += 2
+                if is_sym(tokens, q2, ":"):
+                    q2 += 1
+                let bd = parse_block(tokens, q2)
+                let bdp = vbuf_at((tokens).work, 0)
+                let pkeep24d = bdp
+                vbuf_clear((tokens).work)
+                vbuf_add((tokens).work, pkeep24d)
+                let nx = make_call(make_ident("dataset_x", l), [le], l)
+                let ny = make_call(make_ident("dataset_y", l), [le], l)
+                let pair = make_list_expr([nx, ny], l)
+                let bind = make_stmt("LET", var, [pair], l)
+                let inner = make_block((bd).label, ([bind] + (bd).children), l)
+                let cond = make_call(make_ident("dataset_next", l), [le], l)
+                return make_while(cond, inner, bound, l)
             if is_sym(tokens, q2, ":"):
                 q2 += 1
             let b = parse_block(tokens, q2)

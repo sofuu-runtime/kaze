@@ -846,75 +846,124 @@ bool kaze_tensor_has_neon(void)
 /* Matrix products                                                            */
 /* ------------------------------------------------------------------------- */
 
+/* Plan 19.8: matrix products over any rank >= 2. The final two axes are the
+ * matrix axes; the leading axes follow NumPy's right-aligned broadcast rules
+ * (equal, or one side is 1). This is what makes [B, H, S, D] attention and a
+ * rank-2 projection against a rank-4 activation both work without a reshape. */
+static kaze_tensor_t *matmul_generic(kaze_arena_t *arena,
+                                     const kaze_tensor_t *x,
+                                     const kaze_tensor_t *y, int transposed)
+{
+    int32_t ra = x->rank, rb = y->rank;
+    int32_t la = ra - 2, lb = rb - 2;
+    int32_t lout = la > lb ? la : lb;
+    int32_t orank = lout + 2;
+    int64_t oshape[KAZE_TENSOR_MAX_DIMS];
+    int64_t xstride[KAZE_TENSOR_MAX_DIMS];
+    int64_t ystride[KAZE_TENSOR_MAX_DIMS];
+    int64_t m, n, k, lead = 1, idx, l;
+    kaze_tensor_t *out;
+    const float *xd = (const float *)x->data;
+    const float *yd = (const float *)y->data;
+    float *od;
+    int32_t d;
+
+    if (ra < 2 || rb < 2 || orank > KAZE_TENSOR_MAX_DIMS) {
+        (void)kaze_trap(KAZE_ERR_SHAPE, "matmul needs rank >= 2 and a broadcastable result rank");
+        return NULL;
+    }
+    m = x->shape[ra - 2];
+    k = x->shape[ra - 1];
+    if (transposed) {
+        n = y->shape[rb - 2];
+        if (y->shape[rb - 1] != k) {
+            (void)kaze_trap(KAZE_ERR_SHAPE, "matmul_t inner dimensions do not match");
+            return NULL;
+        }
+    } else {
+        n = y->shape[rb - 1];
+        if (y->shape[rb - 2] != k) {
+            (void)kaze_trap(KAZE_ERR_SHAPE, "matmul inner dimensions do not match");
+            return NULL;
+        }
+    }
+    for (l = 0; l < lout; l++) {
+        int32_t ai = l - (lout - la);
+        int32_t bi = l - (lout - lb);
+        int64_t ad = ai >= 0 ? x->shape[ai] : 1;
+        int64_t bd = bi >= 0 ? y->shape[bi] : 1;
+        if (ad != bd && ad != 1 && bd != 1) {
+            (void)kaze_trap(KAZE_ERR_SHAPE, "matmul leading dimensions do not broadcast");
+            return NULL;
+        }
+        oshape[l] = ad > bd ? ad : bd;
+        if (oshape[l] < 1) {
+            (void)kaze_trap(KAZE_ERR_SHAPE, "matmul has an empty leading dimension");
+            return NULL;
+        }
+        lead *= oshape[l];
+    }
+    oshape[lout] = m;
+    oshape[lout + 1] = n;
+    {
+        int64_t acc = m * k;
+        for (d = la - 1; d >= 0; d--) {
+            xstride[d] = acc;
+            acc *= x->shape[d];
+        }
+        acc = transposed ? n * k : k * n;
+        for (d = lb - 1; d >= 0; d--) {
+            ystride[d] = acc;
+            acc *= y->shape[d];
+        }
+    }
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, orank, oshape);
+    if (out == NULL) {
+        return NULL;
+    }
+    od = (float *)out->data;
+    for (idx = 0; idx < lead; idx++) {
+        int64_t rem = idx;
+        int64_t xoff = 0, yoff = 0;
+        for (l = lout - 1; l >= 0; l--) {
+            int64_t c = rem % oshape[l];
+            int32_t ai = l - (lout - la);
+            int32_t bi = l - (lout - lb);
+            rem /= oshape[l];
+            if (ai >= 0 && x->shape[ai] != 1) {
+                xoff += c * xstride[ai];
+            }
+            if (bi >= 0 && y->shape[bi] != 1) {
+                yoff += c * ystride[bi];
+            }
+        }
+        if (!transposed) {
+            if (!gemm_f32_impl(xd + xoff, yd + yoff, od + idx * m * n, m, n, k)) {
+                return NULL;
+            }
+        } else {
+            int64_t i, j;
+            for (i = 0; i < m; i++) {
+                for (j = 0; j < n; j++) {
+                    od[idx * m * n + i * n + j] =
+                        dot_f32(xd + xoff + i * k, yd + yoff + j * k, k);
+                }
+            }
+        }
+    }
+    return out;
+}
+
 kaze_tensor_t *kaze_tensor_matmul(kaze_arena_t *arena, const kaze_tensor_t *a,
                                   const kaze_tensor_t *b)
 {
     const kaze_tensor_t *x = as_f32(arena, a);
     const kaze_tensor_t *y = as_f32(arena, b);
-    kaze_tensor_t *out;
-    int64_t m, n, k;
 
     if (x == NULL || y == NULL) {
         return NULL;
     }
-    if (x->rank == 2 && y->rank == 2) {
-        int64_t shape[2];
-        m = x->shape[0];
-        k = x->shape[1];
-        n = y->shape[1];
-        if (y->shape[0] != k) {
-            (void)kaze_trap(KAZE_ERR_SHAPE, "matmul inner dimensions do not match");
-            return NULL;
-        }
-        shape[0] = m;
-        shape[1] = n;
-        out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, 2, shape);
-        if (out == NULL) {
-            return NULL;
-        }
-        if (!gemm_f32_impl((const float *)x->data, (const float *)y->data,
-                           (float *)out->data, m, n, k)) {
-            return NULL;
-        }
-        return out;
-    }
-    if (x->rank == 3 && (y->rank == 2 || y->rank == 3)) {
-        int64_t batch = x->shape[0];
-        int64_t ybatch = y->rank == 3 ? y->shape[0] : 1;
-        int64_t shape[3];
-        m = x->shape[1];
-        k = x->shape[2];
-        n = y->shape[y->rank - 1];
-        if (y->shape[y->rank - 2] != k) {
-            (void)kaze_trap(KAZE_ERR_SHAPE, "batched matmul inner dimensions do not match");
-            return NULL;
-        }
-        if (!(ybatch == 1 || ybatch == batch)) {
-            (void)kaze_trap(KAZE_ERR_SHAPE, "batched matmul batch dimensions do not broadcast");
-            return NULL;
-        }
-        shape[0] = batch;
-        shape[1] = m;
-        shape[2] = n;
-        out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, 3, shape);
-        if (out == NULL) {
-            return NULL;
-        }
-        {
-            int64_t bi;
-            for (bi = 0; bi < batch; bi++) {
-                const float *bp = (const float *)y->data +
-                    (ybatch == 1 ? 0 : bi) * k * n;
-                if (!gemm_f32_impl((const float *)x->data + bi * m * k, bp,
-                                   (float *)out->data + bi * m * n, m, n, k)) {
-                    return NULL;
-                }
-            }
-        }
-        return out;
-    }
-    (void)kaze_trap(KAZE_ERR_SHAPE, "matmul needs rank 2, or rank 3 with a rank-2/3 right side");
-    return NULL;
+    return matmul_generic(arena, x, y, 0);
 }
 
 kaze_tensor_t *kaze_tensor_matmul_t(kaze_arena_t *arena, const kaze_tensor_t *a,
@@ -922,67 +971,11 @@ kaze_tensor_t *kaze_tensor_matmul_t(kaze_arena_t *arena, const kaze_tensor_t *a,
 {
     const kaze_tensor_t *x = as_f32(arena, a);
     const kaze_tensor_t *y = as_f32(arena, b);
-    kaze_tensor_t *out;
-    int64_t batch, m, n, k, bi, i, j;
 
     if (x == NULL || y == NULL) {
         return NULL;
     }
-    if (x->rank == 2 && y->rank == 2) {
-        int64_t shape[2];
-        m = x->shape[0];
-        k = x->shape[1];
-        n = y->shape[0];
-        if (y->shape[1] != k) {
-            (void)kaze_trap(KAZE_ERR_SHAPE, "matmul_t inner dimensions do not match");
-            return NULL;
-        }
-        shape[0] = m;
-        shape[1] = n;
-        out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, 2, shape);
-        if (out == NULL) {
-            return NULL;
-        }
-        for (i = 0; i < m; i++) {
-            for (j = 0; j < n; j++) {
-                ((float *)out->data)[i * n + j] =
-                    dot_f32((const float *)x->data + i * k,
-                            (const float *)y->data + j * k, k);
-            }
-        }
-        return out;
-    }
-    if (x->rank == 3 && y->rank == 3) {
-        int64_t shape[3];
-        batch = x->shape[0];
-        m = x->shape[1];
-        k = x->shape[2];
-        n = y->shape[1];
-        if (y->shape[0] != batch || y->shape[2] != k) {
-            (void)kaze_trap(KAZE_ERR_SHAPE, "batched matmul_t batch/inner dimensions do not match");
-            return NULL;
-        }
-        shape[0] = batch;
-        shape[1] = m;
-        shape[2] = n;
-        out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, 3, shape);
-        if (out == NULL) {
-            return NULL;
-        }
-        for (bi = 0; bi < batch; bi++) {
-            const float *xp = (const float *)x->data + bi * m * k;
-            const float *yp = (const float *)y->data + bi * n * k;
-            float *op = (float *)out->data + bi * m * n;
-            for (i = 0; i < m; i++) {
-                for (j = 0; j < n; j++) {
-                    op[i * n + j] = dot_f32(xp + i * k, yp + j * k, k);
-                }
-            }
-        }
-        return out;
-    }
-    (void)kaze_trap(KAZE_ERR_SHAPE, "matmul_t needs rank 2 or matching rank 3");
-    return NULL;
+    return matmul_generic(arena, x, y, 1);
 }
 
 kaze_tensor_t *kaze_tensor_matmul_quant(kaze_arena_t *arena,
@@ -1603,3 +1596,519 @@ kaze_tensor_t *kaze_tensor_dequant(kaze_arena_t *arena, const kaze_tensor_t *t)
 
 
 
+
+/* ------------------------------------------------------------------------- */
+/* Plan 19.8 forward kernels                                                   */
+/* ------------------------------------------------------------------------- */
+
+typedef float (*kz_unary_fn)(float);
+
+static kaze_tensor_t *unary_map(kaze_arena_t *arena, const kaze_tensor_t *a,
+                                kz_unary_fn fn)
+{
+    const kaze_tensor_t *x = as_f32(arena, a);
+    kaze_tensor_t *out;
+    int64_t n, i;
+
+    if (x == NULL) {
+        return NULL;
+    }
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, x->rank, x->shape);
+    if (out == NULL) {
+        return NULL;
+    }
+    n = kaze_tensor_numel(x);
+    for (i = 0; i < n; i++) {
+        ((float *)out->data)[i] = fn(((const float *)x->data)[i]);
+    }
+    return out;
+}
+
+static float unary_neg(float x) { return -x; }
+static float unary_exp(float x) { return expf(x); }
+static float unary_log(float x) { return logf(x); }
+static float unary_sqrt(float x) { return sqrtf(x); }
+static float unary_tanh(float x) { return tanhf(x); }
+static float unary_sigmoid(float x) { return 1.0f / (1.0f + expf(-x)); }
+static float unary_sin(float x) { return sinf(x); }
+static float unary_cos(float x) { return cosf(x); }
+
+kaze_tensor_t *kaze_tensor_neg(kaze_arena_t *arena, const kaze_tensor_t *a)
+{ return unary_map(arena, a, unary_neg); }
+kaze_tensor_t *kaze_tensor_exp(kaze_arena_t *arena, const kaze_tensor_t *a)
+{ return unary_map(arena, a, unary_exp); }
+kaze_tensor_t *kaze_tensor_log(kaze_arena_t *arena, const kaze_tensor_t *a)
+{ return unary_map(arena, a, unary_log); }
+kaze_tensor_t *kaze_tensor_sqrt(kaze_arena_t *arena, const kaze_tensor_t *a)
+{ return unary_map(arena, a, unary_sqrt); }
+kaze_tensor_t *kaze_tensor_tanh(kaze_arena_t *arena, const kaze_tensor_t *a)
+{ return unary_map(arena, a, unary_tanh); }
+kaze_tensor_t *kaze_tensor_sigmoid(kaze_arena_t *arena, const kaze_tensor_t *a)
+{ return unary_map(arena, a, unary_sigmoid); }
+kaze_tensor_t *kaze_tensor_sin(kaze_arena_t *arena, const kaze_tensor_t *a)
+{ return unary_map(arena, a, unary_sin); }
+kaze_tensor_t *kaze_tensor_cos(kaze_arena_t *arena, const kaze_tensor_t *a)
+{ return unary_map(arena, a, unary_cos); }
+
+kaze_tensor_t *kaze_tensor_pow(kaze_arena_t *arena, const kaze_tensor_t *a, float p)
+{
+    const kaze_tensor_t *x = as_f32(arena, a);
+    kaze_tensor_t *out;
+    int64_t n, i;
+
+    if (x == NULL) {
+        return NULL;
+    }
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, x->rank, x->shape);
+    if (out == NULL) {
+        return NULL;
+    }
+    n = kaze_tensor_numel(x);
+    for (i = 0; i < n; i++) {
+        ((float *)out->data)[i] = powf(((const float *)x->data)[i], p);
+    }
+    return out;
+}
+
+kaze_tensor_t *kaze_tensor_clamp(kaze_arena_t *arena, const kaze_tensor_t *a,
+                                 float lo, float hi)
+{
+    const kaze_tensor_t *x = as_f32(arena, a);
+    kaze_tensor_t *out;
+    int64_t n, i;
+
+    if (x == NULL) {
+        return NULL;
+    }
+    if (!(lo <= hi)) {
+        (void)kaze_trap(KAZE_ERR_BADARG, "clamp needs lo <= hi");
+        return NULL;
+    }
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, x->rank, x->shape);
+    if (out == NULL) {
+        return NULL;
+    }
+    n = kaze_tensor_numel(x);
+    for (i = 0; i < n; i++) {
+        float v = ((const float *)x->data)[i];
+        ((float *)out->data)[i] = v < lo ? lo : (v > hi ? hi : v);
+    }
+    return out;
+}
+
+static int32_t axis_norm(const kaze_tensor_t *t, int32_t axis)
+{
+    if (axis < 0) {
+        axis += t->rank;
+    }
+    if (axis < 0 || axis >= t->rank) {
+        (void)kaze_trap(KAZE_ERR_SHAPE, "axis is outside the tensor rank");
+        return -1;
+    }
+    return axis;
+}
+
+static kaze_tensor_t *reduce_axis(kaze_arena_t *arena, const kaze_tensor_t *a,
+                                  int32_t axis, int32_t keepdim, int want_max)
+{
+    const kaze_tensor_t *x = as_f32(arena, a);
+    kaze_tensor_t *out;
+    int64_t oshape[KAZE_TENSOR_MAX_DIMS];
+    int64_t inner, outer, ax, o, i, idx;
+    int32_t d, orank;
+
+    if (x == NULL) {
+        return NULL;
+    }
+    ax = axis_norm(x, axis);
+    if (ax < 0) {
+        return NULL;
+    }
+    orank = keepdim ? x->rank : x->rank - 1;
+    if (orank < 1) {
+        orank = 1;
+    }
+    for (d = 0, i = 0; d < x->rank; d++) {
+        if (d == ax) {
+            if (keepdim) {
+                oshape[i++] = 1;
+            }
+        } else {
+            oshape[i++] = x->shape[d];
+        }
+    }
+    while (i < orank) {
+        oshape[i++] = 1;
+    }
+    inner = 1;
+    for (d = (int32_t)ax + 1; d < x->rank; d++) {
+        inner *= x->shape[d];
+    }
+    outer = 1;
+    for (d = 0; d < (int32_t)ax; d++) {
+        outer *= x->shape[d];
+    }
+    ax = x->shape[ax];
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, orank, oshape);
+    if (out == NULL) {
+        return NULL;
+    }
+    for (o = 0; o < outer; o++) {
+        for (i = 0; i < inner; i++) {
+            double acc = want_max ? -INFINITY : 0.0;
+            for (idx = 0; idx < ax; idx++) {
+                double v = ((const float *)x->data)[(o * ax + idx) * inner + i];
+                if (want_max) {
+                    if (v > acc) acc = v;
+                } else {
+                    acc += v;
+                }
+            }
+            if (!want_max && !keepdim && x->rank > 1) {
+                /* mean is a separate function; sum uses this path. */
+            }
+            ((float *)out->data)[o * inner + i] = (float)acc;
+        }
+    }
+    return out;
+}
+
+kaze_tensor_t *kaze_tensor_sum_axis(kaze_arena_t *arena, const kaze_tensor_t *a,
+                                    int32_t axis, int32_t keepdim)
+{ return reduce_axis(arena, a, axis, keepdim, 0); }
+
+kaze_tensor_t *kaze_tensor_mean_axis(kaze_arena_t *arena, const kaze_tensor_t *a,
+                                     int32_t axis, int32_t keepdim)
+{
+    const kaze_tensor_t *x = as_f32(arena, a);
+    kaze_tensor_t *out;
+    int64_t count;
+    int64_t n, i;
+    int32_t ax;
+
+    if (x == NULL) {
+        return NULL;
+    }
+    ax = axis_norm(x, axis);
+    if (ax < 0) {
+        return NULL;
+    }
+    out = kaze_tensor_sum_axis(arena, a, axis, keepdim);
+    if (out == NULL) {
+        return NULL;
+    }
+    count = x->shape[ax];
+    n = kaze_tensor_numel(out);
+    for (i = 0; i < n; i++) {
+        ((float *)out->data)[i] = (float)(((float *)out->data)[i] / (double)count);
+    }
+    return out;
+}
+
+kaze_tensor_t *kaze_tensor_max_axis(kaze_arena_t *arena, const kaze_tensor_t *a,
+                                    int32_t axis, int32_t keepdim)
+{ return reduce_axis(arena, a, axis, keepdim, 1); }
+
+kaze_tensor_t *kaze_tensor_bce_with_logits(kaze_arena_t *arena,
+                                           const kaze_tensor_t *logits,
+                                           const kaze_tensor_t *targets)
+{
+    const kaze_tensor_t *x = as_f32(arena, logits);
+    const kaze_tensor_t *y = as_f32(arena, targets);
+    kaze_tensor_t *out;
+    int64_t shape[2] = {1, 1};
+    int64_t n, i;
+    double acc = 0.0;
+
+    if (x == NULL || y == NULL || kaze_tensor_numel(x) != kaze_tensor_numel(y)) {
+        (void)kaze_trap(KAZE_ERR_SHAPE, "bce_with_logits needs matching logits and targets");
+        return NULL;
+    }
+    n = kaze_tensor_numel(x);
+    for (i = 0; i < n; i++) {
+        double z = ((const float *)x->data)[i];
+        double t = ((const float *)y->data)[i];
+        double m = z > 0.0 ? z : 0.0;
+        acc += (m - z * t + log1p(exp(-fabs(z))));
+    }
+    if (n > 0) {
+        acc /= (double)n;
+    }
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, 2, shape);
+    if (out == NULL) {
+        return NULL;
+    }
+    ((float *)out->data)[0] = (float)acc;
+    return out;
+}
+
+kaze_tensor_t *kaze_tensor_huber(kaze_arena_t *arena, const kaze_tensor_t *pred,
+                                 const kaze_tensor_t *target, float delta)
+{
+    const kaze_tensor_t *x = as_f32(arena, pred);
+    const kaze_tensor_t *y = as_f32(arena, target);
+    kaze_tensor_t *out;
+    int64_t shape[2] = {1, 1};
+    int64_t n, i;
+    double acc = 0.0;
+
+    if (x == NULL || y == NULL || kaze_tensor_numel(x) != kaze_tensor_numel(y)) {
+        (void)kaze_trap(KAZE_ERR_SHAPE, "huber needs matching prediction and target");
+        return NULL;
+    }
+    if (!(delta > 0.0f)) {
+        (void)kaze_trap(KAZE_ERR_BADARG, "huber delta must be positive");
+        return NULL;
+    }
+    n = kaze_tensor_numel(x);
+    for (i = 0; i < n; i++) {
+        double d = (double)((const float *)x->data)[i] - (double)((const float *)y->data)[i];
+        double ad = fabs(d);
+        acc += ad <= (double)delta ? 0.5 * d * d : (double)delta * (ad - 0.5 * (double)delta);
+    }
+    if (n > 0) {
+        acc /= (double)n;
+    }
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, 2, shape);
+    if (out == NULL) {
+        return NULL;
+    }
+    ((float *)out->data)[0] = (float)acc;
+    return out;
+}
+
+kaze_tensor_t *kaze_tensor_gather(kaze_arena_t *arena, const kaze_tensor_t *src,
+                                  const kaze_tensor_t *idx, int32_t axis)
+{
+    const kaze_tensor_t *x = as_f32(arena, src);
+    const kaze_tensor_t *ix = as_f32(arena, idx);
+    kaze_tensor_t *out;
+    int64_t r, c, rows, cols;
+
+    if (x == NULL || ix == NULL || x->rank != 2 || ix->rank != 2) {
+        (void)kaze_trap(KAZE_ERR_SHAPE, "gather supports rank-2 source and index tensors");
+        return NULL;
+    }
+    rows = ix->shape[0];
+    cols = ix->shape[1];
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, 2, ix->shape);
+    if (out == NULL) {
+        return NULL;
+    }
+    if (axis == 0) {
+        if (cols != x->shape[1]) {
+            (void)kaze_trap(KAZE_ERR_SHAPE, "gather axis 0 needs the source and index widths to match");
+            return NULL;
+        }
+        for (r = 0; r < rows; r++) {
+            for (c = 0; c < cols; c++) {
+                int64_t k = (int64_t)((const float *)ix->data)[r * cols + c];
+                if (k < 0 || k >= x->shape[0]) {
+                    (void)kaze_trap(KAZE_ERR_BADARG, "gather index is out of range");
+                    return NULL;
+                }
+                ((float *)out->data)[r * cols + c] = ((const float *)x->data)[k * cols + c];
+            }
+        }
+    } else if (axis == 1 || axis == -1) {
+        if (rows != x->shape[0]) {
+            (void)kaze_trap(KAZE_ERR_SHAPE, "gather axis 1 needs the source and index heights to match");
+            return NULL;
+        }
+        for (r = 0; r < rows; r++) {
+            for (c = 0; c < cols; c++) {
+                int64_t k = (int64_t)((const float *)ix->data)[r * cols + c];
+                if (k < 0 || k >= x->shape[1]) {
+                    (void)kaze_trap(KAZE_ERR_BADARG, "gather index is out of range");
+                    return NULL;
+                }
+                ((float *)out->data)[r * cols + c] = ((const float *)x->data)[r * x->shape[1] + k];
+            }
+        }
+    } else {
+        (void)kaze_trap(KAZE_ERR_SHAPE, "gather axis must be 0 or 1 for rank-2 tensors");
+        return NULL;
+    }
+    return out;
+}
+
+kaze_tensor_t *kaze_tensor_scatter_add(kaze_arena_t *arena, const kaze_tensor_t *dst,
+                                       const kaze_tensor_t *idx,
+                                       const kaze_tensor_t *src, int32_t axis)
+{
+    const kaze_tensor_t *d = as_f32(arena, dst);
+    const kaze_tensor_t *ix = as_f32(arena, idx);
+    const kaze_tensor_t *s = as_f32(arena, src);
+    kaze_tensor_t *out;
+    int64_t r, c, rows, cols;
+
+    if (d == NULL || ix == NULL || s == NULL || d->rank != 2 || ix->rank != 2 ||
+        s->rank != 2 || ix->shape[0] != s->shape[0] || ix->shape[1] != s->shape[1]) {
+        (void)kaze_trap(KAZE_ERR_SHAPE, "scatter_add needs rank-2 dst/idx/src with matching index and source shapes");
+        return NULL;
+    }
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, 2, d->shape);
+    if (out == NULL) {
+        return NULL;
+    }
+    rows = d->shape[0];
+    cols = d->shape[1];
+    for (r = 0; r < rows; r++) {
+        for (c = 0; c < cols; c++) {
+            ((float *)out->data)[r * cols + c] = ((const float *)d->data)[r * cols + c];
+        }
+    }
+    if (axis == 0) {
+        if (ix->shape[1] != cols) {
+            (void)kaze_trap(KAZE_ERR_SHAPE, "scatter_add axis 0 needs matching widths");
+            return NULL;
+        }
+        for (r = 0; r < ix->shape[0]; r++) {
+            for (c = 0; c < cols; c++) {
+                int64_t k = (int64_t)((const float *)ix->data)[r * cols + c];
+                if (k < 0 || k >= rows) {
+                    (void)kaze_trap(KAZE_ERR_BADARG, "scatter_add index is out of range");
+                    return NULL;
+                }
+                ((float *)out->data)[k * cols + c] += ((const float *)s->data)[r * cols + c];
+            }
+        }
+    } else if (axis == 1 || axis == -1) {
+        if (ix->shape[0] != rows) {
+            (void)kaze_trap(KAZE_ERR_SHAPE, "scatter_add axis 1 needs matching heights");
+            return NULL;
+        }
+        for (r = 0; r < rows; r++) {
+            for (c = 0; c < ix->shape[1]; c++) {
+                int64_t k = (int64_t)((const float *)ix->data)[r * ix->shape[1] + c];
+                if (k < 0 || k >= cols) {
+                    (void)kaze_trap(KAZE_ERR_BADARG, "scatter_add index is out of range");
+                    return NULL;
+                }
+                ((float *)out->data)[r * cols + k] += ((const float *)s->data)[r * ix->shape[1] + c];
+            }
+        }
+    } else {
+        (void)kaze_trap(KAZE_ERR_SHAPE, "scatter_add axis must be 0 or 1 for rank-2 tensors");
+        return NULL;
+    }
+    return out;
+}
+
+kaze_tensor_t *kaze_tensor_conv1d(kaze_arena_t *arena, const kaze_tensor_t *x,
+                                  const kaze_tensor_t *w, const kaze_tensor_t *bias,
+                                  int32_t stride, int32_t pad)
+{
+    const kaze_tensor_t *in = as_f32(arena, x);
+    const kaze_tensor_t *wt = as_f32(arena, w);
+    const kaze_tensor_t *bs = bias != NULL ? as_f32(arena, bias) : NULL;
+    kaze_tensor_t *out;
+    int64_t shape[3];
+    int64_t b, o, l, c, k, ol;
+
+    if (in == NULL || wt == NULL || in->rank != 3 || wt->rank != 3 ||
+        stride < 1 || pad < 0) {
+        (void)kaze_trap(KAZE_ERR_SHAPE, "conv1d needs x [B,C,L], w [O,C,K], stride >= 1 and pad >= 0");
+        return NULL;
+    }
+    if (wt->shape[1] != in->shape[1]) {
+        (void)kaze_trap(KAZE_ERR_SHAPE, "conv1d input channels do not match the kernel");
+        return NULL;
+    }
+    ol = (in->shape[2] + 2 * pad - wt->shape[2]) / stride + 1;
+    if (ol < 1) {
+        (void)kaze_trap(KAZE_ERR_SHAPE, "conv1d kernel is larger than the padded input");
+        return NULL;
+    }
+    shape[0] = in->shape[0];
+    shape[1] = wt->shape[0];
+    shape[2] = ol;
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, 3, shape);
+    if (out == NULL) {
+        return NULL;
+    }
+    for (b = 0; b < shape[0]; b++) {
+        for (o = 0; o < shape[1]; o++) {
+            for (l = 0; l < ol; l++) {
+                double acc = bs != NULL ? (double)((const float *)bs->data)[o] : 0.0;
+                for (c = 0; c < in->shape[1]; c++) {
+                    for (k = 0; k < wt->shape[2]; k++) {
+                        int64_t at = l * stride - pad + k;
+                        if (at >= 0 && at < in->shape[2]) {
+                            acc += (double)((const float *)in->data)[(b * in->shape[1] + c) * in->shape[2] + at] *
+                                   (double)((const float *)wt->data)[(o * wt->shape[1] + c) * wt->shape[2] + k];
+                        }
+                    }
+                }
+                ((float *)out->data)[(b * shape[1] + o) * ol + l] = (float)acc;
+            }
+        }
+    }
+    return out;
+}
+
+kaze_tensor_t *kaze_tensor_conv_transpose2d(kaze_arena_t *arena,
+                                            const kaze_tensor_t *x,
+                                            const kaze_tensor_t *w,
+                                            const kaze_tensor_t *bias,
+                                            int32_t stride, int32_t pad)
+{
+    const kaze_tensor_t *in = as_f32(arena, x);
+    const kaze_tensor_t *wt = as_f32(arena, w);
+    const kaze_tensor_t *bs = bias != NULL ? as_f32(arena, bias) : NULL;
+    kaze_tensor_t *out;
+    int64_t shape[4];
+    int64_t b, o, oh, ow, c, kh, kw;
+    int64_t OH, OW;
+
+    if (in == NULL || wt == NULL || in->rank != 4 || wt->rank != 4 || stride < 1 || pad < 0) {
+        (void)kaze_trap(KAZE_ERR_SHAPE, "conv_transpose2d needs x [B,C,H,W], w [C,O,KH,KW] and valid stride/pad");
+        return NULL;
+    }
+    if (wt->shape[0] != in->shape[1]) {
+        (void)kaze_trap(KAZE_ERR_SHAPE, "conv_transpose2d input channels do not match the kernel");
+        return NULL;
+    }
+    OH = (in->shape[2] - 1) * stride - 2 * pad + wt->shape[2];
+    OW = (in->shape[3] - 1) * stride - 2 * pad + wt->shape[3];
+    if (OH < 1 || OW < 1) {
+        (void)kaze_trap(KAZE_ERR_SHAPE, "conv_transpose2d output is empty");
+        return NULL;
+    }
+    shape[0] = in->shape[0];
+    shape[1] = wt->shape[1];
+    shape[2] = OH;
+    shape[3] = OW;
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, 4, shape);
+    if (out == NULL) {
+        return NULL;
+    }
+    for (b = 0; b < shape[0]; b++) {
+        for (o = 0; o < shape[1]; o++) {
+            for (oh = 0; oh < OH; oh++) {
+                for (ow = 0; ow < OW; ow++) {
+                    double acc = bs != NULL ? (double)((const float *)bs->data)[o] : 0.0;
+                    for (c = 0; c < in->shape[1]; c++) {
+                        for (kh = 0; kh < wt->shape[2]; kh++) {
+                            for (kw = 0; kw < wt->shape[3]; kw++) {
+                                int64_t nh = oh + pad - kh;
+                                int64_t nw = ow + pad - kw;
+                                if (nh >= 0 && nw >= 0 &&
+                                    nh % stride == 0 && nw % stride == 0) {
+                                    int64_t ih = nh / stride;
+                                    int64_t iw = nw / stride;
+                                    if (ih < in->shape[2] && iw < in->shape[3]) {
+                                        acc += (double)((const float *)in->data)[((b * in->shape[1] + c) * in->shape[2] + ih) * in->shape[3] + iw] *
+                                               (double)((const float *)wt->data)[((c * shape[1] + o) * wt->shape[2] + kh) * wt->shape[3] + kw];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ((float *)out->data)[((b * shape[1] + o) * OH + oh) * OW + ow] = (float)acc;
+                }
+            }
+        }
+    }
+    return out;
+}

@@ -17,8 +17,11 @@
 /* Persistent parameter arena                                                 */
 /* ------------------------------------------------------------------------- */
 
-KZ_GLOBAL kaze_arena_t kz_param_arena;
-KZ_GLOBAL int kz_param_arena_ready;
+/* Defined once in kaze_autograd.c.  Module units compile separately and see
+ * KZ_GLOBAL as `extern`; the definitions have to live in a runtime TU so a
+ * program whose main unit never includes this header still links. */
+extern kaze_arena_t kz_param_arena;
+extern int kz_param_arena_ready;
 
 KZ_MAYBE_UNUSED static kaze_arena_t *kz_param_scratch(void)
 {
@@ -57,8 +60,8 @@ KZ_MAYBE_UNUSED static kaze_tensor_t *kz_param_from(KzValue values, KzValue shap
 /* PCG32 -- deterministic seeding for init, dropout and dataset shuffles      */
 /* ------------------------------------------------------------------------- */
 
-KZ_GLOBAL uint64_t kz_pcg_state;
-KZ_GLOBAL uint64_t kz_pcg_inc;
+extern uint64_t kz_pcg_state;
+extern uint64_t kz_pcg_inc;
 
 KZ_MAYBE_UNUSED static uint32_t kz_pcg_next(void)
 {
@@ -235,6 +238,32 @@ KZ_MAYBE_UNUSED static kaze_tensor_t *kz_causal_mask(double seq)
     for (i = 0; i < n; i++) {
         for (j = 0; j < n; j++) {
             kaze_tensor_set(t, i * n + j, (kaze_float_t)(j <= i ? 0.0 : -1e9));
+        }
+    }
+    return t;
+}
+
+/* Boolean causal mask for masked_fill attention: true strictly above the
+ * diagonal, shape [seq, seq] in the parameter arena. */
+KZ_MAYBE_UNUSED static kaze_tensor_t *kz_causal_bool_mask(double seq)
+{
+    int64_t dims[2];
+    int64_t i, j, n;
+    kaze_tensor_t *t;
+
+    n = (int64_t)seq;
+    if (n < 1) {
+        return NULL;
+    }
+    dims[0] = n;
+    dims[1] = n;
+    t = kaze_tensor_zeros(kz_param_scratch(), KAZE_DTYPE_BOOL, 2, dims);
+    if (t == NULL) {
+        return NULL;
+    }
+    for (i = 0; i < n; i++) {
+        for (j = 0; j < n; j++) {
+            kaze_tensor_set(t, i * n + j, (kaze_float_t)(j > i ? 1.0 : 0.0));
         }
     }
     return t;
