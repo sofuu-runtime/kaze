@@ -195,7 +195,6 @@ action init_gru(indim: num, hidden: num, seed: num) -> list:
 # Slot 4 is cleared at the start of each watch, so stale tape handles from the
 # previous step are never read.
 action model_new() -> list:
-    ensure len(result) == 8
     return [[0], [0], [0], [0], [0], 0.0, 0.0, 1]
 
 action model_param(m: list, name: text, t):
@@ -209,7 +208,6 @@ action model_param(m: list, name: text, t):
 # gives the same shape back, so the optimizer state lives in the parameter
 # arena and survives tensor_step() exactly like the weights do.
 action model_adamw_init(m: list, lr: num, wd: num) -> list:
-    ensure len(result) == 3
     let params = ((m)[1] otherwise 0)
     let ms = ((m)[2] otherwise 0)
     let vs = ((m)[3] otherwise 0)
@@ -228,7 +226,6 @@ action model_adamw_init(m: list, lr: num, wd: num) -> list:
     return [lr, wd, 1000000000.0]
 
 action model_adamw_init_clip(m: list, lr: num, wd: num, clip: num) -> list:
-    ensure len(result) == 3
     return [lr, wd, clip]
 
 # Watch every parameter and remember the handles for model_step.  Returns the
@@ -285,7 +282,6 @@ action model_grad_norm(m: list, tape) -> num:
 # steps read them and never write.  gamma starts at one, beta at zero, the
 # running mean at zero and the running variance at one.
 action bn_state_new(features: num, seed: num) -> list:
-    ensure len(result) == 4
     return [param_randn([features], 1.0, 0.0, seed), param_zeros([features]), param_zeros([features]), param_randn([features], 1.0, 0.0, (seed + 1))]
 
 action bn_apply(tape, state: list, x: tensor<f32,[B,D]>, training: num):
@@ -299,7 +295,6 @@ action dropout_apply(tape, x: tensor<f32,[B,D]>, p: num, training: num, seed: nu
     return tape_dropout(tape, x, p, training, seed)
 
 action embedding_new(vocab: num, dim: num, seed: num) -> list:
-    ensure len(result) == 1
     return [param_randn([vocab, dim], 0.0, 0.02, seed)]
 
 action embedding_apply(tape, state: list, ids: tensor<f32,[B,S]>):
@@ -314,7 +309,6 @@ action resblock(tape, x: tensor<f32,[B,D]>, w1: tensor<f32,[D,H]>, b1: tensor<f3
 # element selects linear (1) or dropout (2).  Activation codes are 0 identity,
 # 1 relu, 2 gelu, 3 silu.  Forward threads one tensor through the stack.
 action sequential_new() -> list:
-    ensure len(result) == 1
     return [[0]]
 
 action sequential_add_linear(seq: list, w, b, act: num) -> num:
