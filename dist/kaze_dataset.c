@@ -21,6 +21,7 @@
  * false and writes the handle's error string.
  */
 #include "kaze_dataset.h"
+#include "kaze_image.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -1853,7 +1854,9 @@ static bool ds_image_name(const char *name)
     if (n < 5u || name[0] == '.') {
         return false;
     }
-    return ds_ci_suffix(name, ".ppm") || ds_ci_suffix(name, ".pgm");
+    return ds_ci_suffix(name, ".ppm") || ds_ci_suffix(name, ".pgm") ||
+           ds_ci_suffix(name, ".png") || ds_ci_suffix(name, ".jpg") ||
+           ds_ci_suffix(name, ".jpeg") || ds_ci_suffix(name, ".idx");
 }
 
 static bool ds_add_name(kaze_dataset_t *d, const char *name)
@@ -2034,6 +2037,152 @@ static bool ds_read_ppm(kaze_dataset_t *d, const char *path, float *dst)
     return true;
 }
 
+/* Decode one PNG/JPEG/IDX image into the channel-first float destination.
+ * PPM/PGM keep their streaming row reader; compressed formats decode to a
+ * temporary 8-bit buffer and convert once. */
+static bool ds_read_compressed(kaze_dataset_t *d, const char *path,
+                               const char *name, float *dst)
+{
+    kaze_image_t img;
+    char err[DS_ERROR_CAP];
+    const char *hash;
+    char base[1024];
+    int64_t index = 0;
+    size_t base_len;
+    int32_t ch, y, x;
+
+    err[0] = '\0';
+    hash = strchr(name, '#');
+    base_len = hash == NULL ? strlen(name) : (size_t)(hash - name);
+    if (base_len >= sizeof base) {
+        ds_err(d->error, sizeof d->error, "images: %s name is too long", name);
+        return false;
+    }
+    memcpy(base, name, base_len);
+    base[base_len] = '\0';
+    if (hash != NULL) {
+        char *end = NULL;
+        index = strtoll(hash + 1, &end, 10);
+        if (end == hash + 1 || *end != '\0' || index < 0) {
+            ds_err(d->error, sizeof d->error, "images: malformed IDX record %s", name);
+            return false;
+        }
+    }
+    if (kaze_image_format_of_path(base) == KAZE_IMAGE_IDX) {
+        char open_path[4096];
+        const char *path_hash = strchr(path, '#');
+        FILE *fp;
+        if (path_hash != NULL) {
+            size_t open_len = (size_t)(path_hash - path);
+            if (open_len >= sizeof open_path) {
+                ds_err(d->error, sizeof d->error, "images: %s path is too long", name);
+                return false;
+            }
+            memcpy(open_path, path, open_len);
+            open_path[open_len] = '\0';
+        } else {
+            (void)snprintf(open_path, sizeof open_path, "%s", path);
+        }
+        fp = fopen(open_path, "rb");
+        long size;
+        uint8_t *buf;
+        size_t got;
+        if (fp == NULL) {
+            ds_err(d->error, sizeof d->error, "images: cannot open %s: %s", path,
+                   ds_strerror(errno));
+            return false;
+        }
+        if (fseek(fp, 0, SEEK_END) != 0 || (size = ftell(fp)) < 0 ||
+            fseek(fp, 0, SEEK_SET) != 0) {
+            (void)fclose(fp);
+            ds_err(d->error, sizeof d->error, "images: cannot size %s", path);
+            return false;
+        }
+        buf = (uint8_t *)malloc((size_t)size);
+        if (buf == NULL) {
+            (void)fclose(fp);
+            ds_err(d->error, sizeof d->error, "images: cannot allocate %s", path);
+            return false;
+        }
+        got = fread(buf, 1, (size_t)size, fp);
+        (void)fclose(fp);
+        if (got != (size_t)size ||
+            !kaze_image_decode_idx_index(buf, got, index, &img, err, sizeof err)) {
+            free(buf);
+            ds_err(d->error, sizeof d->error, "images: %s: %s", path,
+                   err[0] != '\0' ? err : "read failed");
+            return false;
+        }
+        free(buf);
+    } else if (!kaze_image_decode_file(path, KAZE_IMAGE_UNKNOWN, &img, err,
+                                       sizeof err)) {
+        ds_err(d->error, sizeof d->error, "images: %s: %s", path,
+               err[0] != '\0' ? err : "decode failed");
+        return false;
+    }
+    if (img.width != d->width || img.height != d->height) {
+        ds_err(d->error, sizeof d->error,
+               "images: %s is %dx%d, the reader wants %dx%d", name,
+               (int)img.width, (int)img.height, (int)d->width, (int)d->height);
+        kaze_image_free(&img);
+        return false;
+    }
+    for (y = 0; y < d->height; y++) {
+        for (x = 0; x < d->width; x++) {
+            const uint8_t *px = img.pixels +
+                ((size_t)y * (size_t)d->width + (size_t)x) * (size_t)img.channels;
+            for (ch = 0; ch < d->channels; ch++) {
+                float v;
+                if (img.channels == d->channels) {
+                    v = (float)px[ch] / 255.0f;
+                } else if (img.channels == 3 && d->channels == 1) {
+                    v = (0.299f * (float)px[0] + 0.587f * (float)px[1] +
+                         0.114f * (float)px[2]) / 255.0f;
+                } else if (img.channels == 1 && d->channels == 3) {
+                    v = (float)px[0] / 255.0f;
+                } else {
+                    ds_err(d->error, sizeof d->error,
+                           "images: %s has %d channels, the reader wants %d",
+                           name, (int)img.channels, (int)d->channels);
+                    kaze_image_free(&img);
+                    return false;
+                }
+                dst[((size_t)ch * (size_t)d->height + (size_t)y) *
+                    (size_t)d->width + (size_t)x] = v;
+            }
+        }
+    }
+    kaze_image_free(&img);
+    return true;
+}
+
+static int64_t ds_idx_file_count(const char *path)
+{
+    uint8_t hdr[12];
+    FILE *fp;
+    uint32_t ndim, count;
+    size_t got;
+
+    fp = fopen(path, "rb");
+    if (fp == NULL) {
+        return -1;
+    }
+    got = fread(hdr, 1, sizeof hdr, fp);
+    (void)fclose(fp);
+    if (got != sizeof hdr || hdr[0] != 0u || hdr[1] != 0u ||
+        hdr[2] != 0x08u || (hdr[3] != 0x01u && hdr[3] != 0x03u)) {
+        return -1;
+    }
+    ndim = ((uint32_t)hdr[4] << 24) | ((uint32_t)hdr[5] << 16) |
+           ((uint32_t)hdr[6] << 8) | hdr[7];
+    count = ((uint32_t)hdr[8] << 24) | ((uint32_t)hdr[9] << 16) |
+            ((uint32_t)hdr[10] << 8) | hdr[11];
+    if (ndim < 1u || ndim > 4u || count == 0u) {
+        return -1;
+    }
+    return (int64_t)count;
+}
+
 static void ds_images_new_epoch(kaze_dataset_t *d)
 {
     int32_t i;
@@ -2085,9 +2234,16 @@ static bool ds_images_next_batch(kaze_dataset_t *d)
                 ds_err(d->error, sizeof d->error, "images: path buffer overflow");
                 return false;
             }
-            if (!ds_read_ppm(d, d->pathbuf,
-                             (float *)d->x->data + (size_t)r * plane)) {
-                return false;
+            {
+                const char *name_c = d->names[d->order[d->order_pos + r]];
+                bool ok = ds_ci_suffix(name_c, ".ppm") || ds_ci_suffix(name_c, ".pgm")
+                    ? ds_read_ppm(d, d->pathbuf,
+                                  (float *)d->x->data + (size_t)r * plane)
+                    : ds_read_compressed(d, d->pathbuf, name_c,
+                                         (float *)d->x->data + (size_t)r * plane);
+                if (!ok) {
+                    return false;
+                }
             }
         }
         d->order_pos += rows;
@@ -2891,7 +3047,41 @@ kaze_dataset_t *dataset_images_open(const char *path, int32_t batch,
         if (!ds_image_name(entry->d_name)) {
             continue;
         }
-        if (!ds_add_name(d, entry->d_name)) {
+        if (ds_ci_suffix(entry->d_name, ".idx")) {
+            char full[4096];
+            char rec[512];
+            int64_t count, k;
+            int nw = snprintf(full, sizeof full, "%s/%s", path, entry->d_name);
+            if (nw < 0 || (size_t)nw >= sizeof full) {
+                ds_err(g_open_error, sizeof g_open_error,
+                       "images: directory path is too long");
+                (void)closedir(dir);
+                ds_free_fields(d);
+                free(d);
+                return NULL;
+            }
+            count = ds_idx_file_count(full);
+            if (count < 1) {
+                ds_err(g_open_error, sizeof g_open_error,
+                       "images: %s is not a valid IDX file", entry->d_name);
+                (void)closedir(dir);
+                ds_free_fields(d);
+                free(d);
+                return NULL;
+            }
+            for (k = 0; k < count; k++) {
+                int nr = snprintf(rec, sizeof rec, "%s#%lld", entry->d_name,
+                                  (long long)k);
+                if (nr < 0 || (size_t)nr >= sizeof rec || !ds_add_name(d, rec)) {
+                    ds_err(g_open_error, sizeof g_open_error,
+                           "images: cannot record the IDX listing");
+                    (void)closedir(dir);
+                    ds_free_fields(d);
+                    free(d);
+                    return NULL;
+                }
+            }
+        } else if (!ds_add_name(d, entry->d_name)) {
             ds_err(g_open_error, sizeof g_open_error,
                    "images: cannot record the directory listing");
             (void)closedir(dir);
@@ -2903,7 +3093,7 @@ kaze_dataset_t *dataset_images_open(const char *path, int32_t batch,
     (void)closedir(dir);
     if (d->name_count == 0) {
         ds_err(g_open_error, sizeof g_open_error,
-               "images: %s contains no .ppm/.pgm files", path);
+               "images: %s contains no supported image files", path);
         ds_free_fields(d);
         free(d);
         return NULL;

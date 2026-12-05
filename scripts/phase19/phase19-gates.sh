@@ -56,7 +56,7 @@ if [ -f dist/kaze_safetensors.h ] && [ -f tests/phase19/test_dataset.c ]; then
 set -eu
 cd "$ROOT"
 "$CC" -std=c99 -Wall -Wextra -I dist tests/phase19/test_dataset.c \
-    dist/kaze_safetensors.c dist/kaze_dataset.c dist/kaze_tokenizer.c dist/kaze_gguf.c \
+    dist/kaze_safetensors.c dist/kaze_dataset.c dist/kaze_image.c dist/kaze_tokenizer.c dist/kaze_gguf.c \
     dist/kaze_quant.c dist/kaze_tensor.c \
     dist/kaze_rt.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c -lm -o "$WORK/test_dataset"
 "$WORK/test_dataset"
@@ -499,6 +499,252 @@ else
     printf '%-34s SKIP  (19.9 fixtures missing)\n' '19.9a strict hooks + CPU graph'; SKIP=$((SKIP + 1))
     printf '%-34s SKIP  (19.9 fixtures missing)\n' '19.9a Metal strict full graph'; SKIP=$((SKIP + 1))
     printf '%-34s SKIP  (19.9 fixtures missing)\n' '19.9b bf16 AMP + accumulation'; SKIP=$((SKIP + 1))
+fi
+
+# --- 19.10a PNG/JPEG/IDX codecs and image-directory datasets ---------------
+if [ -f dist/kaze_image.h ] && [ -f tests/phase19/test_image_199.c ] && python3 -c 'import PIL' 2>/dev/null; then
+    cat > "$WORK/img1910.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+"$CC" -std=c99 -Wall -Wextra -Werror -I dist \
+    tests/phase19/test_image_199.c dist/kaze_image.c dist/kaze_dataset.c \
+    dist/kaze_tokenizer.c dist/kaze_tensor.c dist/kaze_quant.c dist/kaze_gguf.c \
+    dist/kaze_rt.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c \
+    -lm -o "$WORK/test_image_199"
+python3 - "$WORK/test_image_199" "$WORK" <<'PY'
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+from PIL import Image
+
+helper = sys.argv[1]
+work = Path(sys.argv[2])
+
+
+def run(*args):
+    r = subprocess.run([helper] + [str(a) for a in args],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        print("FAIL helper %s: %s" % (" ".join(map(str, args)), r.stderr.strip()))
+        sys.exit(1)
+    return r.stdout.strip()
+
+
+def read(path):
+    return Path(path).read_bytes()
+
+
+def compare(name, got, want, max_tol, mean_tol):
+    if len(got) != len(want):
+        print("FAIL %s: %d bytes, expected %d" % (name, len(got), len(want)))
+        sys.exit(1)
+    diffs = [abs(a - b) for a, b in zip(got, want)]
+    worst = max(diffs) if diffs else 0
+    mean = (sum(diffs) / len(diffs)) if diffs else 0.0
+    if worst > max_tol or mean > mean_tol:
+        print("FAIL %s: max %d mean %.4f (tol %d/%.3f)" %
+              (name, worst, mean, max_tol, mean_tol))
+        sys.exit(1)
+    return worst, mean
+
+
+# PNG: RGB, grayscale, palette (4-bit) and RGBA all decode byte-exactly.
+rgb = bytes(((x * 7 + y * 13 + c * 11) & 0xff)
+            for y in range(24) for x in range(37) for c in range(3))
+img = Image.frombytes("RGB", (37, 24), rgb)
+img.save(work / "rgb.png", compress_level=9)
+img.convert("L").save(work / "gray.png")
+img.quantize(colors=16).save(work / "pal.png")
+img.convert("RGBA").save(work / "rgba.png")
+for name, expect in (("rgb", img.tobytes()),
+                     ("gray", img.convert("L").tobytes()),
+                     ("pal", img.quantize(colors=16).convert("RGB").tobytes()),
+                     ("rgba", img.tobytes())):
+    dims = run("decode", work / (name + ".png"), work / (name + ".raw")).split()
+    got = read(work / (name + ".raw"))
+    compare(name + ".png", got, expect, 0, 0.0)
+    assert dims[2] == ("1" if name == "gray" else "3"), dims
+print("PASS PNG RGB/gray/palette/RGBA byte-exact")
+
+# JPEG: smooth gradient fixtures make IDCT rounding the only difference.
+y, x = 0, 0
+pix = bytearray()
+for y in range(24):
+    for x in range(37):
+        pix += bytes(((x * 255) // 36, (y * 255) // 23,
+                      ((x + y) * 255) // 59))
+jrgb = Image.frombytes("RGB", (37, 24), bytes(pix))
+for name, im, tol in (("j444", jrgb, 4), ("j420", jrgb, 4), ("jgray", jrgb.convert("L"), 2)):
+    im.save(work / (name + ".jpg"), quality=95,
+            subsampling=0 if name == "j444" else 2)
+    dims = run("decode", work / (name + ".jpg"), work / (name + ".raw")).split()
+    want = Image.open(work / (name + ".jpg")).convert(
+        "L" if name == "jgray" else "RGB").tobytes()
+    compare(name + ".jpg", read(work / (name + ".raw")), want, tol, 0.5)
+print("PASS JPEG 4:4:4, 4:2:0 and grayscale within Pillow rounding")
+
+# IDX: MNIST [N,H,W] and CIFAR [N,C,H,W] records.
+rnd = __import__("random").Random(7)
+mn = bytes(rnd.randrange(256) for _ in range(3 * 12 * 28))
+(work / "mnist.idx").write_bytes(b"\x00\x00\x08\x03" + struct.pack(">I", 3) +
+                                 struct.pack(">III", 3, 12, 28) + mn)
+cf = bytes(rnd.randrange(256) for _ in range(2 * 3 * 32 * 32))
+(work / "cifar.idx").write_bytes(b"\x00\x00\x08\x03" + struct.pack(">I", 4) +
+                                 struct.pack(">IIII", 2, 3, 32, 32) + cf)
+dims = run("idx", work / "mnist.idx", 1, work / "mnist.raw").split()
+assert dims[:3] == ["3", "28", "12"], dims
+compare("mnist.idx", read(work / "mnist.raw"), mn[12 * 28:2 * 12 * 28], 0, 0.0)
+dims = run("idx", work / "cifar.idx", 1, work / "cifar.raw").split()
+assert dims[:4] == ["2", "32", "32", "3"], dims
+plane = 32 * 32
+base = 3 * plane  # record 1 starts after record 0's three channel planes
+want = bytearray()
+for p in range(plane):
+    want += bytes((cf[base + p], cf[base + plane + p], cf[base + 2 * plane + p]))
+compare("cifar.idx", read(work / "cifar.raw"), bytes(want), 0, 0.0)
+print("PASS IDX MNIST/CIFAR records byte-exact")
+
+# Directory reader: 3 PNG + 2 JPEG + one 2-record IDX = 7 records.
+ds = work / "images"
+ds.mkdir()
+small = Image.frombytes("RGB", (8, 8), bytes(range(8 * 8 * 3)))
+for i in range(3):
+    small.save(ds / ("a%d.png" % i))
+for i in range(2):
+    small.save(ds / ("b%d.jpg" % i), quality=95, subsampling=0)
+smn = bytes(rnd.randrange(256) for _ in range(2 * 8 * 8))
+(ds / "c.idx").write_bytes(b"\x00\x00\x08\x03" + struct.pack(">I", 3) +
+                           struct.pack(">III", 2, 8, 8) + smn)
+out = run("dataset", ds, 3, 3, 8, 8).split()
+assert out == ["7", "3", "3", "8"], out
+print("PASS image directory streams 7 PNG/JPEG/IDX records in 3 batches")
+PY
+EOS
+    run '19.10a image codecs + datasets' env ROOT="$ROOT" WORK="$WORK" CC="$CC" bash "$WORK/img1910.sh"
+else
+    printf '%-34s SKIP  (image codec or Pillow missing)\n' '19.10a image codecs + datasets'; SKIP=$((SKIP + 1))
+fi
+
+# --- 19.10b deterministic image transforms --------------------------------
+if [ -f tests/phase19/test_image_ops_199.c ] && python3 -c 'import torch, numpy' 2>/dev/null; then
+    cat > "$WORK/imgops1910.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+"$CC" -std=c99 -Wall -Wextra -Werror -I dist \
+    tests/phase19/test_image_ops_199.c dist/kaze_image.c dist/kaze_tensor.c \
+    dist/kaze_quant.c dist/kaze_gguf.c dist/kaze_rt.c dist/kaze_gpu.c \
+    dist/kaze_gemm_avx2.c -lm -o "$WORK/test_image_ops_199"
+mkdir -p "$WORK/io1" "$WORK/io2"
+"$WORK/test_image_ops_199" run "$WORK/io1"
+"$WORK/test_image_ops_199" run "$WORK/io2"
+python3 - "$WORK" <<'PY'
+import sys
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+work = Path(sys.argv[1])
+a, b = work / "io1", work / "io2"
+MASK = (1 << 64) - 1
+GOLD = 0x9E3779B97F4A7C15
+
+
+def mix64(x):
+    x = (x + GOLD) & MASK
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & MASK
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & MASK
+    return x ^ (x >> 31)
+
+
+def unit(seed, index):
+    return (mix64((seed + index * GOLD) & MASK) >> 11) / float(1 << 53)
+
+
+def load(d, name, shape):
+    return np.fromfile(d / name, dtype="<f4").reshape(shape)
+
+
+def fail(msg):
+    print("FAIL " + msg)
+    sys.exit(1)
+
+
+def close(got, want, tol, what):
+    d = np.abs(got.astype(np.float64) - want.astype(np.float64))
+    if d.max() > tol:
+        fail("%s: max %.3e > %.1e" % (what, float(d.max()), tol))
+
+
+# Determinism: two independent runs must agree byte for byte.
+for f in sorted(p.name for p in a.glob("*.f32")):
+    if (a / f).read_bytes() != (b / f).read_bytes():
+        fail("non-deterministic output in %s" % f)
+
+x = load(a, "x.f32", (1, 1, 5, 6))
+t = torch.from_numpy(x.copy())
+
+up = load(a, "resize_up.f32", (1, 1, 8, 9))
+want_up = F.interpolate(t, size=(8, 9), mode="bilinear",
+                        align_corners=False).numpy()
+close(up, want_up, 2e-6, "resize 5x6 -> 8x9")
+down = load(a, "resize_down.f32", (1, 1, 3, 4))
+want_down = F.interpolate(t, size=(3, 4), mode="bilinear",
+                          align_corners=False).numpy()
+close(down, want_down, 2e-6, "resize 5x6 -> 3x4")
+
+norm = load(a, "normalize.f32", (1, 1, 5, 6))
+close(norm, (x - 0.25) / 0.5, 1e-7, "normalize")
+
+# Crop with pad=1, out 5x6: the seeded 3x3 placement, zero padding outside.
+def crop_ref(seed):
+    out = np.zeros((1, 1, 5, 6), dtype=np.float32)
+    max_y, max_x = 7 - 5, 8 - 6
+    oy = min(int(unit(seed, 0) * (max_y + 1)), max_y)
+    ox = min(int(unit(seed, 1) * (max_x + 1)), max_x)
+    for y in range(5):
+        for xx in range(6):
+            sy, sx = y + oy - 1, xx + ox - 1
+            if 0 <= sy < 5 and 0 <= sx < 6:
+                out[0, 0, y, xx] = x[0, 0, sy, sx]
+    return out, (oy, ox)
+
+
+c42, off42 = crop_ref(42)
+c43, off43 = crop_ref(43)
+close(load(a, "crop42.f32", (1, 1, 5, 6)), c42, 0, "random_crop seed 42")
+close(load(a, "crop43.f32", (1, 1, 5, 6)), c43, 0, "random_crop seed 43")
+if off42 == off43:
+    fail("crop seeds 42 and 43 selected the same offset %r" % (off42,))
+
+close(load(a, "flip0.f32", x.shape), x, 0, "hflip p=0")
+close(load(a, "flip1.f32", x.shape), x[:, :, :, ::-1], 0, "hflip p=1")
+flip_half = load(a, "flip_half.f32", x.shape)
+want_half = x[:, :, :, ::-1] if unit(42, 0) < 0.5 else x
+close(flip_half, want_half, 0, "hflip p=0.5 decision")
+
+j42a = load(a, "jitter42a.f32", x.shape)
+j42b = load(a, "jitter42b.f32", x.shape)
+j43 = load(a, "jitter43.f32", x.shape)
+if not np.array_equal(j42a, j42b):
+    fail("color_jitter is not deterministic for one seed")
+want_j = np.clip(x * (1 + (unit(42, 0) * 2 - 1) * 0.3) +
+                 (unit(42, 0x10000) * 2 - 1) * 0.3, 0, 1)
+close(j42a, want_j, 1e-7, "color_jitter gain/bias")
+if np.array_equal(j42a, j43):
+    fail("color_jitter ignores the seed")
+if j42a.min() < 0 or j42a.max() > 1:
+    fail("color_jitter left [0,1]")
+
+print("PASS resize/normalize/crop/hflip/jitter deterministic and torch-exact")
+PY
+EOS
+    run '19.10b image transforms' env ROOT="$ROOT" WORK="$WORK" CC="$CC" bash "$WORK/imgops1910.sh"
+else
+    printf '%-34s SKIP  (image transform harness or torch missing)\n' '19.10b image transforms'; SKIP=$((SKIP + 1))
 fi
 
 # --- 19.11 ModelState registry, for-batch loops, stateful layers -----------

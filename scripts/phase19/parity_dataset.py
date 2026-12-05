@@ -390,7 +390,7 @@ def main():
     # 1. Build the harness with the exact gate flags.
     cmd = [CC, "-std=c99", "-Wall", "-Wextra", "-Werror", "-I", "dist",
            "tests/phase19/test_dataset.c", "dist/kaze_dataset.c",
-           "dist/kaze_safetensors.c",
+           "dist/kaze_image.c", "dist/kaze_safetensors.c",
            # The JSONL-token reader tokenizes inline, so the dataset unit needs
            # the tokenizer and its GGUF/quantisation dependencies.
            "dist/kaze_tokenizer.c", "dist/kaze_gguf.c", "dist/kaze_quant.c",

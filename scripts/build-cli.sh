@@ -143,7 +143,7 @@ mkdir -p "$obj"
 
 tensor_objs=()
 for f in kaze_tensor kaze_quant kaze_gguf kaze_llama kaze_tokenizer kaze_autograd \
-         kaze_gemm_avx2 kaze_gpu kaze_dataset kaze_safetensors; do
+         kaze_gemm_avx2 kaze_gpu kaze_image kaze_dataset kaze_safetensors; do
     "$CC" -std=c99 "$CFLAGS" -w -pthread -I "$ROOT/dist" -c "$ROOT/dist/$f.c" -o "$obj/$f.o"
     tensor_objs+=("$obj/$f.o")
 done

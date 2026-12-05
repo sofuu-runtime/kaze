@@ -1582,7 +1582,7 @@ static int materialize_sources(const char *src_dir, Features *f, int want_sitl) 
         "kaze_tensor.c", "kaze_quant.c", "kaze_gguf.c", "kaze_llama.c",
         "kaze_tokenizer.c", "kaze_autograd.c",
         "kaze_gemm_avx2.c", "kaze_dataset.c", "kaze_safetensors.c",
-        "kaze_gpu.c", NULL
+        "kaze_image.c", "kaze_gpu.c", NULL
     };
     static const char *sitl_src[] = { "kaze_mavlink.c", NULL };
     static const char *blas_src[] = { "kaze_blas.c", NULL };
@@ -1672,7 +1672,7 @@ static void push_runtime_libs(StrVec *args, const char *libdir, const char *src_
             "kaze_tensor.c", "kaze_quant.c", "kaze_gguf.c", "kaze_llama.c",
             "kaze_tokenizer.c", "kaze_autograd.c",
         "kaze_gemm_avx2.c", "kaze_dataset.c", "kaze_safetensors.c",
-        "kaze_gpu.c", NULL
+        "kaze_image.c", "kaze_gpu.c", NULL
         };
         if (features->tensor) {
             for (i = 0; tensor_src[i] != NULL; i++) {

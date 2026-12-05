@@ -34,6 +34,8 @@ FILES = [
     "kaze_gemm_avx2.h",
     "kaze_gpu.h",
     "kaze_data.h",
+    "kaze_image.h",
+    "kaze_image.c",
     "kaze_dataset.h",
     "kaze_dataset.c",
     "kaze_gemm_avx2.c",
