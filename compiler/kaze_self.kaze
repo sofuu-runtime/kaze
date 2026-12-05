@@ -2758,7 +2758,11 @@ action memory_builtin(name):
         return 1
     if (name == "dataset_jsonl_tokens_open") or (name == "dataset_images_open"):
         return 1
+    if (name == "dataset_csv_targets_open") or (name == "dataset_jsonl_targets_open"):
+        return 1
     if (name == "save_safetensors") or (name == "load_safetensors") or (name == "safetensors_error"):
+        return 1
+    if (name == "save_gguf") or (name == "gguf_save_error"):
         return 1
     if (name == "gguf_tensor") or (name == "gguf_quant"):
         return 1
@@ -2871,6 +2875,8 @@ action pure_builtin(name):
         return 1
     if (name == "dataset_jsonl_tokens_open") or (name == "dataset_images_open"):
         return 1
+    if (name == "dataset_csv_targets_open") or (name == "dataset_jsonl_targets_open"):
+        return 1
     if (name == "dataset_next") or (name == "dataset_x") or (name == "dataset_y"):
         return 1
     if name == "dataset_y_1d":
@@ -2882,6 +2888,8 @@ action pure_builtin(name):
     if (name == "dataset_close") or (name == "dataset_error") or (name == "dataset_line"):
         return 1
     if (name == "save_safetensors") or (name == "load_safetensors") or (name == "safetensors_error"):
+        return 1
+    if (name == "save_gguf") or (name == "gguf_save_error"):
         return 1
     # Phase-arena boundaries: a compiler pass lowers one routine, renders it and
     # releases the scratch before the next one starts. Pure in the language sense:
@@ -14399,6 +14407,10 @@ action emit_c_call(node: AstNode):
         return ("kz_dataset_wrap(dataset_jsonl_tokens_open(kz_text_cstr(" + nth_arg(args, 0) + "), kz_text_cstr(" + nth_arg(args, 1) + "), (int32_t)kz_f32(" + nth_arg(args, 2) + "), (int32_t)kz_f32(" + nth_arg(args, 3) + "), kz_text_cstr(" + nth_arg(args, 4) + ")))")
     if name == "dataset_images_open":
         return ("kz_dataset_wrap(dataset_images_open(kz_text_cstr(" + nth_arg(args, 0) + "), (int32_t)kz_f32(" + nth_arg(args, 1) + "), (int32_t)kz_f32(" + nth_arg(args, 2) + "), (int32_t)kz_f32(" + nth_arg(args, 3) + "), (int32_t)kz_f32(" + nth_arg(args, 4) + ")))")
+    if name == "dataset_csv_targets_open":
+        return ("kz_dataset_wrap(dataset_csv_targets_open(kz_text_cstr(" + nth_arg(args, 0) + "), (int32_t)kz_f32(" + nth_arg(args, 1) + "), (int32_t)kz_f32(" + nth_arg(args, 2) + "), (int32_t)kz_f32(" + nth_arg(args, 3) + "), (int32_t)kz_f32(" + nth_arg(args, 4) + ")))")
+    if name == "dataset_jsonl_targets_open":
+        return ("kz_dataset_wrap(dataset_jsonl_targets_open(kz_text_cstr(" + nth_arg(args, 0) + "), (int32_t)kz_f32(" + nth_arg(args, 1) + "), kz_text_cstr(" + nth_arg(args, 2) + "), kz_text_cstr(" + nth_arg(args, 3) + ")))")
     if name == "dataset_next":
         return ("kz_bool(dataset_next_batch(kz_dataset_unwrap(" + nth_arg(args, 0) + ")))")
     if name == "dataset_x":
@@ -14427,6 +14439,10 @@ action emit_c_call(node: AstNode):
         return ("kz_str(dataset_line(kz_dataset_unwrap(" + nth_arg(args, 0) + ")) ? dataset_line(kz_dataset_unwrap(" + nth_arg(args, 0) + ")) : \"\")")
     if name == "save_safetensors":
         return ("kz_save_safetensors_list(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ", " + nth_arg(args, 3) + ")")
+    if name == "save_gguf":
+        return ("kz_save_gguf_list(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ", " + nth_arg(args, 3) + ", " + nth_arg(args, 4) + ")")
+    if name == "gguf_save_error":
+        return "kz_str(kaze_gguf_save_error())"
     if name == "load_safetensors":
         return ("kz_tensor_wrap(load_safetensors(kz_tensor_arena(), kz_text_cstr(" + nth_arg(args, 0) + "), kz_text_cstr(" + nth_arg(args, 1) + ")))")
     if name == "safetensors_error":
@@ -15744,6 +15760,8 @@ action is_training_builtin(name: text) -> num:
         return 1
     if (name == "dataset_jsonl_tokens_open") or (name == "dataset_images_open"):
         return 1
+    if (name == "dataset_csv_targets_open") or (name == "dataset_jsonl_targets_open"):
+        return 1
     if (name == "dataset_next") or (name == "dataset_x") or (name == "dataset_y"):
         return 1
     if name == "dataset_y_1d":
@@ -15755,6 +15773,8 @@ action is_training_builtin(name: text) -> num:
     if (name == "dataset_close") or (name == "dataset_error") or (name == "dataset_line"):
         return 1
     if (name == "save_safetensors") or (name == "load_safetensors") or (name == "safetensors_error"):
+        return 1
+    if (name == "save_gguf") or (name == "gguf_save_error"):
         return 1
     return 0
 
@@ -16105,6 +16125,37 @@ action get_c_tensor_header():
     h += "    ok = save_safetensors(kz_text_cstr(path), cn, ct, n,\n"
     h += "                          metadata.kind == KZ_VAL_STR ? metadata.as.str.data : NULL);\n"
     h += "    free(cn); free(ct);\n"
+    h += "    return kz_bool(ok);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_save_gguf_list(KzValue path, KzValue names, KzValue tensors, KzValue meta_keys, KzValue meta_values) {\n"
+    h += "    size_t n, m, i;\n"
+    h += "    const char **cn, **ck, **cv;\n"
+    h += "    const kaze_tensor_t **ct;\n"
+    h += "    bool ok;\n"
+    h += "    if (names.kind != KZ_VAL_LIST || names.as.list == NULL ||\n"
+    h += "        tensors.kind != KZ_VAL_LIST || tensors.as.list == NULL) return kz_bool(false);\n"
+    h += "    n = names.as.list->len;\n"
+    h += "    if (tensors.as.list->len < n) return kz_bool(false);\n"
+    h += "    m = (meta_keys.kind == KZ_VAL_LIST && meta_keys.as.list != NULL) ? meta_keys.as.list->len : 0u;\n"
+    h += "    if (m > 0u && (meta_values.kind != KZ_VAL_LIST || meta_values.as.list == NULL ||\n"
+    h += "                   meta_values.as.list->len < m)) return kz_bool(false);\n"
+    h += "    cn = (const char **)malloc((n ? n : 1u) * sizeof *cn);\n"
+    h += "    ct = (const kaze_tensor_t **)malloc((n ? n : 1u) * sizeof *ct);\n"
+    h += "    ck = (const char **)malloc((m ? m : 1u) * sizeof *ck);\n"
+    h += "    cv = (const char **)malloc((m ? m : 1u) * sizeof *cv);\n"
+    h += "    if (cn == NULL || ct == NULL || ck == NULL || cv == NULL) {\n"
+    h += "        free(cn); free(ct); free(ck); free(cv); return kz_bool(false);\n"
+    h += "    }\n"
+    h += "    for (i = 0; i < n; i++) {\n"
+    h += "        cn[i] = kz_text_cstr(names.as.list->items[i]);\n"
+    h += "        ct[i] = kz_tensor_unwrap(tensors.as.list->items[i]);\n"
+    h += "    }\n"
+    h += "    for (i = 0; i < m; i++) {\n"
+    h += "        ck[i] = kz_text_cstr(meta_keys.as.list->items[i]);\n"
+    h += "        cv[i] = kz_text_cstr(meta_values.as.list->items[i]);\n"
+    h += "    }\n"
+    h += "    ok = kaze_gguf_save(kz_text_cstr(path), cn, ct, n, ck, cv, m);\n"
+    h += "    free(cn); free(ct); free(ck); free(cv);\n"
     h += "    return kz_bool(ok);\n"
     h += "}\n"
     h += "\n/* --- End Phase 12 tensor bridge --- */\n"

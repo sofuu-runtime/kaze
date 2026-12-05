@@ -171,7 +171,11 @@ action memory_builtin(name):
         return 1
     if (name == "dataset_jsonl_tokens_open") or (name == "dataset_images_open"):
         return 1
+    if (name == "dataset_csv_targets_open") or (name == "dataset_jsonl_targets_open"):
+        return 1
     if (name == "save_safetensors") or (name == "load_safetensors") or (name == "safetensors_error"):
+        return 1
+    if (name == "save_gguf") or (name == "gguf_save_error"):
         return 1
     if (name == "gguf_tensor") or (name == "gguf_quant"):
         return 1
@@ -284,6 +288,8 @@ action pure_builtin(name):
         return 1
     if (name == "dataset_jsonl_tokens_open") or (name == "dataset_images_open"):
         return 1
+    if (name == "dataset_csv_targets_open") or (name == "dataset_jsonl_targets_open"):
+        return 1
     if (name == "dataset_next") or (name == "dataset_x") or (name == "dataset_y"):
         return 1
     if name == "dataset_y_1d":
@@ -295,6 +301,8 @@ action pure_builtin(name):
     if (name == "dataset_close") or (name == "dataset_error") or (name == "dataset_line"):
         return 1
     if (name == "save_safetensors") or (name == "load_safetensors") or (name == "safetensors_error"):
+        return 1
+    if (name == "save_gguf") or (name == "gguf_save_error"):
         return 1
     # Phase-arena boundaries: a compiler pass lowers one routine, renders it and
     # releases the scratch before the next one starts. Pure in the language sense:

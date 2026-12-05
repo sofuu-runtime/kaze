@@ -129,6 +129,21 @@ bool kaze_dtype_from_gguf(uint32_t ggml_type, kaze_dtype_t *out)
     }
 }
 
+bool kaze_dtype_to_gguf(kaze_dtype_t dtype, uint32_t *out)
+{
+    switch (dtype) {
+    case KAZE_DTYPE_F32: *out = 0; return true;
+    case KAZE_DTYPE_F16: *out = 1; return true;
+    case KAZE_DTYPE_Q4_0: *out = 2; return true;
+    case KAZE_DTYPE_Q8_0: *out = 8; return true;
+    case KAZE_DTYPE_Q4_K: *out = 12; return true;
+    case KAZE_DTYPE_Q6_K: *out = 14; return true;
+    case KAZE_DTYPE_I8: *out = 24; return true;
+    case KAZE_DTYPE_BF16: *out = 30; return true;
+    default: return false;
+    }
+}
+
 /* ------------------------------------------------------------------------- */
 /* Q8_0: 32 elements, fp16 scale + 32 int8                                    */
 /* ------------------------------------------------------------------------- */

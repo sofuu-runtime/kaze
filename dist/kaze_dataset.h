@@ -123,13 +123,23 @@ typedef enum kaze_dataset_kind_t {
     KAZE_DATASET_IMAGES = 3,
     /* JSONL text tokenised with a GGUF vocabulary and packed into token
      * windows: the streaming fine-tuning reader. */
-    KAZE_DATASET_JSONL_TOKENS = 4
+    KAZE_DATASET_JSONL_TOKENS = 4,
+    /* JSONL objects with numeric feature and label arrays: multi-target
+     * classification/regression without a separate tokeniser. */
+    KAZE_DATASET_JSONL_TARGETS = 5
 } kaze_dataset_kind_t;
 
 /* ---- CSV ----------------------------------------------------------------- */
 
 kaze_dataset_t *dataset_csv_open(const char *path, int32_t batch_size,
                                  int32_t feature_cols, int32_t label_col);
+
+/* Numeric multi-target CSV: y is [B, label_cols], read from the consecutive
+ * columns first_label_col .. first_label_col + label_cols - 1. */
+kaze_dataset_t *dataset_csv_targets_open(const char *path, int32_t batch_size,
+                                         int32_t feature_cols,
+                                         int32_t first_label_col,
+                                         int32_t label_cols);
 
 /* ---- token shards -------------------------------------------------------- */
 
@@ -142,6 +152,12 @@ kaze_dataset_t *dataset_tokens_open_width(const char *path, int32_t batch,
 /* ---- JSONL --------------------------------------------------------------- */
 
 kaze_dataset_t *dataset_jsonl_open(const char *path, int32_t batch);
+
+/* JSONL objects whose named members are arrays of numbers: x is [B, F] and y
+ * is [B, L], with F and L fixed by the first record. */
+kaze_dataset_t *dataset_jsonl_targets_open(const char *path, int32_t batch,
+                                           const char *features_field,
+                                           const char *labels_field);
 
 /* ---- JSONL text -> token windows ---------------------------------------- */
 

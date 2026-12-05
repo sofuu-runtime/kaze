@@ -9,6 +9,8 @@
 #include "kaze_quant.h"
 
 #include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(_WIN32)
@@ -1190,3 +1192,320 @@ kaze_gguf_t *kaze_safetensors_open(kaze_arena_t *meta, const char *path)
 }
 
 
+
+/* ------------------------------------------------------------------------- */
+/* GGUF writer (Plan 19.10d)                                                  */
+/* ------------------------------------------------------------------------- */
+
+static char g_gguf_save_error[512];
+
+const char *kaze_gguf_save_error(void)
+{
+    return g_gguf_save_error;
+}
+
+static bool gguf_save_fail(const char *msg, const char *detail)
+{
+    if (detail == NULL) {
+        (void)snprintf(g_gguf_save_error, sizeof g_gguf_save_error, "%s", msg);
+    } else {
+        (void)snprintf(g_gguf_save_error, sizeof g_gguf_save_error, "%s: %s",
+                       msg, detail);
+    }
+    return false;
+}
+
+static uint64_t gguf_align_up(uint64_t v, uint64_t a)
+{
+    return (v + a - 1u) / a * a;
+}
+
+static bool gguf_wr(FILE *fp, const void *data, size_t n, uint64_t *pos)
+{
+    if (n > 0u && fwrite(data, 1, n, fp) != n) {
+        return false;
+    }
+    *pos += (uint64_t)n;
+    return true;
+}
+
+static bool gguf_wr_u32(FILE *fp, uint32_t v, uint64_t *pos)
+{
+    uint8_t b[4];
+    b[0] = (uint8_t)(v & 0xffu);
+    b[1] = (uint8_t)((v >> 8) & 0xffu);
+    b[2] = (uint8_t)((v >> 16) & 0xffu);
+    b[3] = (uint8_t)((v >> 24) & 0xffu);
+    return gguf_wr(fp, b, sizeof b, pos);
+}
+
+static bool gguf_wr_u64(FILE *fp, uint64_t v, uint64_t *pos)
+{
+    uint8_t b[8];
+    int i;
+    for (i = 0; i < 8; i++) {
+        b[i] = (uint8_t)((v >> (8 * i)) & 0xffu);
+    }
+    return gguf_wr(fp, b, sizeof b, pos);
+}
+
+static bool gguf_wr_str(FILE *fp, const char *s, uint64_t *pos)
+{
+    size_t n = strlen(s);
+    return gguf_wr_u64(fp, (uint64_t)n, pos) && gguf_wr(fp, s, n, pos);
+}
+
+static void gguf_sort_str_indices(const char *const *names, size_t n,
+                                   size_t *idx)
+{
+    size_t i;
+    for (i = 0; i < n; i++) {
+        idx[i] = i;
+    }
+    for (i = 1; i < n; i++) {
+        size_t key = idx[i];
+        size_t j = i;
+        while (j > 0 && strcmp(names[idx[j - 1]], names[key]) > 0) {
+            idx[j] = idx[j - 1];
+            j--;
+        }
+        idx[j] = key;
+    }
+}
+
+bool kaze_gguf_save(const char *path,
+                    const char *const *names,
+                    const kaze_tensor_t *const *tensors, size_t count,
+                    const char *const *meta_keys,
+                    const char *const *meta_values, size_t meta_count)
+{
+    FILE *fp = NULL;
+    char *tmp = NULL;
+    size_t *order = NULL;
+    void **owned = NULL;
+    uint64_t *offsets = NULL;
+    size_t *sizes = NULL;
+    uint32_t *types = NULL;
+    uint64_t header, data_off, cur, pos = 0;
+    size_t i, j;
+    bool ok = false;
+
+    g_gguf_save_error[0] = '\0';
+    if (path == NULL || path[0] == '\0') {
+        return gguf_save_fail("save_gguf: the path is empty", NULL);
+    }
+    if (count == 0u || count > 4096u) {
+        return gguf_save_fail("save_gguf: tensor count is outside 1..4096", NULL);
+    }
+    if (names == NULL || tensors == NULL) {
+        return gguf_save_fail("save_gguf: names and tensors are required", NULL);
+    }
+    if (meta_count > 0u && (meta_keys == NULL || meta_values == NULL)) {
+        return gguf_save_fail("save_gguf: metadata keys/values are required", NULL);
+    }
+    order = (size_t *)malloc(count * sizeof(size_t));
+    owned = (void **)calloc(count, sizeof(void *));
+    offsets = (uint64_t *)calloc(count, sizeof(uint64_t));
+    sizes = (size_t *)calloc(count, sizeof(size_t));
+    types = (uint32_t *)calloc(count, sizeof(uint32_t));
+    if (order == NULL || owned == NULL || offsets == NULL || sizes == NULL ||
+        types == NULL) {
+        gguf_save_fail("save_gguf: cannot allocate the tensor table", NULL);
+        goto done;
+    }
+
+    header = 4u + 4u + 8u + 8u;
+    for (i = 0; i < meta_count; i++) {
+        if (meta_keys[i] == NULL || meta_keys[i][0] == '\0' ||
+            meta_values[i] == NULL) {
+            gguf_save_fail("save_gguf: metadata key/value is empty", NULL);
+            goto done;
+        }
+        header += 8u + (uint64_t)strlen(meta_keys[i]);
+        header += 4u + 8u + (uint64_t)strlen(meta_values[i]);
+    }
+
+    for (i = 0; i < count; i++) {
+        const kaze_tensor_t *t = tensors[i];
+        size_t bytes = 0;
+        uint32_t type = 0;
+        if (t == NULL || names[i] == NULL) {
+            gguf_save_fail("save_gguf: tensor name or handle is NULL", NULL);
+            goto done;
+        }
+        if (names[i][0] == '\0') {
+            gguf_save_fail("save_gguf: tensor name is empty", NULL);
+            goto done;
+        }
+        if (t->rank < 1 || t->rank > 4) {
+            gguf_save_fail("save_gguf: GGUF carries 1..4 dimensions", names[i]);
+            goto done;
+        }
+        for (j = 0; j < i; j++) {
+            if (strcmp(names[i], names[j]) == 0) {
+                gguf_save_fail("save_gguf: duplicate tensor name", names[i]);
+                goto done;
+            }
+        }
+        if (!kaze_tensor_is_contiguous(t)) {
+            int64_t numel, k;
+            float *copy;
+            if (!kaze_tensor_numel_checked(t, &numel) || numel <= 0 ||
+                t->dtype == KAZE_DTYPE_Q4_0 || t->dtype == KAZE_DTYPE_Q8_0 ||
+                t->dtype == KAZE_DTYPE_Q4_K || t->dtype == KAZE_DTYPE_Q6_K) {
+                gguf_save_fail("save_gguf: only contiguous tensors can be written",
+                               names[i]);
+                goto done;
+            }
+            copy = (float *)malloc((size_t)numel * sizeof(float));
+            if (copy == NULL) {
+                gguf_save_fail("save_gguf: cannot copy a strided tensor", names[i]);
+                goto done;
+            }
+            for (k = 0; k < numel; k++) {
+                copy[k] = kaze_tensor_get(t, k);
+            }
+            owned[i] = copy;
+            bytes = (size_t)numel * sizeof(float);
+            type = 0;
+        } else {
+            if (!kaze_dtype_to_gguf(t->dtype, &type)) {
+                gguf_save_fail("save_gguf: dtype cannot be stored in GGUF",
+                               names[i]);
+                goto done;
+            }
+            if (!kaze_tensor_bytes_checked(t, &bytes) || bytes == 0u) {
+                gguf_save_fail("save_gguf: tensor byte count overflows", names[i]);
+                goto done;
+            }
+        }
+        sizes[i] = bytes;
+        types[i] = type;
+        header += 8u + (uint64_t)strlen(names[i]);
+        header += 4u + 8u * (uint64_t)t->rank + 4u + 8u;
+    }
+    data_off = gguf_align_up(header, KAZE_GGUF_DEFAULT_ALIGNMENT);
+    gguf_sort_str_indices(names, count, order);
+    cur = 0;
+    for (i = 0; i < count; i++) {
+        size_t k = order[i];
+        cur = gguf_align_up(cur, KAZE_GGUF_DEFAULT_ALIGNMENT);
+        offsets[k] = cur;
+        cur += (uint64_t)sizes[k];
+    }
+
+    {
+        size_t n = strlen(path) + 16u;
+        tmp = (char *)malloc(n);
+        if (tmp == NULL) {
+            gguf_save_fail("save_gguf: cannot allocate the temporary path", NULL);
+            goto done;
+        }
+        (void)snprintf(tmp, n, "%s.tmp", path);
+    }
+    fp = fopen(tmp, "wb");
+    if (fp == NULL) {
+        gguf_save_fail("save_gguf: cannot create the temporary file", path);
+        goto done;
+    }
+
+    if (!gguf_wr_u32(fp, KAZE_GGUF_MAGIC, &pos) ||
+        !gguf_wr_u32(fp, 3u, &pos) ||
+        !gguf_wr_u64(fp, (uint64_t)count, &pos) ||
+        !gguf_wr_u64(fp, (uint64_t)meta_count, &pos)) {
+        gguf_save_fail("save_gguf: header write failed", path);
+        goto done;
+    }
+    for (i = 0; i < meta_count; i++) {
+        if (!gguf_wr_str(fp, meta_keys[i], &pos) ||
+            !gguf_wr_u32(fp, KAZE_GGUF_STRING, &pos) ||
+            !gguf_wr_str(fp, meta_values[i], &pos)) {
+            gguf_save_fail("save_gguf: metadata write failed", path);
+            goto done;
+        }
+    }
+    for (i = 0; i < count; i++) {
+        size_t k = order[i];
+        const kaze_tensor_t *t = tensors[k];
+        if (!gguf_wr_str(fp, names[k], &pos) ||
+            !gguf_wr_u32(fp, (uint32_t)t->rank, &pos)) {
+            gguf_save_fail("save_gguf: tensor table write failed", path);
+            goto done;
+        }
+        for (j = 0; j < (size_t)t->rank; j++) {
+            uint64_t dim = (uint64_t)t->shape[(size_t)t->rank - 1u - j];
+            if (!gguf_wr_u64(fp, dim, &pos)) {
+                gguf_save_fail("save_gguf: tensor shape write failed", path);
+                goto done;
+            }
+        }
+        if (!gguf_wr_u32(fp, types[k], &pos) ||
+            !gguf_wr_u64(fp, offsets[k], &pos)) {
+            gguf_save_fail("save_gguf: tensor info write failed", path);
+            goto done;
+        }
+    }
+    while (pos < data_off) {
+        if (fputc(0, fp) == EOF) {
+            gguf_save_fail("save_gguf: padding write failed", path);
+            goto done;
+        }
+        pos++;
+    }
+    for (i = 0; i < count; i++) {
+        size_t k = order[i];
+        const kaze_tensor_t *t = tensors[k];
+        const void *data = owned[k] != NULL ? owned[k] : t->data;
+        uint64_t at = data_off + offsets[k];
+        if (at < pos) {
+            gguf_save_fail("save_gguf: tensor offsets overlap", path);
+            goto done;
+        }
+        while (pos < at) {
+            if (fputc(0, fp) == EOF) {
+                gguf_save_fail("save_gguf: alignment write failed", path);
+                goto done;
+            }
+            pos++;
+        }
+        if (!gguf_wr(fp, data, sizes[k], &pos)) {
+            gguf_save_fail("save_gguf: tensor data write failed", path);
+            goto done;
+        }
+    }
+    if (fflush(fp) != 0 || ferror(fp)) {
+        gguf_save_fail("save_gguf: flush failed", path);
+        goto done;
+    }
+    if (fclose(fp) != 0) {
+        fp = NULL;
+        gguf_save_fail("save_gguf: close failed", path);
+        goto done;
+    }
+    fp = NULL;
+    if (rename(tmp, path) != 0) {
+        gguf_save_fail("save_gguf: cannot rename the temporary file", path);
+        goto done;
+    }
+    ok = true;
+
+done:
+    if (fp != NULL) {
+        (void)fclose(fp);
+    }
+    if (tmp != NULL && !ok) {
+        (void)remove(tmp);
+    }
+    if (owned != NULL) {
+        for (i = 0; i < count; i++) {
+            free(owned[i]);
+        }
+    }
+    free(owned);
+    free(order);
+    free(offsets);
+    free(sizes);
+    free(types);
+    free(tmp);
+    return ok;
+}

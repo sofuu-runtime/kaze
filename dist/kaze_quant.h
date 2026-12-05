@@ -24,6 +24,9 @@ uint16_t kaze_f32_to_bf16(float f);
 
 /* GGUF ggml_type value -> Kaze dtype. Returns false for an unsupported type. */
 bool kaze_dtype_from_gguf(uint32_t ggml_type, kaze_dtype_t *out);
+/* Inverse mapping for the GGUF writer. Returns false for dtypes GGUF cannot
+ * carry (BOOL and the internal-only encodings). */
+bool kaze_dtype_to_gguf(kaze_dtype_t dtype, uint32_t *out);
 
 /* Dequantize a quantized/dense tensor into a fresh dense F32 arena tensor. */
 kaze_tensor_t *kaze_quant_dequant(kaze_arena_t *arena, const kaze_tensor_t *t);

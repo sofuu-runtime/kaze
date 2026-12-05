@@ -1,0 +1,33 @@
+use "../../lib/data.kaze"
+use "../../lib/nn.kaze"
+needs log, memory
+# tests/phase19/targets_gguf.kaze -- Plan 19 gate 19.10d/e .kaze surface.
+#
+# The gate writes /tmp/kaze-p19-targets.csv and .jsonl first.  This program
+# opens both through lib/data.kaze, checks the [B,2] targets, writes a GGUF
+# through save_weights and confirms the error slot is empty afterwards.
+
+action main() -> num:
+    let failures = 0
+    let d = csv_targets_open("/tmp/kaze-p19-targets.csv", 16, 2, 2, 2)
+    if next_batch(d):
+        let y = batch_y(d)
+        log.info(("csv rows=" + rows(d) + " width=" + label_width(d) + " y00=" + tensor_get(y, 0) + " y01=" + tensor_get(y, 1) + " y10=" + tensor_get(y, 2) + " y11=" + tensor_get(y, 3)))
+    else:
+        log.info(("csv error=" + error(d)))
+        failures += 1
+    close(d)
+    let j = jsonl_targets_open("/tmp/kaze-p19-targets.jsonl", 16, "x", "y")
+    if next_batch(j):
+        let jy = batch_y(j)
+        log.info(("jsonl rows=" + rows(j) + " width=" + label_width(j) + " y0=" + tensor_get(jy, 0) + " y2=" + tensor_get(jy, 2)))
+    else:
+        log.info(("jsonl error=" + error(j)))
+        failures += 1
+    close(j)
+    let w = param_tensor([1, 2, 3, 4, 5, 6], [2, 3])
+    let ok = save_weights("/tmp/kaze-p19-saved.gguf", ["w"], [w], ["kaze.plan", "general.name"], ["19.10d", "kaze-save"])
+    log.info(("save ok=" + ok + " error=" + weights_error()))
+    if not ok:
+        failures += 1
+    return failures

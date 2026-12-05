@@ -103,6 +103,14 @@ static uint32_t ds_pcg32_below(ds_pcg32_t *r, uint32_t bound)
     }
 }
 
+/* Small growable byte buffer for one JSON string at a time. The handle owns
+ * two: one for member names (key_buf) and one for the field value. */
+typedef struct ds_sbuf_t {
+    char *data;
+    size_t cap;
+    size_t len;
+} ds_sbuf_t;
+
 /* ------------------------------------------------------------------------- */
 /* Handle                                                                     */
 /* ------------------------------------------------------------------------- */
@@ -175,6 +183,10 @@ struct kaze_dataset_t {
     int32_t *line_off;
     int32_t line_count;
     int32_t line_off_cap;
+
+    /* JSONL -> targets */
+    char *label_field;          /* the record member holding the label array */
+    ds_sbuf_t jkey;             /* member-name scratch for target parsing */
 
     /* JSONL -> tokens */
     char *gguf_path;
@@ -696,9 +708,14 @@ static int ds_csv_read_row(kaze_dataset_t *d, float *row)
                               (size_t)d->csv_rec.flen[i]);
     }
     if (d->label_col >= 0) {
-        int32_t k = d->label_col;
-        row[d->feature_cols] = ds_csv_float(d->csv_rec.text + d->csv_rec.off[k],
-                                            (size_t)d->csv_rec.flen[k]);
+        int32_t k = 0;
+        while (k < d->label_width) {
+            int32_t col = d->label_col + k;
+            row[d->feature_cols + k] =
+                ds_csv_float(d->csv_rec.text + d->csv_rec.off[col],
+                             (size_t)d->csv_rec.flen[col]);
+            k += 1;
+        }
     } else {
         int32_t k = d->ncols - 1;
         int64_t cls = 0;
@@ -793,7 +810,10 @@ static bool ds_csv_next_batch(kaze_dataset_t *d)
         xrow = (float *)d->x->data + (size_t)rows * (size_t)d->feature_cols;
         memcpy(xrow, d->take_row, (size_t)d->feature_cols * sizeof(float));
         if (d->label_col >= 0) {
-            ((float *)d->y->data)[rows] = d->take_row[d->feature_cols];
+            float *yrow = (float *)d->y->data +
+                          (size_t)rows * (size_t)d->label_width;
+            memcpy(yrow, d->take_row + d->feature_cols,
+                   (size_t)d->label_width * sizeof(float));
         } else {
             float *yrow = (float *)d->y->data +
                           (size_t)rows * (size_t)d->label_width;
@@ -1297,14 +1317,6 @@ static bool ds_jsonl_next_batch(kaze_dataset_t *d)
 /* JSONL -> token windows                                                     */
 /* ------------------------------------------------------------------------- */
 
-/* Small growable byte buffer for one JSON string at a time. The handle owns
- * two: one for member names (key_buf) and one for the field value. */
-typedef struct ds_sbuf_t {
-    char *data;
-    size_t cap;
-    size_t len;
-} ds_sbuf_t;
-
 static bool ds_sbuf_reserve(ds_sbuf_t *s, size_t need)
 {
     size_t cap = s->cap == 0u ? 64u : s->cap;
@@ -1634,6 +1646,184 @@ static int ds_json_field_string(const char *json, const char *key,
         ds_err(err, errcap, "malformed JSON: expected ',' or '}'");
         return -1;
     }
+}
+
+/* 1 = key found and its array of numbers parsed into out, 0 = key absent,
+ * -1 = malformed JSON or a non-numeric element, -2 = key present but not an
+ * array, -3 = a name/value is too long or the array has more than cap elements. */
+static int ds_json_field_numbers(const char *json, const char *key,
+                                 ds_sbuf_t *keybuf, float *out, int32_t cap,
+                                 int32_t *count, char *err, size_t errcap)
+{
+    const char *p = json;
+    size_t key_len = strlen(key);
+
+    *count = 0;
+    ds_json_ws(&p);
+    if (*p != '{') {
+        ds_err(err, errcap, "record is not a JSON object");
+        return -1;
+    }
+    p++;
+    ds_json_ws(&p);
+    if (*p == '}') {
+        return 0;
+    }
+    for (;;) {
+        bool matches;
+        ds_json_ws(&p);
+        if (*p != '"') {
+            ds_err(err, errcap, "malformed JSON: expected a member name");
+            return -1;
+        }
+        if (!ds_json_read_string(&p, keybuf)) {
+            ds_err(err, errcap,
+                   "member name is not valid JSON (longer than %u bytes, or a bad escape)",
+                   (unsigned)DS_MAX_FIELD_BYTES);
+            return -3;
+        }
+        matches = keybuf->len == key_len && memcmp(keybuf->data, key, key_len) == 0;
+        ds_json_ws(&p);
+        if (*p != ':') {
+            ds_err(err, errcap, "malformed JSON: expected ':' after a member name");
+            return -1;
+        }
+        p++;
+        ds_json_ws(&p);
+        if (matches) {
+            int32_t n = 0;
+            if (*p != '[') {
+                ds_err(err, errcap, "field '%s' is not an array of numbers", key);
+                return -2;
+            }
+            p++;
+            ds_json_ws(&p);
+            if (*p == ']') {
+                return 1;
+            }
+            for (;;) {
+                char *end = NULL;
+                double v;
+                ds_json_ws(&p);
+                v = strtod(p, &end);
+                if (end == p) {
+                    ds_err(err, errcap,
+                           "field '%s' contains a non-numeric array element", key);
+                    return -1;
+                }
+                if (n >= cap) {
+                    ds_err(err, errcap,
+                           "field '%s' has more than %" PRId32 " values", key, cap);
+                    return -3;
+                }
+                out[n++] = (float)v;
+                p = end;
+                ds_json_ws(&p);
+                if (*p == ',') {
+                    p++;
+                    continue;
+                }
+                if (*p == ']') {
+                    p++;
+                    break;
+                }
+                ds_err(err, errcap,
+                       "malformed array in field '%s': expected ',' or ']'", key);
+                return -1;
+            }
+            *count = n;
+            return 1;
+        }
+        if (!ds_json_skip_value(&p)) {
+            ds_err(err, errcap, "malformed JSON: cannot skip the value of a member");
+            return -1;
+        }
+        ds_json_ws(&p);
+        if (*p == ',') {
+            p++;
+            continue;
+        }
+        if (*p == '}') {
+            return 0;
+        }
+        ds_err(err, errcap, "malformed JSON: expected ',' or '}'");
+        return -1;
+    }
+}
+
+/* One batch of [B,F] features and [B,L] numeric targets from a JSONL file.
+ * Every record must carry both arrays with exactly the lengths the first
+ * record established. */
+static bool ds_jsonl_targets_next_batch(kaze_dataset_t *d)
+{
+    int64_t shape[2];
+    int32_t rows = 0;
+
+    kaze_arena_reset(&d->arena);
+    d->x = NULL;
+    d->y = NULL;
+    d->rows_in_batch = 0;
+    shape[0] = d->batch_size;
+    shape[1] = d->feature_cols;
+    if (!ds_tensor_f32(&d->arena, 2, shape, &d->x, d->error, sizeof d->error)) {
+        return false;
+    }
+    shape[1] = d->label_width;
+    if (!ds_tensor_f32(&d->arena, 2, shape, &d->y, d->error, sizeof d->error)) {
+        return false;
+    }
+    d->linebuf_len = 0u;
+    while (rows < d->batch_size) {
+        const char *line = NULL;
+        float *xrow = (float *)d->x->data +
+                      (size_t)rows * (size_t)d->feature_cols;
+        float *yrow = (float *)d->y->data +
+                      (size_t)rows * (size_t)d->label_width;
+        int32_t nf = 0, nl = 0;
+        int r = ds_jsonl_read_line(d, &line);
+        int fr, lr;
+        if (r < 0) {
+            return false;
+        }
+        if (r == 0) {
+            break;
+        }
+        fr = ds_json_field_numbers(line, d->field, &d->jkey, xrow,
+                                   d->feature_cols, &nf, d->error,
+                                   sizeof d->error);
+        if (fr != 1 || nf != d->feature_cols) {
+            if (fr == 1 || fr == 0) {
+                ds_err(d->error, sizeof d->error,
+                       "jsonl targets: record %" PRId64
+                       " does not carry %" PRId32 " feature values in '%s'",
+                       d->records_seen + rows, d->feature_cols, d->field);
+            }
+            return false;
+        }
+        lr = ds_json_field_numbers(line, d->label_field, &d->jkey, yrow,
+                                   d->label_width, &nl, d->error,
+                                   sizeof d->error);
+        if (lr != 1 || nl != d->label_width) {
+            if (lr == 1 || lr == 0) {
+                ds_err(d->error, sizeof d->error,
+                       "jsonl targets: record %" PRId64
+                       " does not carry %" PRId32 " target values in '%s'",
+                       d->records_seen + rows, d->label_width, d->label_field);
+            }
+            return false;
+        }
+        rows++;
+    }
+    d->records_seen += rows;
+    d->rows_in_batch = rows;
+    if (rows == 0) {
+        d->x = NULL;
+        d->y = NULL;
+        return false;
+    }
+    ds_tensor_trim_rows(d->x, rows);
+    ds_tensor_trim_rows(d->y, rows);
+    return true;
 }
 
 static bool ds_jtok_reserve(kaze_dataset_t *d, int32_t need)
@@ -2311,6 +2501,8 @@ static void ds_free_fields(kaze_dataset_t *d)
     free(d->line_off);
     free(d->gguf_path);
     free(d->field);
+    free(d->label_field);
+    free(d->jkey.data);
     free(d->field_buf);
     free(d->key_buf);
     free(d->tokq);
@@ -2350,6 +2542,8 @@ bool dataset_next_batch(kaze_dataset_t *d)
         return ds_tokens_next_batch(d);
     case KAZE_DATASET_JSONL:
         return ds_jsonl_next_batch(d);
+    case KAZE_DATASET_JSONL_TARGETS:
+        return ds_jsonl_targets_next_batch(d);
     case KAZE_DATASET_JSONL_TOKENS:
         return ds_jtok_next_batch(d);
     case KAZE_DATASET_IMAGES:
@@ -2412,6 +2606,8 @@ bool dataset_reset(kaze_dataset_t *d, uint64_t seed)
         ds_tokens_new_epoch(d);
         return true;
     case KAZE_DATASET_JSONL:
+        return ds_jsonl_rewind(d);
+    case KAZE_DATASET_JSONL_TARGETS:
         return ds_jsonl_rewind(d);
     case KAZE_DATASET_JSONL_TOKENS:
         return ds_jtok_rewind(d);
@@ -2498,8 +2694,9 @@ const char *dataset_error(const kaze_dataset_t *d)
 /* CSV open                                                                   */
 /* ------------------------------------------------------------------------- */
 
-kaze_dataset_t *dataset_csv_open(const char *path, int32_t batch_size,
-                                 int32_t feature_cols, int32_t label_col)
+static kaze_dataset_t *ds_csv_open_impl(const char *path, int32_t batch_size,
+                                        int32_t feature_cols, int32_t label_col,
+                                        int32_t label_width)
 {
     kaze_dataset_t *d;
     int32_t ncols;
@@ -2512,6 +2709,12 @@ kaze_dataset_t *dataset_csv_open(const char *path, int32_t batch_size,
         g_open_error[0] = '\0';
         ds_err(g_open_error, sizeof g_open_error,
                "csv: batch_size and feature_cols must be >= 1");
+        return NULL;
+    }
+    if (label_col >= 0 && label_width < 1) {
+        g_open_error[0] = '\0';
+        ds_err(g_open_error, sizeof g_open_error,
+               "csv: a numeric target needs at least one label column");
         return NULL;
     }
     d = ds_alloc(KAZE_DATASET_CSV, path);
@@ -2560,6 +2763,16 @@ kaze_dataset_t *dataset_csv_open(const char *path, int32_t batch_size,
         free(d);
         return NULL;
     }
+    if (label_col >= 0 && (int64_t)label_col + label_width > (int64_t)ncols) {
+        ds_err(g_open_error, sizeof g_open_error,
+               "csv: %" PRId32 " target columns starting at %" PRId32
+               " need %" PRId32 " columns, but %s has %" PRId32,
+               label_width, label_col,
+               (int32_t)((int64_t)label_col + label_width), path, ncols);
+        ds_free_fields(d);
+        free(d);
+        return NULL;
+    }
     if (label_col < 0 && ncols < 2) {
         ds_err(g_open_error, sizeof g_open_error,
                "csv: %s has no room for a class column", path);
@@ -2572,7 +2785,7 @@ kaze_dataset_t *dataset_csv_open(const char *path, int32_t batch_size,
     d->batch_size = batch_size;
     d->feature_cols = feature_cols;
     d->label_col = label_col;
-    d->label_width = label_col >= 0 ? 1 : 0;
+    d->label_width = label_col >= 0 ? label_width : 0;
 
     /* One prescan pass: validate every record, count rows, size the one-hot. */
     if (!ds_csv_rewind(d)) {
@@ -2630,7 +2843,7 @@ kaze_dataset_t *dataset_csv_open(const char *path, int32_t batch_size,
         d->label_width = (int32_t)(max_class + 1);
     }
 
-    stride = (size_t)feature_cols + 1u;
+    stride = (size_t)feature_cols + (label_col >= 0 ? (size_t)label_width : 1u);
     slots = batch_size * 4;
     if (slots < DS_SHUFFLE_MIN_SLOTS) {
         slots = DS_SHUFFLE_MIN_SLOTS;
@@ -2657,6 +2870,27 @@ kaze_dataset_t *dataset_csv_open(const char *path, int32_t batch_size,
         return NULL;
     }
     return d;
+}
+
+kaze_dataset_t *dataset_csv_open(const char *path, int32_t batch_size,
+                                 int32_t feature_cols, int32_t label_col)
+{
+    return ds_csv_open_impl(path, batch_size, feature_cols, label_col, 1);
+}
+
+kaze_dataset_t *dataset_csv_targets_open(const char *path, int32_t batch_size,
+                                         int32_t feature_cols,
+                                         int32_t first_label_col,
+                                         int32_t label_cols)
+{
+    if (first_label_col < 0) {
+        g_open_error[0] = '\0';
+        ds_err(g_open_error, sizeof g_open_error,
+               "csv targets: the first label column must be >= 0");
+        return NULL;
+    }
+    return ds_csv_open_impl(path, batch_size, feature_cols, first_label_col,
+                            label_cols);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2850,6 +3084,124 @@ kaze_dataset_t *dataset_jsonl_open(const char *path, int32_t batch)
     return d;
 }
 
+
+/* ------------------------------------------------------------------------- */
+/* JSONL -> targets open                                                      */
+/* ------------------------------------------------------------------------- */
+
+kaze_dataset_t *dataset_jsonl_targets_open(const char *path, int32_t batch,
+                                           const char *features_field,
+                                           const char *labels_field)
+{
+    kaze_dataset_t *d;
+    int32_t width = 0, targets = 0;
+    int64_t rows = 0;
+    float scratch[4096];
+
+    if (batch < 1 || features_field == NULL || features_field[0] == '\0' ||
+        labels_field == NULL || labels_field[0] == '\0') {
+        g_open_error[0] = '\0';
+        ds_err(g_open_error, sizeof g_open_error,
+               "jsonl targets: batch and both field names must be non-empty");
+        return NULL;
+    }
+    d = ds_alloc(KAZE_DATASET_JSONL_TARGETS, path);
+    if (d == NULL) {
+        return NULL;
+    }
+    d->fp = fopen(path, "rb");
+    if (d->fp == NULL) {
+        ds_err(g_open_error, sizeof g_open_error,
+               "jsonl targets: cannot open %s: %s", path, ds_strerror(errno));
+        ds_free_fields(d);
+        free(d);
+        return NULL;
+    }
+    d->field = (char *)malloc(strlen(features_field) + 1u);
+    d->label_field = (char *)malloc(strlen(labels_field) + 1u);
+    d->line_off_cap = batch;
+    d->line_off = (int32_t *)malloc((size_t)batch * sizeof(int32_t));
+    if (d->field == NULL || d->label_field == NULL || d->line_off == NULL) {
+        ds_err(g_open_error, sizeof g_open_error,
+               "jsonl targets: cannot allocate the parser");
+        ds_free_fields(d);
+        free(d);
+        return NULL;
+    }
+    memcpy(d->field, features_field, strlen(features_field) + 1u);
+    memcpy(d->label_field, labels_field, strlen(labels_field) + 1u);
+
+    /* One validating pass fixes the widths from the first record and rejects a
+     * file whose later records disagree before any batch is produced. */
+    for (;;) {
+        const char *line = NULL;
+        int32_t nf = 0, nl = 0;
+        int r = ds_jsonl_read_line(d, &line);
+        if (r < 0) {
+            ds_err(g_open_error, sizeof g_open_error, "jsonl targets: %s: %s",
+                   path, d->error);
+            ds_free_fields(d);
+            free(d);
+            return NULL;
+        }
+        if (r == 0) {
+            break;
+        }
+        if (ds_json_field_numbers(line, d->field, &d->jkey, scratch, 4096, &nf,
+                                  d->error, sizeof d->error) != 1 || nf < 1) {
+            ds_err(g_open_error, sizeof g_open_error,
+                   "jsonl targets: %s record %" PRId64 ": %s", path, rows,
+                   d->error[0] != '\0' ? d->error
+                                       : "the feature field is missing");
+            ds_free_fields(d);
+            free(d);
+            return NULL;
+        }
+        if (ds_json_field_numbers(line, d->label_field, &d->jkey, scratch, 4096,
+                                  &nl, d->error, sizeof d->error) != 1 || nl < 1) {
+            ds_err(g_open_error, sizeof g_open_error,
+                   "jsonl targets: %s record %" PRId64 ": %s", path, rows,
+                   d->error[0] != '\0' ? d->error
+                                       : "the label field is missing");
+            ds_free_fields(d);
+            free(d);
+            return NULL;
+        }
+        if (rows == 0) {
+            width = nf;
+            targets = nl;
+        } else if (nf != width || nl != targets) {
+            ds_err(g_open_error, sizeof g_open_error,
+                   "jsonl targets: %s record %" PRId64 " has %" PRId32
+                   " features and %" PRId32 " targets, the first record had %"
+                   PRId32 " and %" PRId32,
+                   path, rows, nf, nl, width, targets);
+            ds_free_fields(d);
+            free(d);
+            return NULL;
+        }
+        rows++;
+    }
+    if (rows == 0) {
+        ds_err(g_open_error, sizeof g_open_error,
+               "jsonl targets: %s has no records", path);
+        ds_free_fields(d);
+        free(d);
+        return NULL;
+    }
+    d->feature_cols = width;
+    d->label_width = targets;
+    d->batch_size = batch;
+    d->num_records = rows;
+    if (!ds_jsonl_rewind(d)) {
+        ds_err(g_open_error, sizeof g_open_error, "jsonl targets: %s: %s", path,
+               d->error);
+        ds_free_fields(d);
+        free(d);
+        return NULL;
+    }
+    return d;
+}
 
 /* ------------------------------------------------------------------------- */
 /* JSONL -> token windows open                                                */

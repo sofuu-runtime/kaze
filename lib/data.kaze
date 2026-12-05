@@ -2,11 +2,19 @@ needs memory
 action csv_open(path: text, batch: num, features: num, label: num) -> num:
     return dataset_csv_open(path, batch, features, label)
 
+# Numeric multi-target CSV: y is [B, label_cols] from consecutive columns.
+action csv_targets_open(path: text, batch: num, features: num, first_label: num, label_cols: num) -> num:
+    return dataset_csv_targets_open(path, batch, features, first_label, label_cols)
+
 action tokens_open(path: text, batch: num, seq: num, width: num) -> num:
     return dataset_tokens_open(path, batch, seq, width)
 
 action jsonl_open(path: text, batch: num) -> num:
     return dataset_jsonl_open(path, batch)
+
+# JSONL objects whose named members are numeric arrays: x [B,F], y [B,L].
+action jsonl_targets_open(path: text, batch: num, features_field: text, labels_field: text) -> num:
+    return dataset_jsonl_targets_open(path, batch, features_field, labels_field)
 
 action jsonl_tokens_open(path: text, gguf_path: text, batch: num, seq: num, field: text) -> num:
     return dataset_jsonl_tokens_open(path, gguf_path, batch, seq, field)
@@ -64,6 +72,14 @@ action load_checkpoint(path: text, name: text):
 
 action checkpoint_error() -> text:
     return safetensors_error()
+
+# GGUF v3 writer: names/tensors are parallel lists, metadata is two parallel
+# string lists.  Data is 32-byte aligned and the file is renamed on success.
+action save_weights(path: text, names: list, tensors: list, meta_keys: list, meta_values: list) -> bool:
+    return save_gguf(path, names, tensors, meta_keys, meta_values)
+
+action weights_error() -> text:
+    return gguf_save_error()
 
 # ── Plan 19.11: ModelState checkpoints ─────────────────────────────────
 # ModelState lives in lib/nn.kaze; its layout is documented there.  Save/load

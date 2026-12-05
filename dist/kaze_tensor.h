@@ -193,6 +193,16 @@ size_t kaze_gguf_meta_count(const kaze_gguf_t *g);
 const char *kaze_gguf_meta_key(const kaze_gguf_t *g, size_t index);
 bool kaze_gguf_meta_i64(const kaze_gguf_t *g, const char *key, int64_t *out);
 bool kaze_gguf_meta_f32(const kaze_gguf_t *g, const char *key, float *out);
+
+/* Write a GGUF v3 file atomically: tensor data is 32-byte aligned and the
+ * temporary file is renamed over the destination only on success. Metadata is
+ * written as string key/value pairs. kaze_gguf_save_error explains a failure. */
+bool kaze_gguf_save(const char *path,
+                    const char *const *names,
+                    const kaze_tensor_t *const *tensors, size_t count,
+                    const char *const *meta_keys,
+                    const char *const *meta_values, size_t meta_count);
+const char *kaze_gguf_save_error(void);
 bool kaze_gguf_meta_str(const kaze_gguf_t *g, const char *key, const char **out);
 bool kaze_gguf_meta_bool(const kaze_gguf_t *g, const char *key, bool *out);
 /* String-array metadata (tokenizer vocab/merges/token types). */

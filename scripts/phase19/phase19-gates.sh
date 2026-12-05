@@ -762,6 +762,165 @@ else
     printf '%-34s SKIP  (extra ML parity harness missing)\n' '19.10c extra ML parity'; SKIP=$((SKIP + 1))
 fi
 
+# --- 19.10d numeric multi-target CSV/JSONL and the GGUF writer -------------
+if [ -f tests/phase19/test_targets_199.c ] && [ -f tests/phase19/test_gguf_save_199.c ]; then
+    cat > "$WORK/targets1910.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+"$CC" -std=c99 -Wall -Wextra -Werror -I dist \
+    tests/phase19/test_targets_199.c dist/kaze_dataset.c dist/kaze_image.c \
+    dist/kaze_tokenizer.c dist/kaze_tensor.c dist/kaze_quant.c dist/kaze_gguf.c \
+    dist/kaze_rt.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c -lm \
+    -o "$WORK/test_targets_199"
+"$CC" -std=c99 -Wall -Wextra -Werror -I dist \
+    tests/phase19/test_gguf_save_199.c dist/kaze_tensor.c dist/kaze_quant.c \
+    dist/kaze_gguf.c dist/kaze_rt.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c -lm \
+    -o "$WORK/test_gguf_save_199"
+python3 - "$WORK" <<'PY'
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+work = Path(sys.argv[1])
+targets = work / "test_targets_199"
+gguf = work / "test_gguf_save_199"
+
+
+def run(binary, *args):
+    r = subprocess.run([str(binary)] + [str(a) for a in args],
+                       capture_output=True, text=True)
+    return r
+
+
+def fail(msg):
+    print("FAIL " + msg)
+    sys.exit(1)
+
+
+csv = work / "targets.csv"
+csv.write_text("x1,x2,y1,y2\n0,0,1,0\n1,0,0,1\n0,1,0,1\n1,1,1,0\n")
+r = run(targets, "csv", csv)
+if r.returncode != 0:
+    fail("csv targets: " + r.stderr.strip())
+lines = r.stdout.splitlines()
+if lines[0] != "csv records=4 width=2":
+    fail("csv header line %r" % lines[0])
+rows = sorted(tuple(float(v) for v in ln.split()[2:])
+              for ln in lines if " row " in ln)
+want = sorted([(0, 0, 1, 0), (1, 0, 0, 1), (0, 1, 0, 1), (1, 1, 1, 0)])
+if rows != want:
+    fail("csv rows %r != %r" % (rows, want))
+if "csv batches=1" not in lines:
+    fail("csv did not produce one batch: %r" % lines)
+
+bad = work / "bad.csv"
+bad.write_text("x1,x2,y\n0,0,1\n")
+r = run(targets, "bad-csv", bad)
+if r.returncode != 0 or "target columns" not in r.stdout:
+    fail("bad csv was not refused: %r %r" % (r.stdout, r.stderr))
+
+jsonl = work / "targets.jsonl"
+jsonl.write_text('{"x":[0,0],"y":[1,0]}\n'
+                 '{"x":[1,0],"y":[0,1]}\n'
+                 '{"x":[0,1],"y":[0,1]}\n'
+                 '{"x":[1,1],"y":[1,0]}\n')
+r = run(targets, "jsonl", jsonl)
+if r.returncode != 0:
+    fail("jsonl targets: " + r.stderr.strip())
+lines = r.stdout.splitlines()
+if lines[0] != "jsonl records=4 width=2":
+    fail("jsonl header line %r" % lines[0])
+rows = [tuple(float(v) for v in ln.split()[2:])
+        for ln in lines if " row " in ln]
+want = [(0, 0, 1, 0), (1, 0, 0, 1), (0, 1, 0, 1), (1, 1, 1, 0)]
+if rows != want:
+    fail("jsonl rows %r != %r" % (rows, want))
+
+badj = work / "bad.jsonl"
+badj.write_text('{"x":[0,0],"y":[1,0]}\n{"x":[1,0],"y":[1]}\n')
+r = run(targets, "bad-jsonl", badj)
+if r.returncode != 0 or "targets" not in r.stdout:
+    fail("bad jsonl was not refused: %r %r" % (r.stdout, r.stderr))
+
+path = work / "round.gguf"
+r = run(gguf, "roundtrip", path)
+if r.returncode != 0:
+    fail("gguf roundtrip: " + r.stderr.strip())
+lines = r.stdout.splitlines()
+if lines[0] != "tensors=3 meta=2 name=kaze-test plan=19.10e":
+    fail("gguf table line %r" % lines[0])
+by_name = {ln.split()[0]: ln for ln in lines[1:]}
+if by_name["two.three"] != ("two.three rank=2 dims 2 3 values "
+                            "0 0.25 0.5 0.75 1 1.25"):
+    fail("f32 tensor %r" % by_name["two.three"])
+if by_name["half"] != "half rank=1 dims 4 values 1.5 2.5 3.5 4.5":
+    fail("f16 tensor %r" % by_name["half"])
+if by_name["brain"] != ("brain rank=2 dims 2 2 values "
+                        "0.125 10.125 20.125 30.125"):
+    fail("bf16 tensor %r" % by_name["brain"])
+
+raw = path.read_bytes()
+magic, version, ntensors, nkv = struct.unpack_from("<IIQQ", raw, 0)
+if magic != 0x46554747 or version != 3 or ntensors != 3 or nkv != 2:
+    fail("gguf header %r" % ((magic, version, ntensors, nkv),))
+pos = 24
+keys = []
+for _ in range(nkv):
+    n = struct.unpack_from("<Q", raw, pos)[0]; pos += 8
+    keys.append(raw[pos:pos + n].decode()); pos += n
+    typ = struct.unpack_from("<I", raw, pos)[0]; pos += 4
+    assert typ == 8
+    n = struct.unpack_from("<Q", raw, pos)[0]; pos += 8
+    pos += n
+infos = []
+for _ in range(ntensors):
+    n = struct.unpack_from("<Q", raw, pos)[0]; pos += 8
+    name = raw[pos:pos + n].decode(); pos += n
+    nd = struct.unpack_from("<I", raw, pos)[0]; pos += 4
+    dims = struct.unpack_from("<" + "Q" * nd, raw, pos); pos += 8 * nd
+    typ, off = struct.unpack_from("<IQ", raw, pos); pos += 12
+    infos.append((name, dims, typ, off))
+if [i[0] for i in infos] != sorted(i[0] for i in infos):
+    fail("tensor infos are not sorted: %r" % [i[0] for i in infos])
+data_start = (pos + 31) // 32 * 32
+for name, dims, typ, off in infos:
+    if off % 32 or (data_start + off) % 32:
+        fail("tensor %s is not 32-byte aligned" % name)
+first = min(infos, key=lambda i: i[3])
+if first[0] != "brain" or first[3] != 0:
+    fail("the sorted tensor table does not start with brain at offset 0")
+if raw[data_start:data_start + 2] != struct.pack("<f", 0.125)[2:4]:
+    fail("first tensor data does not start at its offset")
+
+r = run(gguf, "badname", work / "badname.gguf")
+if r.returncode != 0 or "ok=0" not in r.stdout or "empty" not in r.stdout:
+    fail("empty tensor name was not refused: %r %r" % (r.stdout, r.stderr))
+
+r = run(gguf, "overwrite", path)
+if r.returncode != 0 or "name=kaze-test" not in r.stdout:
+    fail("overwrite failed: %r %r" % (r.stdout, r.stderr))
+if (work / "round.gguf.tmp").exists():
+    fail("the temporary GGUF was left behind")
+
+kaze = subprocess.run([str(Path("bin/kaze")), "run",
+                       "tests/phase19/targets_gguf.kaze"],
+                      cwd=str(Path.cwd()), capture_output=True, text=True)
+if kaze.returncode != 0:
+    fail("kaze targets: " + (kaze.stdout + kaze.stderr).strip())
+out = kaze.stdout
+for needle in ("csv rows=4 width=2", "jsonl rows=4 width=2",
+               "save ok=true error="):
+    if needle not in out:
+        fail("kaze surface missing %r in %r" % (needle, out))
+print("PASS multi-target CSV/JSONL and GGUF v3 round trip")
+PY
+EOS
+    run '19.10d targets + GGUF writer' env ROOT="$ROOT" WORK="$WORK" CC="$CC" bash "$WORK/targets1910.sh"
+else
+    printf '%-34s SKIP  (target or GGUF harness missing)\n' '19.10d targets + GGUF writer'; SKIP=$((SKIP + 1))
+fi
+
 # --- 19.11 ModelState registry, for-batch loops, stateful layers -----------
 if [ -f tests/phase19/model_registry.kaze ] && [ -f tests/phase19/for_batch_train.kaze ] && [ -f tests/phase19/stateful_layers.kaze ]; then
     cat > "$WORK/model1911.sh" <<'EOS'
