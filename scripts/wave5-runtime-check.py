@@ -94,7 +94,7 @@ int main(void) {
     _exit(bad);
 }
 '''
-x, detail = build_and_run("tensor", ["kaze_tensor.c", "kaze_quant.c", "kaze_gemm_avx2.c", "kaze_rt.c"], TENSOR_PROBE)
+x, detail = build_and_run("tensor", ["kaze_tensor.c", "kaze_gpu.c", "kaze_quant.c", "kaze_gemm_avx2.c", "kaze_rt.c"], TENSOR_PROBE)
 expect("RT-F-12 checked tensor sizes", x is not None and x.returncode == 0, detail)
 
 # ---------------------------------------------------------------- RT-F-13 ---
@@ -139,7 +139,7 @@ with open(deep, "wb") as f:
     f.write(gguf(300))
 with open(shallow, "wb") as f:
     f.write(gguf(4))
-x, detail = build_and_run("gguf", ["kaze_gguf.c", "kaze_quant.c", "kaze_gemm_avx2.c", "kaze_tensor.c", "kaze_rt.c"], GGUF_PROBE)
+x, detail = build_and_run("gguf", ["kaze_gguf.c", "kaze_quant.c", "kaze_gemm_avx2.c", "kaze_tensor.c", "kaze_gpu.c", "kaze_rt.c"], GGUF_PROBE)
 ok = x is not None and x.returncode == 0 and \
      run([os.path.join(TMP, "gguf"), deep, shallow], timeout=30).returncode == 0
 # build_and_run runs with no argv, which exits 2 by design; run it properly.

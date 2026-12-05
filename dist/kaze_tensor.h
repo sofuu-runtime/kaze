@@ -355,7 +355,9 @@ typedef enum kaze_tape_op_t {
     KAZE_TAPE_CONV1D,
     KAZE_TAPE_CONV_TRANSPOSE2D,
     KAZE_TAPE_MATMUL_T,
-    KAZE_TAPE_SLICE_LAST
+    KAZE_TAPE_SLICE_LAST,
+    /* Plan 19.9: low-precision round trip and mixed-precision state. */
+    KAZE_TAPE_CAST
 } kaze_tape_op_t;
 
 kaze_tape_t *kaze_tape_new(kaze_arena_t *arena);
@@ -478,6 +480,20 @@ bool kaze_opt_adamw(kaze_tensor_t *leaf, const kaze_tensor_t *grad,
                     kaze_tensor_t *m, kaze_tensor_t *v, float lr,
                     float beta1, float beta2, float eps,
                     float weight_decay, int64_t step);
+/* Plan 19.9: mixed-precision AdamW.  The master weights, moments and gradient
+ * are F32; the low-precision parameter is written from the master after a
+ * finite check.  A non-finite unscaled gradient skips the step and returns
+ * false, so an overflowing loss scale never halts training. */
+bool kaze_opt_adamw_amp(kaze_tensor_t *master, kaze_tensor_t *param_lowp,
+                        const kaze_tensor_t *grad_lowp,
+                        kaze_tensor_t *m, kaze_tensor_t *v,
+                        float loss_scale, float lr, float beta1, float beta2,
+                        float eps, float weight_decay, int64_t step);
+/* Gradient accumulation buffers: in-place zero/add/scale in the parameter
+ * arena, so micro-batches never allocate a fresh gradient tensor. */
+bool kaze_grad_accum_zero(kaze_tensor_t *acc);
+bool kaze_grad_accum_add(kaze_tensor_t *acc, const kaze_tensor_t *grad);
+bool kaze_grad_accum_scale(kaze_tensor_t *acc, float inv_steps);
 
 /* ------------------------------------------------------------------------- */
 /* Benchmark hooks (the Phase 12 gates measure these)                         */
@@ -541,6 +557,9 @@ kaze_tensor_t *kaze_tape_rope(kaze_tape_t *tape, kaze_arena_t *arena,
 kaze_tensor_t *kaze_tape_slice_last(kaze_tape_t *tape, kaze_arena_t *arena,
                                     const kaze_tensor_t *x, int64_t start,
                                     int64_t len);
+/* Plan 19.9: differentiable dtype cast (f32 <-> f16/bf16). */
+kaze_tensor_t *kaze_tape_cast(kaze_tape_t *tape, kaze_arena_t *arena,
+                              const kaze_tensor_t *x, int32_t dtype);
 kaze_tensor_t *kaze_tape_masked_fill(kaze_tape_t *tape, kaze_arena_t *arena,
                                      const kaze_tensor_t *x,
                                      const kaze_tensor_t *mask, float value);

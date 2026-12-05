@@ -262,7 +262,7 @@ if [ -f tests/phase19/test_gemm_avx2.c ]; then
     cat > "$WORK/avx2.sh" <<'EOS'
 set -eu
 cd "$ROOT"
-SRC="tests/phase19/test_gemm_avx2.c dist/kaze_tensor.c dist/kaze_gemm_avx2.c dist/kaze_quant.c dist/kaze_gguf.c dist/kaze_rt.c"
+SRC="tests/phase19/test_gemm_avx2.c dist/kaze_tensor.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c dist/kaze_quant.c dist/kaze_gguf.c dist/kaze_rt.c"
 $CC -std=c99 -Wall -Wextra -Werror -I dist $SRC -lm -lpthread -o "$WORK/tavx"
 "$WORK/tavx"
 # An x86_64 build executes the real intrinsics; macOS runs it under Rosetta.
@@ -416,6 +416,89 @@ EOS
     run '19.8 attention + recurrent training' env ROOT="$ROOT" WORK="$WORK" CC="$CC" bash "$WORK/nn198.sh"
 else
     printf '%-34s SKIP  (19.8 training fixtures missing)\n' '19.8 attention + recurrent training'; SKIP=$((SKIP + 1))
+fi
+
+# --- 19.9 full-graph GPU, strict dispatch, bf16 AMP and accumulation ------
+if [ -f tests/phase19/test_gpu_hooks_199.c ] && [ -f tests/phase19/amp_accum.kaze ] && [ -f tests/phase19/full_graph_199.kaze ]; then
+    cat > "$WORK/hooks199.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+"$CC" -std=c99 -Wall -Wextra -Werror -I dist \
+    tests/phase19/test_gpu_hooks_199.c dist/kaze_tensor.c dist/kaze_rt.c \
+    dist/kaze_quant.c dist/kaze_gguf.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c \
+    -lm -lpthread -o "$WORK/gpu_hooks_199"
+"$WORK/gpu_hooks_199"
+graph=$(./bin/kaze run tests/phase19/full_graph_199.kaze 2>&1)
+printf '%s\n' "$graph" | tail -2
+python3 - "$graph" <<'PY'
+import re, sys
+m = re.search(r"fullgraph first=([-\d.eE+]+) last=([-\d.eE+]+) steps=([0-9]+)", sys.argv[1])
+assert m, "full_graph_199 produced no loss line"
+f, l, s = float(m.group(1)), float(m.group(2)), int(m.group(3))
+assert s >= 50, "too few full-graph steps: %d" % s
+assert l < f * 0.1, "full-graph loss did not fall: %.5f -> %.5f" % (f, l)
+print("PASS strict hook table + CNN/transformer graph %.5f -> %.5f over %d steps" % (f, l, s))
+PY
+EOS
+    run '19.9a strict hooks + CPU graph' env ROOT="$ROOT" WORK="$WORK" CC="$CC" bash "$WORK/hooks199.sh"
+
+    cat > "$WORK/gpu199.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+"$CC" -std=c99 -w -I dist tests/phase19/test_metal_avail_199.c \
+    dist/kaze_metal.m dist/kaze_tensor.c dist/kaze_rt.c dist/kaze_quant.c \
+    dist/kaze_gguf.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c \
+    -framework Metal -framework MetalPerformanceShaders -framework Foundation \
+    -lm -lpthread -o "$WORK/metal_avail_199"
+set +e
+"$WORK/metal_avail_199"; rc=$?
+set -e
+if [ "$rc" -eq 77 ]; then
+    exit 77
+fi
+if [ "$rc" -ne 0 ]; then
+    exit "$rc"
+fi
+cpu=$(./bin/kaze run tests/phase19/full_graph_199.kaze 2>&1)
+gpu=$(KAZE_GPU=1 KAZE_GPU_CPU_FALLBACKS=0 ./bin/kaze run tests/phase19/full_graph_199.kaze 2>&1)
+if printf '%s\n' "$gpu" | grep -q 'E_KAZE_GPU_FALLBACK'; then
+    echo "FAIL strict GPU run took a CPU fallback"
+    printf '%s\n' "$gpu" | tail -6
+    exit 1
+fi
+python3 - "$cpu" "$gpu" <<'PY'
+import re, sys
+NUM = r"([-\d.eE+]+)"
+def pair(text):
+    m = re.search(r"fullgraph first=" + NUM + r" last=" + NUM, text)
+    assert m, "full-graph run produced no loss line"
+    return float(m.group(1)), float(m.group(2))
+cf, cl = pair(sys.argv[1])
+gf, gl = pair(sys.argv[2])
+df, dl = abs(cf - gf), abs(cl - gl)
+assert df <= 1e-4, "first-step loss CPU/GPU differ by %.3e" % df
+assert dl <= 1e-4, "final loss CPU/GPU differ by %.3e" % dl
+assert gl < gf * 0.1, "GPU loss did not fall: %.5f -> %.5f" % (gf, gl)
+print("PASS strict GPU full graph matches CPU (first %.3e final %.3e)" % (df, dl))
+PY
+EOS
+    run '19.9a Metal strict full graph' env ROOT="$ROOT" WORK="$WORK" CC="$CC" bash "$WORK/gpu199.sh"
+
+    cat > "$WORK/amp199.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+"$CC" -std=c99 -Wall -Wextra -Werror -I dist \
+    tests/phase19/test_amp_rss_199.c dist/kaze_autograd.c dist/kaze_tensor.c \
+    dist/kaze_quant.c dist/kaze_gguf.c dist/kaze_rt.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c \
+    -lm -lpthread -o "$WORK/amp_rss_199"
+"$WORK/amp_rss_199"
+python3 scripts/phase19/parity_amp.py
+EOS
+    run '19.9b bf16 AMP + accumulation' env ROOT="$ROOT" WORK="$WORK" CC="$CC" bash "$WORK/amp199.sh"
+else
+    printf '%-34s SKIP  (19.9 fixtures missing)\n' '19.9a strict hooks + CPU graph'; SKIP=$((SKIP + 1))
+    printf '%-34s SKIP  (19.9 fixtures missing)\n' '19.9a Metal strict full graph'; SKIP=$((SKIP + 1))
+    printf '%-34s SKIP  (19.9 fixtures missing)\n' '19.9b bf16 AMP + accumulation'; SKIP=$((SKIP + 1))
 fi
 
 # --- 19.11 ModelState registry, for-batch loops, stateful layers -----------

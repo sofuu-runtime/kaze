@@ -2068,6 +2068,8 @@ action emit_c_call(node: AstNode):
         return ("kz_tensor_wrap(kaze_tape_rope(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", (int32_t)kz_f32(" + nth_arg(args, 2) + "), (int32_t)kz_f32(" + nth_arg(args, 3) + "), (int64_t)kz_f32(" + nth_arg(args, 4) + "), (float)kz_f32(" + nth_arg(args, 5) + ")))")
     if name == "tape_slice_last":
         return ("kz_tensor_wrap(kaze_tape_slice_last(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", (int64_t)kz_f32(" + nth_arg(args, 2) + "), (int64_t)kz_f32(" + nth_arg(args, 3) + ")))")
+    if name == "tape_cast":
+        return ("kz_tensor_wrap(kaze_tape_cast(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", (int32_t)kz_f32(" + nth_arg(args, 2) + ")))")
     if name == "tape_masked_fill":
         return ("kz_tensor_wrap(kaze_tape_masked_fill(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + ", (float)kz_f32(" + nth_arg(args, 3) + ")))")
     if name == "tape_conv1d":
@@ -2130,6 +2132,12 @@ action emit_c_call(node: AstNode):
         return ("kz_tensor_wrap(kz_param_zeros_of(" + nth_arg(args, 0) + "))")
     if name == "param_tensor":
         return ("kz_tensor_wrap(kz_param_from(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + "))")
+    if name == "param_lowp":
+        return ("kz_tensor_wrap(kz_param_lowp_from(" + tensor_unwrap(child_at(node, 0)) + ", (int32_t)kz_f32(" + nth_arg(args, 1) + ")))")
+    if name == "param_bf16":
+        return ("kz_tensor_wrap(kz_param_lowp_of(" + nth_arg(args, 0) + ", KAZE_DTYPE_BF16))")
+    if name == "param_f16":
+        return ("kz_tensor_wrap(kz_param_lowp_of(" + nth_arg(args, 0) + ", KAZE_DTYPE_F16))")
     if name == "param_randn":
         return ("kz_tensor_wrap(kz_param_randn_of(" + nth_arg(args, 0) + ", (double)kz_f32(" + nth_arg(args, 1) + "), (double)kz_f32(" + nth_arg(args, 2) + "), (double)kz_f32(" + nth_arg(args, 3) + ")))")
     if name == "param_xavier":
@@ -2138,6 +2146,14 @@ action emit_c_call(node: AstNode):
         return ("kz_tensor_wrap(kz_param_kaiming_of(" + nth_arg(args, 0) + ", (double)kz_f32(" + nth_arg(args, 1) + ")))")
     if name == "opt_adamw_step":
         return ("kz_bool(kaze_opt_adamw(kz_tensor_unwrap(" + nth_arg(args, 0) + "), kz_tensor_unwrap(" + nth_arg(args, 1) + "), kz_tensor_unwrap(" + nth_arg(args, 2) + "), kz_tensor_unwrap(" + nth_arg(args, 3) + "), (float)kz_f32(" + nth_arg(args, 4) + "), (float)kz_f32(" + nth_arg(args, 5) + "), (float)kz_f32(" + nth_arg(args, 6) + "), (float)kz_f32(" + nth_arg(args, 7) + "), (float)kz_f32(" + nth_arg(args, 8) + "), (int64_t)kz_f32(" + nth_arg(args, 9) + ")))")
+    if name == "opt_adamw_amp":
+        return ("kz_bool(kaze_opt_adamw_amp(kz_tensor_unwrap(" + nth_arg(args, 0) + "), kz_tensor_unwrap(" + nth_arg(args, 1) + "), " + tensor_unwrap(child_at(node, 2)) + ", kz_tensor_unwrap(" + nth_arg(args, 3) + "), kz_tensor_unwrap(" + nth_arg(args, 4) + "), (float)kz_f32(" + nth_arg(args, 5) + "), (float)kz_f32(" + nth_arg(args, 6) + "), (float)kz_f32(" + nth_arg(args, 7) + "), (float)kz_f32(" + nth_arg(args, 8) + "), (float)kz_f32(" + nth_arg(args, 9) + "), (float)kz_f32(" + nth_arg(args, 10) + "), (int64_t)kz_f32(" + nth_arg(args, 11) + ")))")
+    if name == "grad_accum_zero":
+        return ("kz_bool(kaze_grad_accum_zero(kz_tensor_unwrap(" + nth_arg(args, 0) + ")))")
+    if name == "grad_accum_add":
+        return ("kz_bool(kaze_grad_accum_add(kz_tensor_unwrap(" + nth_arg(args, 0) + "), " + tensor_unwrap(child_at(node, 1)) + "))")
+    if name == "grad_accum_scale":
+        return ("kz_bool(kaze_grad_accum_scale(kz_tensor_unwrap(" + nth_arg(args, 0) + "), (float)kz_f32(" + nth_arg(args, 1) + ")))")
     if name == "opt_sgd_step":
         return ("kz_opt_sgd(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ", (double)kz_f32(" + nth_arg(args, 3) + "), (double)kz_f32(" + nth_arg(args, 4) + "), (double)kz_f32(" + nth_arg(args, 5) + "))")
     if name == "grad_clip":
@@ -3493,11 +3509,13 @@ action is_training_builtin(name: text) -> num:
         return 1
     if (name == "tape_im2col") or (name == "tape_maxpool2d") or (name == "tape_avgpool2d"):
         return 1
-    if (name == "param_zeros") or (name == "param_tensor") or (name == "param_randn"):
+    if (name == "param_zeros") or (name == "param_tensor") or (name == "param_randn") or (name == "param_bf16") or (name == "param_f16") or (name == "param_lowp"):
         return 1
     if (name == "param_xavier") or (name == "param_kaiming"):
         return 1
-    if (name == "opt_adamw_step") or (name == "opt_sgd_step") or (name == "grad_clip") or (name == "grad_norm"):
+    if (name == "opt_adamw_step") or (name == "opt_sgd_step") or (name == "opt_adamw_amp") or (name == "grad_clip") or (name == "grad_norm"):
+        return 1
+    if (name == "grad_accum_zero") or (name == "grad_accum_add") or (name == "grad_accum_scale"):
         return 1
     if (name == "causal_mask") or (name == "causal_bool_mask") or (name == "gguf_tensor") or (name == "gguf_quant"):
         return 1

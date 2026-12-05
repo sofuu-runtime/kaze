@@ -32,3 +32,28 @@ action linear_lr(base: num, step: num, total: num) -> num:
     if p > 1:
         p = 1
     return (base * (1 - p))
+
+# Plan 19.9: mixed-precision AdamW.  `param_lowp` and `grad_lowp` may be
+# f16/bf16; the master weights and moments are F32.  A non-finite unscaled
+# gradient returns false and leaves every buffer untouched.
+action adamw_amp(master, param_lowp, grad_lowp, m, v, loss_scale: num, lr: num, beta1: num, beta2: num, eps: num, wd: num, step: num) -> bool:
+    return opt_adamw_amp(master, param_lowp, grad_lowp, m, v, loss_scale, lr, beta1, beta2, eps, wd, step)
+
+# Deterministic pairwise tree all-reduce over a list of gradients.  The tree
+# order is fixed (adjacent pairs, bottom-up), so the result is bit-identical on
+# every run and does not depend on thread completion order.
+action grad_allreduce(grads: list):
+    if len(grads) == 0:
+        return param_zeros([1])
+    let level = grads
+    while len(level) > 1 bounded 4096:
+        let next = []
+        let i = 0
+        while (i + 1) < len(level) bounded 4096:
+            if (i + 1) < len(level):
+                list_push(next, tensor_add(((level)[i] otherwise 0), ((level)[(i + 1)] otherwise 0)))
+            i += 2
+        if i < len(level):
+            list_push(next, ((level)[i] otherwise 0))
+        level = next
+    return ((level)[0] otherwise 0)

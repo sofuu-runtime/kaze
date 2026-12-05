@@ -11,6 +11,7 @@
 #include "kaze_tensor.h"
 #include "kaze_quant.h"
 #include "kaze_gemm_avx2.h"
+#include "kaze_gpu.h"
 
 #include <math.h>
 #include <string.h>
@@ -86,6 +87,25 @@ const char *kaze_dtype_name(kaze_dtype_t dtype)
     case KAZE_DTYPE_Q6_K: return "q6_k";
     default: return "unknown";
     }
+}
+
+/* Plan 19.9: one dispatch point for the elementwise unary kernels.  A
+ * backend failure is a hard stop only in strict mode; otherwise the caller
+ * continues with the portable loop below. */
+static bool kaze_tensor_gpu_unary(const char *op, const kaze_tensor_t *x,
+                                  kaze_tensor_t *out, int64_t n)
+{
+    if (!kaze_gpu_want(n)) {
+        return false;
+    }
+    if (kaze_gpu_hooks.elementwise != NULL &&
+        kaze_gpu_hooks.elementwise(op, (const float *)x->data,
+                                   (float *)out->data, n) == 0) {
+        kaze_gpu_trace(op);
+        return true;
+    }
+    kaze_gpu_fallback(op);
+    return false;
 }
 
 bool kaze_tensor_numel_checked(const kaze_tensor_t *t, int64_t *out)
@@ -569,6 +589,21 @@ static kaze_tensor_t *elementwise(kaze_arena_t *arena, const kaze_tensor_t *a,
 kaze_tensor_t *kaze_tensor_add(kaze_arena_t *arena, const kaze_tensor_t *a,
                                const kaze_tensor_t *b)
 {
+    if (a != NULL && b != NULL && a->dtype == KAZE_DTYPE_F32 &&
+        b->dtype == KAZE_DTYPE_F32 && kaze_tensor_same_shape(a, b) &&
+        kaze_gpu_want(kaze_tensor_numel(a))) {
+        kaze_tensor_t *out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, a->rank, a->shape);
+        if (out == NULL) {
+            return NULL;
+        }
+        if (kaze_gpu_hooks.add != NULL &&
+            kaze_gpu_hooks.add((const float *)a->data, (const float *)b->data,
+                               (float *)out->data, kaze_tensor_numel(a)) == 0) {
+            kaze_gpu_trace("add");
+            return out;
+        }
+        kaze_gpu_fallback("add");
+    }
     return elementwise(arena, a, b, KAZE_BIN_ADD);
 }
 
@@ -605,6 +640,15 @@ kaze_tensor_t *kaze_tensor_scale(kaze_arena_t *arena, const kaze_tensor_t *a,
         return NULL;
     }
     n = kaze_tensor_numel(x);
+    if (kaze_gpu_want(n)) {
+        if (kaze_gpu_hooks.scale != NULL &&
+            kaze_gpu_hooks.scale((const float *)x->data, (float *)out->data,
+                                 n, scalar) == 0) {
+            kaze_gpu_trace("scale");
+            return out;
+        }
+        kaze_gpu_fallback("scale");
+    }
     for (i = 0; i < n; i++) {
         float rv = ((const float *)x->data)[i] * scalar;
         if (!isfinite((double)rv)) {
@@ -638,6 +682,15 @@ kaze_tensor_t *kaze_tensor_add_bias(kaze_arena_t *arena, const kaze_tensor_t *x,
     }
     width = a->shape[a->rank - 1];
     rows = width == 0 ? 0 : kaze_tensor_numel(a) / width;
+    if (kaze_gpu_want(kaze_tensor_numel(a))) {
+        if (kaze_gpu_hooks.add_bias != NULL &&
+            kaze_gpu_hooks.add_bias((const float *)a->data, (const float *)b->data,
+                                    (float *)out->data, rows, width) == 0) {
+            kaze_gpu_trace("add_bias");
+            return out;
+        }
+        kaze_gpu_fallback("add_bias");
+    }
     for (i = 0; i < rows; i++) {
         for (j = 0; j < width; j++) {
             ((float *)out->data)[i * width + j] =
@@ -937,6 +990,15 @@ static kaze_tensor_t *matmul_generic(kaze_arena_t *arena,
                 yoff += c * ystride[bi];
             }
         }
+        if (kaze_gpu_want(m * n * k)) {
+            if (kaze_gpu_hooks.matmul != NULL &&
+                kaze_gpu_hooks.matmul(xd + xoff, yd + yoff, od + idx * m * n,
+                                      1, m, n, k, 0, transposed) == 0) {
+                kaze_gpu_trace("matmul");
+                continue;
+            }
+            kaze_gpu_fallback("matmul");
+        }
         if (!transposed) {
             if (!gemm_f32_impl(xd + xoff, yd + yoff, od + idx * m * n, m, n, k)) {
                 return NULL;
@@ -1135,6 +1197,15 @@ kaze_tensor_t *kaze_tensor_softmax(kaze_arena_t *arena, const kaze_tensor_t *t)
     }
     width = x->shape[x->rank - 1];
     rows = kaze_tensor_numel(x) / width;
+    if (kaze_gpu_want(kaze_tensor_numel(x))) {
+        if (kaze_gpu_hooks.softmax != NULL &&
+            kaze_gpu_hooks.softmax((const float *)x->data, (float *)out->data,
+                                    rows, width) == 0) {
+            kaze_gpu_trace("softmax");
+            return out;
+        }
+        kaze_gpu_fallback("softmax");
+    }
     for (r = 0; r < rows; r++) {
         const float *xp = (const float *)x->data + r * width;
         float *op = (float *)out->data + r * width;
@@ -1186,6 +1257,15 @@ kaze_tensor_t *kaze_tensor_rms_norm(kaze_arena_t *arena, const kaze_tensor_t *x,
     }
     width = a->shape[a->rank - 1];
     rows = kaze_tensor_numel(a) / width;
+    if (kaze_gpu_want(kaze_tensor_numel(a))) {
+        if (kaze_gpu_hooks.rms_norm != NULL &&
+            kaze_gpu_hooks.rms_norm((const float *)a->data, (const float *)w->data,
+                                     (float *)out->data, rows, width, eps) == 0) {
+            kaze_gpu_trace("rms_norm");
+            return out;
+        }
+        kaze_gpu_fallback("rms_norm");
+    }
     for (r = 0; r < rows; r++) {
         const float *xp = (const float *)a->data + r * width;
         float *op = (float *)out->data + r * width;
@@ -1283,6 +1363,9 @@ kaze_tensor_t *kaze_tensor_gelu(kaze_arena_t *arena, const kaze_tensor_t *t)
         return NULL;
     }
     n = kaze_tensor_numel(x);
+    if (x->dtype == KAZE_DTYPE_F32 && kaze_tensor_gpu_unary("gelu", x, out, n)) {
+        return out;
+    }
     for (i = 0; i < n; i++) {
         double v = (double)((const float *)x->data)[i];
         ((float *)out->data)[i] =
@@ -1305,6 +1388,9 @@ kaze_tensor_t *kaze_tensor_silu(kaze_arena_t *arena, const kaze_tensor_t *t)
         return NULL;
     }
     n = kaze_tensor_numel(x);
+    if (x->dtype == KAZE_DTYPE_F32 && kaze_tensor_gpu_unary("silu", x, out, n)) {
+        return out;
+    }
     for (i = 0; i < n; i++) {
         double v = (double)((const float *)x->data)[i];
         ((float *)out->data)[i] = (float)(v / (1.0 + exp(-v)));
@@ -1326,6 +1412,9 @@ kaze_tensor_t *kaze_tensor_relu(kaze_arena_t *arena, const kaze_tensor_t *t)
         return NULL;
     }
     n = kaze_tensor_numel(x);
+    if (x->dtype == KAZE_DTYPE_F32 && kaze_tensor_gpu_unary("relu", x, out, n)) {
+        return out;
+    }
     for (i = 0; i < n; i++) {
         float v = ((const float *)x->data)[i];
         ((float *)out->data)[i] = v > 0.0f ? v : 0.0f;
@@ -1374,8 +1463,26 @@ kaze_tensor_t *kaze_tensor_masked_fill(kaze_arena_t *arena,
     if (out == NULL) {
         return NULL;
     }
-    memcpy(out->data, x->data, kaze_tensor_bytes(x));
     n = kaze_tensor_numel(x);
+    /* The causal mask in attention is a [S,S] suffix of the [B,H,S,S]
+     * scores; that is the shape the backend kernel covers.  A general
+     * broadcast mask keeps the portable path. */
+    if (mask->rank == 2 && x->rank >= 2 &&
+        mask->shape[0] == x->shape[x->rank - 2] &&
+        mask->shape[1] == x->shape[x->rank - 1] &&
+        kaze_gpu_want(n)) {
+        int64_t width2 = mask->shape[0] * mask->shape[1];
+        int64_t rows2 = width2 == 0 ? 0 : n / width2;
+        if (kaze_gpu_hooks.masked_fill != NULL &&
+            kaze_gpu_hooks.masked_fill((const float *)x->data,
+                                       (const uint8_t *)mask->data,
+                                       (float *)out->data, rows2, width2, value) == 0) {
+            kaze_gpu_trace("masked_fill");
+            return out;
+        }
+        kaze_gpu_fallback("masked_fill");
+    }
+    memcpy(out->data, x->data, kaze_tensor_bytes(x));
     for (d = 0; d < x->rank; d++) {
         coord[d] = 0;
     }

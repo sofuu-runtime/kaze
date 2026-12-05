@@ -1,0 +1,78 @@
+use "../../lib/nn.kaze"
+use "../../lib/optim.kaze"
+needs log, memory
+# Plan 19 gate 19.9a: one step graph that contains both a convolution stack
+# (im2col -> GEMM -> bias -> RMSNorm -> MLP) and a pre-norm transformer block
+# (rank-4 MHA, softmax, masked_fill, SwiGLU).  The same program is the CPU
+# reference and, on a host with a working Metal backend, the strict-GPU run:
+# KAZE_GPU=1 KAZE_GPU_CPU_FALLBACKS=0 must reach the same loss without a
+# single fallback diagnostic.
+action main() -> num:
+    let m = model_new()
+    let cw = model_param(m, "conv.weight", param_xavier([4, 2, 3, 3], 1))
+    let cb = model_param(m, "conv.bias", param_zeros([4]))
+    let crn = model_param(m, "conv.norm", param_randn([4], 1.0, 0.0, 2))
+    let cm1 = model_param(m, "conv.mlp1", param_xavier([4, 16], 3))
+    let cb1 = model_param(m, "conv.b1", param_zeros([16]))
+    let cm2 = model_param(m, "conv.mlp2", param_xavier([16, 1], 4))
+    let cb2 = model_param(m, "conv.b2", param_zeros([1]))
+    let wn = model_param(m, "block.norm", param_randn([8], 1.0, 0.0, 5))
+    let wq = model_param(m, "block.q", param_xavier([8, 8], 6))
+    let wk = model_param(m, "block.k", param_xavier([8, 8], 7))
+    let wv = model_param(m, "block.v", param_xavier([8, 8], 8))
+    let wo = model_param(m, "block.o", param_xavier([8, 8], 9))
+    let w1 = model_param(m, "block.w1", param_xavier([8, 16], 10))
+    let b1 = model_param(m, "block.b1", param_zeros([16]))
+    let w2 = model_param(m, "block.w2", param_xavier([16, 8], 11))
+    let b2 = model_param(m, "block.b2", param_zeros([8]))
+    let opt = model_adamw_init(m, 0.03, 0.0)
+    let image = param_randn([2, 2, 8, 8], 0.0, 0.4, 20)
+    let image_target = param_randn([32, 1], 0.0, 0.2, 21)
+    let tokens = param_randn([2, 4, 8], 0.0, 0.4, 22)
+    let token_target = param_randn([2, 4, 8], 0.0, 0.2, 23)
+    let mask = causal_bool_mask(4)
+    let tape = tape_new()
+    let step = 1
+    let first = 0.0
+    let last = 0.0
+    while step < 61 bounded 100:
+        tape_clear(tape)
+        let watched = model_watch(m, tape)
+        let h = ((m)[4] otherwise 0)
+        let tcw = ((h)[1] otherwise 0)
+        let tcb = ((h)[2] otherwise 0)
+        let tcrn = ((h)[3] otherwise 0)
+        let tcm1 = ((h)[4] otherwise 0)
+        let tcb1 = ((h)[5] otherwise 0)
+        let tcm2 = ((h)[6] otherwise 0)
+        let tcb2 = ((h)[7] otherwise 0)
+        let twn = ((h)[8] otherwise 0)
+        let tq = ((h)[9] otherwise 0)
+        let tk = ((h)[10] otherwise 0)
+        let tv = ((h)[11] otherwise 0)
+        let to = ((h)[12] otherwise 0)
+        let t1 = ((h)[13] otherwise 0)
+        let tb1 = ((h)[14] otherwise 0)
+        let t2 = ((h)[15] otherwise 0)
+        let tb2 = ((h)[16] otherwise 0)
+        let cols = conv2d(tape, image, tcw, tcb, 1.0, 1.0)
+        let channels_first = tape_transpose(tape, cols, 1, 3)
+        let pooled = tape_maxpool2d(tape, channels_first, 2, 2)
+        let back = tape_transpose(tape, pooled, 1, 3)
+        let normed = norm_rms(tape, back, tcrn, 0.00001)
+        let flat = tape_reshape(tape, normed, [32, 4])
+        let hidden = tape_silu(tape, tape_add_bias(tape, tape_matmul(tape, flat, tcm1), tcb1))
+        let pred = tape_add_bias(tape, tape_matmul(tape, hidden, tcm2), tcb2)
+        let cnn_loss = tape_mse(tape, pred, image_target)
+        let block = transformer_block(tape, tokens, twn, tq, tk, tv, to, t1, tb1, t2, tb2, mask, 2, 0.00001)
+        let block_loss = tape_mse(tape, block, token_target)
+        let loss = tape_add(tape, cnn_loss, block_loss)
+        if step == 1:
+            first = tensor_get(loss, 0)
+        last = tensor_get(loss, 0)
+        tape_backward(tape, loss)
+        step = model_step(m, opt, tape, step)
+    log.info(("fullgraph first=" + first + " last=" + last + " steps=" + (step - 1)))
+    if last < (first * 0.5):
+        return 0
+    return 1

@@ -1,0 +1,116 @@
+use "../../lib/nn.kaze"
+use "../../lib/optim.kaze"
+needs log, memory
+# Plan 19 gate 19.9b/19.9c: bf16 AMP, gradient accumulation and deterministic
+# all-reduce.  The AMP loop keeps an F32 master copy and rounds the parameter
+# and gradient to bf16 every step; the F32 loop is the reference.
+action main() -> num:
+    let x = param_tensor([0.0, 1.0, 1.0, 0.0, 0.5, 0.5, 1.0, 1.0], [4, 2])
+    let y = param_tensor([1.0, 3.0, 2.0, 4.0], [4, 1])
+    let master = param_tensor([0.3, (0 - 0.2)], [2, 1])
+    let lowp = param_lowp(master, 2)
+    let w32 = param_tensor([0.3, (0 - 0.2)], [2, 1])
+    let m_amp = param_zeros([2, 1])
+    let v_amp = param_zeros([2, 1])
+    let m32 = param_zeros([2, 1])
+    let v32 = param_zeros([2, 1])
+    let tape = tape_new()
+    let step = 1
+    let amp_first = 0.0
+    let amp_last = 0.0
+    let f32_last = 0.0
+    let applied = 1
+    while step < 501 bounded 600:
+        tape_clear(tape)
+        let tw = tape_watch(tape, lowp)
+        let pred = tape_matmul(tape, x, tw)
+        let loss = tape_mse(tape, pred, y)
+        if step == 1:
+            amp_first = tensor_get(loss, 0)
+        amp_last = tensor_get(loss, 0)
+        tape_backward(tape, loss)
+        let g = tape_grad(tape, tw)
+        let gb = tape_cast(tape, g, 2)
+        if opt_adamw_amp(master, lowp, gb, m_amp, v_amp, 64.0, 0.02, 0.9, 0.999, 0.00000001, 0.0, step) == 0:
+            applied = 0
+        step += 1
+        tensor_step()
+    step = 1
+    while step < 501 bounded 600:
+        tape_clear(tape)
+        let tw = tape_watch(tape, w32)
+        let pred = tape_matmul(tape, x, tw)
+        let loss = tape_mse(tape, pred, y)
+        f32_last = tensor_get(loss, 0)
+        tape_backward(tape, loss)
+        adamw_default(w32, tape_grad(tape, tw), m32, v32, 0.02, step)
+        step += 1
+        tensor_step()
+    tape_clear(tape)
+    let gap = tensor_get(tape_mse(tape, lowp, w32), 0)
+    log.info(("amp first=" + amp_first + " last=" + amp_last + " f32=" + f32_last + " gap=" + gap + " applied=" + applied))
+    log.info(("amp w0=" + tensor_get(lowp, 0) + " w1=" + tensor_get(lowp, 1)))
+    if applied == 0:
+        return 1
+    if amp_last >= (amp_first * 0.3):
+        return 1
+    if gap >= 0.01:
+        return 1
+    # A non-finite bf16 gradient must skip the step and leave master alone.
+    let before = tensor_get(master, 0)
+    let bad = param_lowp(param_tensor([10000000000000000000000000000000000000000.0, 1.0], [2, 1]), 2)
+    let skipped = opt_adamw_amp(master, lowp, bad, m_amp, v_amp, 1.0, 0.02, 0.9, 0.999, 0.00000001, 0.0, 99)
+    let after = tensor_get(master, 0)
+    log.info(("amp skip=" + skipped + " before=" + before + " after=" + after))
+    if skipped == 1:
+        return 1
+    if before != after:
+        return 1
+    # Gradient accumulation: four micro-batch gradients scaled by 1/4 must
+    # equal the gradient of the full four-example batch.
+    let w = param_zeros([2, 1])
+    tape_clear(tape)
+    let tw = tape_watch(tape, w)
+    let full = tape_mse(tape, tape_matmul(tape, x, tw), y)
+    tape_backward(tape, full)
+    let gfull = tape_grad(tape, tw)
+    let acc = param_zeros([2, 1])
+    grad_accum_zero(acc)
+    let micro = 0
+    while micro < 4 bounded 8:
+        tape_clear(tape)
+        let tm = tape_watch(tape, w)
+        let xm = tape_slice(tape, x, micro, 1)
+        let ym = tape_slice(tape, y, micro, 1)
+        let lm = tape_mse(tape, tape_matmul(tape, xm, tm), ym)
+        tape_backward(tape, lm)
+        grad_accum_add(acc, tape_grad(tape, tm))
+        micro += 1
+    grad_accum_scale(acc, 0.25)
+    tape_clear(tape)
+    let acc_gap = tensor_get(tape_mse(tape, acc, gfull), 0)
+    log.info(("accum gap=" + acc_gap))
+    log.info(("accum grad=" + tensor_get(acc, 0) + "," + tensor_get(acc, 1) + " full=" + tensor_get(gfull, 0) + "," + tensor_get(gfull, 1)))
+    if acc_gap >= 0.000001:
+        return 1
+    # Deterministic tree all-reduce over four worker gradients.
+    let g1 = param_tensor([1.0, 2.0], [2])
+    let g2 = param_tensor([3.0, 5.0], [2])
+    let g3 = param_tensor([7.0, 11.0], [2])
+    let g4 = param_tensor([13.0, 17.0], [2])
+    let gs = []
+    list_push(gs, g1)
+    list_push(gs, g2)
+    list_push(gs, g3)
+    list_push(gs, g4)
+    let reduced = grad_allreduce(gs)
+    let manual = tensor_add(tensor_add(g1, g2), tensor_add(g3, g4))
+    let again = grad_allreduce(gs)
+    let rd = tensor_get(tape_mse(tape, reduced, manual), 0)
+    let rr = tensor_get(tape_mse(tape, reduced, again), 0)
+    log.info(("allreduce diff=" + rd + " repeat=" + rr))
+    if rd != 0.0:
+        return 1
+    if rr != 0.0:
+        return 1
+    return 0

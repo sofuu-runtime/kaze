@@ -266,13 +266,15 @@ action pure_builtin(name):
         return 1
     if (name == "tape_scatter_add") or (name == "tape_rope") or (name == "tape_masked_fill"):
         return 1
-    if (name == "tape_conv1d") or (name == "tape_conv_transpose2d") or (name == "tape_slice_last"):
+    if (name == "tape_conv1d") or (name == "tape_conv_transpose2d") or (name == "tape_slice_last") or (name == "tape_cast"):
         return 1
-    if (name == "param_zeros") or (name == "param_tensor") or (name == "param_randn"):
+    if (name == "param_zeros") or (name == "param_tensor") or (name == "param_randn") or (name == "param_bf16") or (name == "param_f16") or (name == "param_lowp"):
         return 1
     if (name == "param_xavier") or (name == "param_kaiming"):
         return 1
-    if (name == "opt_adamw_step") or (name == "opt_sgd_step"):
+    if (name == "opt_adamw_step") or (name == "opt_sgd_step") or (name == "opt_adamw_amp"):
+        return 1
+    if (name == "grad_accum_zero") or (name == "grad_accum_add") or (name == "grad_accum_scale"):
         return 1
     if (name == "grad_clip") or (name == "grad_norm"):
         return 1
@@ -2094,7 +2096,10 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
     # Plan 19 training surface. A parameter's shape is its literal shape list;
     # a tape op's shape is the shape of its tensor operand; a GGUF or dataset
     # batch is a rank-2 tensor whose dims are only known at run time.
-    if (name == "param_zeros") or (name == "param_randn") or (name == "param_xavier") or (name == "param_kaiming"):
+    if name == "param_lowp":
+        let rl = infer_expr(child_at(e, 0), env, binds, items, diags)
+        return [((rl)[0] otherwise ["?"]), ((rl)[1] otherwise binds), ((rl)[2] otherwise diags)]
+    if (name == "param_zeros") or (name == "param_randn") or (name == "param_xavier") or (name == "param_kaiming") or (name == "param_bf16") or (name == "param_f16"):
         let ps = spec_of_list_dims(child_at(e, 0))
         if len(ps) > 0:
             return [ps, binds, diags]
@@ -2190,7 +2195,7 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
         return [["tensor", "1", "1"], ((rt)[1] otherwise binds), out]
     if (name == "tape_bce_with_logits") or (name == "tape_huber"):
         return [["tensor", "1", "1"], binds, diags]
-    if (name == "tape_neg") or (name == "tape_exp") or (name == "tape_log") or (name == "tape_sqrt") or (name == "tape_pow") or (name == "tape_tanh") or (name == "tape_sigmoid") or (name == "tape_sin") or (name == "tape_cos") or (name == "tape_clamp") or (name == "tape_rope") or (name == "tape_masked_fill") or (name == "tape_slice_last"):
+    if (name == "tape_neg") or (name == "tape_exp") or (name == "tape_log") or (name == "tape_sqrt") or (name == "tape_pow") or (name == "tape_tanh") or (name == "tape_sigmoid") or (name == "tape_sin") or (name == "tape_cos") or (name == "tape_clamp") or (name == "tape_rope") or (name == "tape_masked_fill") or (name == "tape_slice_last") or (name == "tape_cast"):
         let rtx4 = infer_expr(child_at(e, 1), env, binds, items, diags)
         return [((rtx4)[0] otherwise ["?"]), ((rtx4)[1] otherwise binds), ((rtx4)[2] otherwise diags)]
     if name == "tape_div":

@@ -31,6 +31,43 @@ typedef struct kaze_gpu_hooks_t {
     int (*adamw)(float *p, const float *g, float *m, float *v, int64_t n,
                  float lr, float b1, float b2, float eps, float wd, int64_t step);
     int (*elementwise)(const char *op, const float *x, float *y, int64_t n);
+    /* Plan 19.9: the rest of a dense training graph. */
+    int (*matmul)(const float *a, const float *b, float *c,
+                  int64_t batch, int64_t m, int64_t n, int64_t k,
+                  int transpose_a, int transpose_b);
+    int (*add)(const float *a, const float *b, float *y, int64_t n);
+    int (*scale)(const float *x, float *y, int64_t n, float alpha);
+    int (*add_bias)(const float *x, const float *bias, float *y,
+                    int64_t rows, int64_t cols);
+    int (*add_bias_backward)(const float *dy, float *dx, float *db,
+                             int64_t rows, int64_t cols);
+    int (*relu_backward)(const float *x, const float *dy, float *dx, int64_t n);
+    int (*silu_backward)(const float *x, const float *dy, float *dx, int64_t n);
+    int (*softmax)(const float *x, float *y, int64_t rows, int64_t width);
+    int (*softmax_backward)(const float *y, const float *dy, float *dx,
+                            int64_t rows, int64_t width);
+    int (*rms_norm)(const float *x, const float *w, float *y,
+                    int64_t rows, int64_t width, float eps);
+    int (*rms_norm_backward)(const float *x, const float *w, const float *dy,
+                             float *dx, float *dw, int64_t rows, int64_t width,
+                             float eps);
+    int (*mse)(const float *pred, const float *target, float *out, int64_t n);
+    int (*mse_backward)(const float *pred, const float *target, const float *dy,
+                        float *dx, int64_t n);
+    int (*masked_fill)(const float *x, const uint8_t *mask, float *y,
+                       int64_t rows, int64_t width, float value);
+    int (*im2col)(const float *x, float *y, int64_t b, int64_t c,
+                  int64_t h, int64_t w, int64_t kh, int64_t kw,
+                  int64_t stride, int64_t pad, int64_t oh, int64_t ow);
+    int (*col2im)(const float *dy, float *dx, int64_t b, int64_t c,
+                  int64_t h, int64_t w, int64_t kh, int64_t kw,
+                  int64_t stride, int64_t pad, int64_t oh, int64_t ow);
+    int (*maxpool)(const float *x, float *y, int64_t b, int64_t c,
+                   int64_t h, int64_t w, int64_t k, int64_t stride,
+                   int64_t oh, int64_t ow);
+    int (*maxpool_backward)(const float *x, const float *dy, float *dx,
+                            int64_t b, int64_t c, int64_t h, int64_t w,
+                            int64_t k, int64_t stride, int64_t oh, int64_t ow);
     bool (*available)(void);
 } kaze_gpu_hooks_t;
 
@@ -51,6 +88,17 @@ void kaze_gpu_trace(const char *what);
 /* Element counts below this stay on the CPU: a Metal dispatch costs more than
  * the arithmetic at small sizes. */
 #define KAZE_GPU_MIN_ELEMS 4096
+
+/* True when this operation should run on the backend: either it is large
+ * enough to pay for a dispatch, or strict mode was requested and even small
+ * operations must not silently stay on the CPU. */
+bool kaze_gpu_want(int64_t elements);
+
+/* Plan 19.9 strict mode: KAZE_GPU_CPU_FALLBACKS=0 turns any operation that
+ * could not dispatch to the backend into a hard diagnostic instead of a quiet
+ * CPU result.  The default is unchanged (fallbacks allowed). */
+bool kaze_gpu_strict(void);
+void kaze_gpu_fallback(const char *what);
 
 #ifdef __cplusplus
 }

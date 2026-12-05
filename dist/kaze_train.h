@@ -47,6 +47,37 @@ KZ_MAYBE_UNUSED static kaze_tensor_t *kz_param_zeros_of(KzValue shape)
     return kaze_tensor_zeros(kz_param_scratch(), KAZE_DTYPE_F32, rank, dims);
 }
 
+/* Plan 19.9: a low-precision parameter/master pair.  The low-precision tensor
+ * lives in the parameter arena so tensor_step() never releases it. */
+KZ_MAYBE_UNUSED static kaze_tensor_t *kz_param_lowp_from(const kaze_tensor_t *src, int dtype)
+{
+    kaze_tensor_t *t;
+    int64_t i, n;
+    if (src == NULL || (dtype != KAZE_DTYPE_F16 && dtype != KAZE_DTYPE_BF16)) {
+        return NULL;
+    }
+    t = kaze_tensor_zeros(kz_param_scratch(), (kaze_dtype_t)dtype, src->rank, src->shape);
+    if (t == NULL) {
+        return NULL;
+    }
+    n = kaze_tensor_numel(src);
+    for (i = 0; i < n; i++) {
+        kaze_tensor_set(t, i, kaze_tensor_get(src, i));
+    }
+    return t;
+}
+
+KZ_MAYBE_UNUSED static kaze_tensor_t *kz_param_lowp_of(KzValue shape, int dtype)
+{
+    int64_t dims[KAZE_TENSOR_MAX_DIMS];
+    int rank = kz_tensor_dims(shape, dims);
+    if (rank == 0 ||
+        (dtype != KAZE_DTYPE_F16 && dtype != KAZE_DTYPE_BF16)) {
+        return NULL;
+    }
+    return kaze_tensor_zeros(kz_param_scratch(), (kaze_dtype_t)dtype, rank, dims);
+}
+
 KZ_MAYBE_UNUSED static kaze_tensor_t *kz_param_from(KzValue values, KzValue shape)
 {
     kaze_tensor_t *tmp = kz_tensor_make(values, shape);
