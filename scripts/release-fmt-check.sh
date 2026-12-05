@@ -18,7 +18,7 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/kaze-release-fmt.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 {
-    for f in token ast lexer parser checker codegen machine release; do
+    for f in token ast autograd lexer parser checker codegen machine release; do
         grep -v '^use ' "$SRC/$f.kaze"
     done
 } > "$tmp/release.kaze"

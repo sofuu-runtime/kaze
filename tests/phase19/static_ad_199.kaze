@@ -1,0 +1,173 @@
+needs log
+# tests/phase19/static_ad_199.kaze -- Plan 19 gate 19.12.
+#
+# Two fixed-topology programs are differentiated twice: once by the compiler
+# (static_grad) and once by the runtime tape.  The static backward is a normal
+# Kaze routine over tensor kernels, so it allocates no tape node; the gate
+# prints the node counter before/after each pass and every gradient value so
+# the Python driver can verify the comparison independently.
+#
+# `--arg mode=static` runs only the compiled pass.  With KAZE_ARENA_STATS=1
+# that run must contain no tape allocation site at all, which is the external
+# half of the zero-node proof.
+
+action mlp_loss(x: tensor<f32,[4,2]>, y: tensor<f32,[4,1]>, w1: tensor<f32,[2,3]>, b1: tensor<f32,[3]>, w2: tensor<f32,[3,1]>, b2: tensor<f32,[1]>) -> tensor<f32,[4,1]>:
+    let h = relu(add_bias(matmul(x, w1), b1))
+    let p = add_bias(matmul(h, w2), b2)
+    let d = tensor_sub(p, y)
+    return tensor_mul(d, d)
+
+action conv_loss(x: tensor<f32,[2,1,4,4]>, y: tensor<f32,[2,2,2,2]>, w: tensor<f32,[2,1,3,3]>, b: tensor<f32,[2]>) -> tensor<f32,[2,2,2,2]>:
+    let cols = im2col(x, 3, 3, 1, 0)
+    let flat = reshape(w, [9, 2])
+    let z = add_bias(matmul(cols, flat), b)
+    let a = relu(z)
+    let out = reshape(a, [2, 2, 2, 2])
+    let d = tensor_sub(out, y)
+    return tensor_mul(d, d)
+
+action max_diff(a, b, n: num) -> num:
+    let i = 0
+    let worst = 0.0
+    while i < n bounded 100000:
+        let d = abs((tensor_get(a, i) - tensor_get(b, i)))
+        if d > worst:
+            worst = d
+        i += 1
+    return worst
+
+action dump(label: text, a, n: num) -> num:
+    let i = 0
+    let s = label
+    while i < n bounded 100000:
+        s = (s + " " + tensor_get(a, i))
+        i += 1
+    log.info(s)
+    return 0
+
+action check_mlp(with_tape: num) -> num:
+    let x = param_tensor([0.5, (0 - 1.0), 1.5, 0.25, (0 - 0.75), 2.0, 0.1, 0.9], [4, 2])
+    let y = param_tensor([1.0, (0 - 1.0), 0.5, 0.0], [4, 1])
+    let w1 = param_tensor([0.2, (0 - 0.3), 0.4, 0.6, 0.1, (0 - 0.5)], [2, 3])
+    let b1 = param_tensor([0.05, (0 - 0.1), 0.2], [3])
+    let w2 = param_tensor([0.7, (0 - 0.2), 0.3], [3, 1])
+    let b2 = param_tensor([(0 - 0.05)], [1])
+    let before = tape_nodes()
+    let gs = static_grad(mlp_loss, x, y, w1, b1, w2, b2)
+    let made = (tape_nodes() - before)
+    dump("mlp static gx", (gs).d_x, 8)
+    dump("mlp static gy", (gs).d_y, 4)
+    dump("mlp static w1", (gs).d_w1, 6)
+    dump("mlp static b1", (gs).d_b1, 3)
+    dump("mlp static w2", (gs).d_w2, 3)
+    dump("mlp static b2", (gs).d_b2, 1)
+    if with_tape == 0:
+        log.info(("mlp static_nodes=" + made))
+        if made != 0:
+            return 1
+        return 0
+    let t = tape_new()
+    tape_watch(t, x)
+    tape_watch(t, y)
+    tape_watch(t, w1)
+    tape_watch(t, b1)
+    tape_watch(t, w2)
+    tape_watch(t, b2)
+    let h = tape_relu(t, tape_add_bias(t, tape_matmul(t, x, w1), b1))
+    let p = tape_add_bias(t, tape_matmul(t, h, w2), b2)
+    let d = tape_sub(t, p, y)
+    let loss = tape_mul(t, d, d)
+    tape_backward(t, loss)
+    let recorded = (tape_nodes() - before - made)
+    let worst = max_diff((gs).d_x, tape_grad(t, x), 8)
+    let worst2 = max_diff((gs).d_y, tape_grad(t, y), 4)
+    if worst2 > worst:
+        worst = worst2
+    let worst3 = max_diff((gs).d_w1, tape_grad(t, w1), 6)
+    if worst3 > worst:
+        worst = worst3
+    let worst4 = max_diff((gs).d_b1, tape_grad(t, b1), 3)
+    if worst4 > worst:
+        worst = worst4
+    let worst5 = max_diff((gs).d_w2, tape_grad(t, w2), 3)
+    if worst5 > worst:
+        worst = worst5
+    let worst6 = max_diff((gs).d_b2, tape_grad(t, b2), 1)
+    if worst6 > worst:
+        worst = worst6
+    dump("mlp tape w1", tape_grad(t, w1), 6)
+    log.info(("mlp static_nodes=" + made + " tape_nodes=" + recorded + " worst=" + worst))
+    if made != 0:
+        return 1
+    if recorded <= 0:
+        return 1
+    if worst > 0.000001:
+        return 1
+    return 0
+
+action check_cnn(with_tape: num) -> num:
+    let x = param_tensor([0.1, 0.2, 0.3, 0.4, (0 - 0.1), (0 - 0.2), (0 - 0.3), (0 - 0.4), 0.5, 0.6, 0.7, 0.8, (0 - 0.5), (0 - 0.6), (0 - 0.7), (0 - 0.8), 0.9, 1.0, 1.1, 1.2, (0 - 0.9), (0 - 1.0), (0 - 1.1), (0 - 1.2), 1.3, 1.4, 1.5, 1.6, (0 - 1.3), (0 - 1.4), (0 - 1.5), (0 - 1.6)], [2, 1, 4, 4])
+    let y = param_tensor([0.1, (0 - 0.1), 0.2, (0 - 0.2), 0.3, (0 - 0.3), 0.4, (0 - 0.4), (0 - 0.5), 0.5, (0 - 0.6), 0.6, (0 - 0.7), 0.7, (0 - 0.8), 0.8], [2, 2, 2, 2])
+    let w = param_tensor([0.11, (0 - 0.12), 0.13, (0 - 0.14), 0.15, (0 - 0.16), 0.17, (0 - 0.18), 0.19, (0 - 0.21), 0.22, (0 - 0.23), 0.24, (0 - 0.25), 0.26, (0 - 0.27), 0.28, (0 - 0.29)], [2, 1, 3, 3])
+    let b = param_tensor([0.02, (0 - 0.03)], [2])
+    let before = tape_nodes()
+    let gs = static_grad(conv_loss, x, y, w, b)
+    let made = (tape_nodes() - before)
+    dump("cnn static gx", (gs).d_x, 32)
+    dump("cnn static gy", (gs).d_y, 16)
+    dump("cnn static w", (gs).d_w, 18)
+    dump("cnn static b", (gs).d_b, 2)
+    if with_tape == 0:
+        log.info(("cnn static_nodes=" + made))
+        if made != 0:
+            return 1
+        return 0
+    let t = tape_new()
+    tape_watch(t, x)
+    tape_watch(t, y)
+    tape_watch(t, w)
+    tape_watch(t, b)
+    let cols = tape_im2col(t, x, 3, 3, 1, 0)
+    let flat = tape_reshape(t, w, [9, 2])
+    let z = tape_add_bias(t, tape_matmul(t, cols, flat), b)
+    let a = tape_relu(t, z)
+    let out = tape_reshape(t, a, [2, 2, 2, 2])
+    let d = tape_sub(t, out, y)
+    let loss = tape_mul(t, d, d)
+    tape_backward(t, loss)
+    let recorded = (tape_nodes() - before - made)
+    let worst = max_diff((gs).d_x, tape_grad(t, x), 16)
+    let worst2 = max_diff((gs).d_y, tape_grad(t, y), 16)
+    if worst2 > worst:
+        worst = worst2
+    let worst3 = max_diff((gs).d_w, tape_grad(t, w), 18)
+    if worst3 > worst:
+        worst = worst3
+    let worst4 = max_diff((gs).d_b, tape_grad(t, b), 2)
+    if worst4 > worst:
+        worst = worst4
+    dump("cnn tape w", tape_grad(t, w), 18)
+    log.info(("cnn static_nodes=" + made + " tape_nodes=" + recorded + " worst=" + worst))
+    if made != 0:
+        return 1
+    if recorded <= 0:
+        return 1
+    if worst > 0.000001:
+        return 1
+    return 0
+
+action main() -> num:
+    let mode = cli_text("mode", "all")
+    if mode == "static":
+        let bad = 0
+        bad += check_mlp(0)
+        bad += check_cnn(0)
+        if bad == 0:
+            log.info("PASS static-only run allocated zero tape nodes")
+        return bad
+    let bad = 0
+    bad += check_mlp(1)
+    bad += check_cnn(1)
+    if bad == 0:
+        log.info("PASS static AD gradients match the tape within 1e-6 with zero tape nodes")
+    return bad

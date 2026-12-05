@@ -2219,3 +2219,210 @@ kaze_tensor_t *kaze_tensor_conv_transpose2d(kaze_arena_t *arena,
     }
     return out;
 }
+
+/* ------------------------------------------------------------------------- */
+/* Plan 19.12 static-AD kernels                                              */
+/*                                                                           */
+/* A compiler-synthesised backward pass calls these directly. They are the    */
+/* forward-shaped primitives a VJP needs (a gradient is itself a tensor), so  */
+/* the generated routine never records a tape node.                          */
+/* ------------------------------------------------------------------------- */
+
+kaze_tensor_t *kaze_tensor_zeros_like(kaze_arena_t *arena, const kaze_tensor_t *t)
+{
+    if (t == NULL) {
+        (void)kaze_trap(KAZE_ERR_BADARG, "zeros_like needs a tensor");
+        return NULL;
+    }
+    return kaze_tensor_zeros(arena, KAZE_DTYPE_F32, t->rank, t->shape);
+}
+
+kaze_tensor_t *kaze_tensor_ones_like(kaze_arena_t *arena, const kaze_tensor_t *t)
+{
+    if (t == NULL) {
+        (void)kaze_trap(KAZE_ERR_BADARG, "ones_like needs a tensor");
+        return NULL;
+    }
+    return kaze_tensor_ones(arena, KAZE_DTYPE_F32, t->rank, t->shape);
+}
+
+/* A gradient has the shape of the value it flows into. */
+kaze_tensor_t *kaze_tensor_reshape_like(kaze_arena_t *arena,
+                                        const kaze_tensor_t *t,
+                                        const kaze_tensor_t *like)
+{
+    const kaze_tensor_t *x = as_f32(arena, t);
+
+    if (x == NULL || like == NULL) {
+        (void)kaze_trap(KAZE_ERR_BADARG, "reshape_like needs two tensors");
+        return NULL;
+    }
+    return kaze_tensor_reshape(arena, x, like->rank, like->shape);
+}
+
+/* Sum every leading index of t, keeping the last dimension: [..., N] -> [N].
+ * This is the VJP of add_bias, whose bias is broadcast over all rows. */
+kaze_tensor_t *kaze_tensor_sum_rows(kaze_arena_t *arena, const kaze_tensor_t *t)
+{
+    const kaze_tensor_t *x = as_f32(arena, t);
+    kaze_tensor_t *out;
+    int64_t width, rows, r, j;
+    int64_t shape[1];
+
+    if (x == NULL) {
+        return NULL;
+    }
+    if (x->rank < 1) {
+        (void)kaze_trap(KAZE_ERR_SHAPE, "sum_rows needs at least one dimension");
+        return NULL;
+    }
+    width = x->shape[x->rank - 1];
+    rows = width == 0 ? 0 : kaze_tensor_numel(x) / width;
+    shape[0] = width;
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, 1, shape);
+    if (out == NULL) {
+        return NULL;
+    }
+    for (j = 0; j < width; j++) {
+        double acc = 0.0;
+        for (r = 0; r < rows; r++) {
+            acc += (double)((const float *)x->data)[r * width + j];
+        }
+        ((float *)out->data)[j] = (float)acc;
+    }
+    return out;
+}
+
+/* 1 where the element is positive, 0 elsewhere. The VJP of relu multiplies the
+ * incoming gradient by this mask; it is a forward tensor, not a tape node. */
+kaze_tensor_t *kaze_tensor_step_mask(kaze_arena_t *arena, const kaze_tensor_t *t)
+{
+    const kaze_tensor_t *x = as_f32(arena, t);
+    kaze_tensor_t *out;
+    int64_t n, i;
+
+    if (x == NULL) {
+        return NULL;
+    }
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, x->rank, x->shape);
+    if (out == NULL) {
+        return NULL;
+    }
+    n = kaze_tensor_numel(x);
+    for (i = 0; i < n; i++) {
+        ((float *)out->data)[i] = ((const float *)x->data)[i] > 0.0f ? 1.0f : 0.0f;
+    }
+    return out;
+}
+
+/* im2col for conv2d: x [B, C, H, W] -> [B*OH*OW, C*KH*KW]. The tape wrapper
+ * below shares this kernel so the forward values are identical in both paths. */
+kaze_tensor_t *kaze_tensor_im2col(kaze_arena_t *arena, const kaze_tensor_t *x,
+                                  int32_t kh, int32_t kw, int32_t stride,
+                                  int32_t pad)
+{
+    const kaze_tensor_t *in = as_f32(arena, x);
+    kaze_tensor_t *out;
+    int64_t dims[2];
+    int64_t B, C, H, W, OH, OW, b, c, oh, ow, i, j;
+
+    if (in == NULL || in->rank != 4 || kh < 1 || kw < 1 || stride < 1 || pad < 0) {
+        (void)kaze_trap(KAZE_ERR_SHAPE,
+                        "im2col needs [B, C, H, W] and positive kernel/stride");
+        return NULL;
+    }
+    B = in->shape[0];
+    C = in->shape[1];
+    H = in->shape[2];
+    W = in->shape[3];
+    OH = (H + 2 * pad - kh) / stride + 1;
+    OW = (W + 2 * pad - kw) / stride + 1;
+    if (OH < 1 || OW < 1) {
+        (void)kaze_trap(KAZE_ERR_SHAPE, "im2col kernel is larger than the padded image");
+        return NULL;
+    }
+    dims[0] = B * OH * OW;
+    dims[1] = C * kh * kw;
+    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, 2, dims);
+    if (out == NULL) {
+        return NULL;
+    }
+    for (b = 0; b < B; b++) {
+        for (oh = 0; oh < OH; oh++) {
+            for (ow = 0; ow < OW; ow++) {
+                int64_t row = (b * OH + oh) * OW + ow;
+                for (c = 0; c < C; c++) {
+                    for (i = 0; i < kh; i++) {
+                        for (j = 0; j < kw; j++) {
+                            int64_t y = oh * stride + i - pad;
+                            int64_t z = ow * stride + j - pad;
+                            double v = 0.0;
+                            if (y >= 0 && y < H && z >= 0 && z < W) {
+                                v = (double)((const float *)in->data)[((b * C + c) * H + y) * W + z];
+                            }
+                            ((float *)out->data)[row * dims[1] + (c * kh + i) * kw + j] = (float)v;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return out;
+}
+
+/* The scatter half of im2col: accumulate every patch position back into an
+ * image shaped like `like`. Overlapping windows add, which is exactly the VJP. */
+kaze_tensor_t *kaze_tensor_col2im(kaze_arena_t *arena,
+                                  const kaze_tensor_t *cols,
+                                  const kaze_tensor_t *like,
+                                  int32_t kh, int32_t kw, int32_t stride,
+                                  int32_t pad)
+{
+    const kaze_tensor_t *g = as_f32(arena, cols);
+    kaze_tensor_t *out;
+    int64_t B, C, H, W, OH, OW, b, c, oh, ow, i, j;
+
+    if (g == NULL || like == NULL || like->rank != 4 || kh < 1 || kw < 1 ||
+        stride < 1 || pad < 0) {
+        (void)kaze_trap(KAZE_ERR_SHAPE,
+                        "col2im needs [B*OH*OW, C*KH*KW], an image-like and valid stride/pad");
+        return NULL;
+    }
+    B = like->shape[0];
+    C = like->shape[1];
+    H = like->shape[2];
+    W = like->shape[3];
+    OH = (H + 2 * pad - kh) / stride + 1;
+    OW = (W + 2 * pad - kw) / stride + 1;
+    if (OH < 1 || OW < 1 || g->rank != 2 ||
+        g->shape[0] != B * OH * OW || g->shape[1] != C * kh * kw) {
+        (void)kaze_trap(KAZE_ERR_SHAPE, "col2im gradient shape does not match the image");
+        return NULL;
+    }
+    out = kaze_tensor_zeros(arena, KAZE_DTYPE_F32, 4, like->shape);
+    if (out == NULL) {
+        return NULL;
+    }
+    for (b = 0; b < B; b++) {
+        for (oh = 0; oh < OH; oh++) {
+            for (ow = 0; ow < OW; ow++) {
+                int64_t row = (b * OH + oh) * OW + ow;
+                for (c = 0; c < C; c++) {
+                    for (i = 0; i < kh; i++) {
+                        for (j = 0; j < kw; j++) {
+                            int64_t y = oh * stride + i - pad;
+                            int64_t z = ow * stride + j - pad;
+                            if (y < 0 || y >= H || z < 0 || z >= W) {
+                                continue;
+                            }
+                            ((float *)out->data)[((b * C + c) * H + y) * W + z] +=
+                                ((const float *)g->data)[row * g->shape[1] +
+                                                         (c * kh + i) * kw + j];
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return out;
+}

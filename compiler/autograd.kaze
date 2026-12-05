@@ -1,0 +1,572 @@
+# autograd.kaze -- Plan 19.12 compile-time symbolic differentiation.
+#
+# A forward routine that is a straight-line sequence of tensor lets can be
+# differentiated ahead of time.  The program asks for it with
+#
+#   let grads = static_grad(forward, x, y, w, b)
+#
+# The lowering below synthesises a second routine, `forward_grad`, whose
+# parameters are the forward parameters and whose result is the gradient of
+# every tensor parameter in declaration order.  The generated routine replays
+# the forward lets and then applies one VJP per binding in reverse order using
+# the plain tensor kernels, so it allocates no tape node and creates no runtime
+# graph.  The generated item is a normal ACTION: the checker shape-checks it
+# and the C emitter compiles it exactly like hand-written Kaze.
+#
+# The subset is deliberately explicit.  A body that loops, branches, calls a
+# user routine or uses an op without a VJP is refused with E_KAZE_STATIC_GRAD
+# instead of being silently approximated.
+#
+# VJP notation: for a forward binding `v = f(a, b)`, `g` is d(loss)/d(v) and
+# the rule contributes `d(loss)/d(a)` and `d(loss)/d(b)`.  Every contribution
+# is accumulated with tensor_add, so a value used twice gets both terms.
+
+use "./ast.kaze"
+action slice_from(s: text, start: num) -> text:
+    let out = ""
+    let i = start
+    while i < len(s) bounded 100000:
+        out += ((s)[i] otherwise "")
+        i += 1
+    return out
+
+action ag_starts_with(s: text, prefix: text) -> num:
+    let n = len(prefix)
+    if n > len(s):
+        return 0
+    let i = 0
+    while i < n bounded 1000:
+        if ((s)[i] otherwise "?") != ((prefix)[i] otherwise "!"):
+            return 0
+        i += 1
+    return 1
+
+action ag_err(line: num, msg: text) -> text:
+    return ("E_KAZE_STATIC_GRAD at line " + line + ": " + msg)
+
+action ag_list_has(xs: list, want: text) -> num:
+    for x in xs:
+        if x == want:
+            return 1
+    return 0
+
+action ag_find_item(items: list, name: text) -> AstNode:
+    for item in items:
+        if (item).name == name:
+            return item
+    return none_node()
+
+action ag_find_action(items: list, name: text) -> AstNode:
+    for item in items:
+        if ((item).name == name) and ((item).kind == "ACTION"):
+            return item
+    return none_node()
+
+# ── marker detection ────────────────────────────────────────────────────
+
+# A static_grad call is the only marker, so a program without one pays a plain
+# tree walk and never builds a replacement tree.
+action ag_has_marker_node(n: AstNode) -> num:
+    recursion bounded 256
+    if ((n).kind == "CALL") and ((n).name == "static_grad"):
+        return 1
+    for c in (n).children:
+        if ag_has_marker_node(c) == 1:
+            return 1
+    return 0
+
+action ag_program_has_marker(prog: AstNode) -> num:
+    for item in program_items(prog):
+        if ((item).kind == "ACTION") or ((item).kind == "TEST") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER"):
+            if ag_has_marker_node(item) == 1:
+                return 1
+    return 0
+
+# ── static types ────────────────────────────────────────────────────────
+#
+# Only tensor bindings carry a gradient.  The type of an expression is kept as
+# one word: a parameter's declared `tensor<...>` prefix is enough because Kaze
+# does not need the dimensions here; the checker proves those on the generated
+# routine.
+
+action ag_is_tensor_type(ty: text) -> num:
+    if ag_starts_with(ty, "tensor") == 1:
+        return 1
+    return 0
+
+action ag_type_lookup(env: list, name: text) -> text:
+    for pair in env:
+        if ((pair)[0] otherwise "") == name:
+            return ((pair)[1] otherwise "?")
+    return "?"
+
+action ag_tensor_op(name: text) -> num:
+    if (name == "matmul") or (name == "matmul_t") or (name == "add_bias"):
+        return 1
+    if (name == "tensor_add") or (name == "tensor_sub") or (name == "tensor_mul") or (name == "tensor_div"):
+        return 1
+    if (name == "tensor_neg") or (name == "tensor_scale"):
+        return 1
+    if (name == "transpose") or (name == "reshape") or (name == "reshape_like"):
+        return 1
+    if (name == "relu") or (name == "gelu") or (name == "silu"):
+        return 1
+    if (name == "softmax") or (name == "rms_norm") or (name == "layer_norm"):
+        return 1
+    if (name == "tensor_sum") or (name == "tensor_mean"):
+        return 1
+    if (name == "zeros_like") or (name == "ones_like") or (name == "sum_rows") or (name == "step_mask"):
+        return 1
+    if (name == "im2col") or (name == "col2im"):
+        return 1
+    return 0
+
+action ag_scalar_op(name: text) -> num:
+    if (name == "tensor_get") or (name == "tensor_numel") or (name == "argmax"):
+        return 1
+    if (name == "sin") or (name == "cos") or (name == "tan") or (name == "sqrt") or (name == "atan2"):
+        return 1
+    if (name == "abs") or (name == "min") or (name == "max") or (name == "floor") or (name == "ceil") or (name == "round"):
+        return 1
+    if (name == "code") or (name == "character") or (name == "byte_at"):
+        return 1
+    return 0
+
+action ag_expr_type(e: AstNode, env: list) -> text:
+    recursion bounded 64
+    if (e).kind == "NUM":
+        return "num"
+    if (e).kind == "STR":
+        return "text"
+    if (e).kind == "BOOL":
+        return "bool"
+    if (e).kind == "LIST":
+        return "list"
+    if (e).kind == "IDENT":
+        return ag_type_lookup(env, (e).name)
+    if (e).kind == "BIN":
+        if ((e).name == "+") or ((e).name == "-") or ((e).name == "*") or ((e).name == "/") or ((e).name == "%"):
+            return "num"
+        return "?"
+    if (e).kind == "CALL":
+        if (e).name == "tensor_shape":
+            return "list"
+        if ag_tensor_op((e).name) == 1:
+            return "tensor"
+        if ag_scalar_op((e).name) == 1:
+            return "num"
+        return "?"
+    return "?"
+
+# ── dependency analysis ─────────────────────────────────────────────────
+
+action ag_idents_collect(n: AstNode, out) -> num:
+    recursion bounded 256
+    if (n).kind == "IDENT":
+        vbuf_add(out, (n).name)
+    for c in (n).children:
+        ag_idents_collect(c, out)
+    return 0
+
+# ── VJP rules ───────────────────────────────────────────────────────────
+#
+# The result is [contributions, error].  A contribution is [binding, expr].
+# Operands that receive a gradient must be named bindings: an arbitrary
+# subexpression has no place to accumulate into, and accepting one silently
+# would drop part of the derivative.
+
+action ag_need_idents(e: AstNode, line: num) -> text:
+    if (e).kind != "IDENT":
+        return ag_err(line, "an operand that carries a gradient must be a named binding")
+    return ""
+
+action ag_vjp(e: AstNode, g: AstNode, line: num) -> list:
+    recursion bounded 64
+    if (e).kind == "IDENT":
+        return [[[(e).name, g]], ""]
+    if (e).kind != "CALL":
+        return [[], ag_err(line, ("only a named tensor binding or a tensor op can be differentiated, not " + (e).kind))]
+    let name = (e).name
+    if (name == "zeros_like") or (name == "ones_like"):
+        return [[], ""]
+    if (name == "matmul") or (name == "matmul_t"):
+        if len((e).children) != 2:
+            return [[], ag_err(line, (name + " needs two operands"))]
+        let a = child_at(e, 0)
+        let b = child_at(e, 1)
+        let bad = ag_need_idents(a, line)
+        if bad == "":
+            bad = ag_need_idents(b, line)
+        if bad != "":
+            return [[], bad]
+        if name == "matmul":
+            return [[[(a).name, make_call("matmul_t", [g, b], line)], [(b).name, make_call("matmul", [make_call("transpose", [a], line), g], line)]], ""]
+        return [[[(a).name, make_call("matmul", [g, b], line)], [(b).name, make_call("matmul", [make_call("transpose", [g], line), a], line)]], ""]
+    if name == "add_bias":
+        if len((e).children) != 2:
+            return [[], ag_err(line, "add_bias needs two operands")]
+        let a = child_at(e, 0)
+        let b = child_at(e, 1)
+        let bad = ag_need_idents(a, line)
+        if bad == "":
+            bad = ag_need_idents(b, line)
+        if bad != "":
+            return [[], bad]
+        return [[[(a).name, g], [(b).name, make_call("sum_rows", [g], line)]], ""]
+    if (name == "tensor_add") or (name == "tensor_sub") or (name == "tensor_mul") or (name == "tensor_div"):
+        if len((e).children) != 2:
+            return [[], ag_err(line, (name + " needs two operands"))]
+        let a = child_at(e, 0)
+        let b = child_at(e, 1)
+        let bad = ag_need_idents(a, line)
+        if bad == "":
+            bad = ag_need_idents(b, line)
+        if bad != "":
+            return [[], bad]
+        if name == "tensor_add":
+            return [[[(a).name, g], [(b).name, g]], ""]
+        if name == "tensor_sub":
+            return [[[(a).name, g], [(b).name, make_call("tensor_neg", [g], line)]], ""]
+        if name == "tensor_mul":
+            return [[[(a).name, make_call("tensor_mul", [g, b], line)], [(b).name, make_call("tensor_mul", [g, a], line)]], ""]
+        let denom = make_call("tensor_mul", [b, b], line)
+        let db = make_call("tensor_neg", [make_call("tensor_div", [make_call("tensor_mul", [g, a], line), denom], line)], line)
+        return [[[(a).name, make_call("tensor_div", [g, b], line)], [(b).name, db]], ""]
+    if name == "tensor_neg":
+        let a = child_at(e, 0)
+        let bad = ag_need_idents(a, line)
+        if bad != "":
+            return [[], bad]
+        return [[[(a).name, make_call("tensor_neg", [g], line)]], ""]
+    if name == "tensor_scale":
+        if len((e).children) != 2:
+            return [[], ag_err(line, "tensor_scale needs a tensor and a scalar")]
+        let a = child_at(e, 0)
+        let bad = ag_need_idents(a, line)
+        if bad != "":
+            return [[], bad]
+        return [[[(a).name, make_call("tensor_scale", [g, child_at(e, 1)], line)]], ""]
+    if name == "relu":
+        let a = child_at(e, 0)
+        let bad = ag_need_idents(a, line)
+        if bad != "":
+            return [[], bad]
+        return [[[(a).name, make_call("tensor_mul", [g, make_call("step_mask", [a], line)], line)]], ""]
+    if name == "transpose":
+        let a = child_at(e, 0)
+        let bad = ag_need_idents(a, line)
+        if bad != "":
+            return [[], bad]
+        return [[[(a).name, make_call("transpose", [g], line)]], ""]
+    if name == "reshape":
+        if len((e).children) < 1:
+            return [[], ag_err(line, "reshape needs an operand")]
+        let a = child_at(e, 0)
+        let bad = ag_need_idents(a, line)
+        if bad != "":
+            return [[], bad]
+        return [[[(a).name, make_call("reshape_like", [g, a], line)]], ""]
+    if name == "im2col":
+        if len((e).children) != 5:
+            return [[], ag_err(line, "im2col needs x, kh, kw, stride and pad")]
+        let a = child_at(e, 0)
+        let bad = ag_need_idents(a, line)
+        if bad != "":
+            return [[], bad]
+        let back = make_call("col2im", [g, a, child_at(e, 1), child_at(e, 2), child_at(e, 3), child_at(e, 4)], line)
+        return [[[(a).name, back]], ""]
+    if name == "col2im":
+        if len((e).children) != 6:
+            return [[], ag_err(line, "col2im needs cols, like, kh, kw, stride and pad")]
+        let a = child_at(e, 0)
+        let bad = ag_need_idents(a, line)
+        if bad != "":
+            return [[], bad]
+        let back = make_call("im2col", [g, child_at(e, 2), child_at(e, 3), child_at(e, 4), child_at(e, 5)], line)
+        return [[[(a).name, back]], ""]
+    return [[], ag_err(line, ("'" + name + "' has no VJP; it is not part of the static-AD subset"))]
+
+# ── A-normal form ───────────────────────────────────────────────────────
+#
+# A VJP routes a gradient into its operands, so every tensor operand must be a
+# named binding.  Natural forward code writes relu(add_bias(matmul(x, w), b)),
+# so nested tensor calls are lifted into `sg_tN` lets before differentiation.
+# The lifted bindings are ordinary lets, so their VJPs run in the same reverse
+# pass and the forward replay recomputes the same values.
+
+action ag_anf(e: AstNode, pre: list, n: num, line: num) -> list:
+    recursion bounded 64
+    if (e).kind == "CALL":
+        let kids = []
+        for c in (e).children:
+            let r = ag_anf(c, pre, n, line)
+            pre = ((r)[1] otherwise pre)
+            n = ((r)[2] otherwise n)
+            kids += [((r)[0] otherwise c)]
+        let call = make_call((e).name, kids, line)
+        if ag_tensor_op((e).name) == 1:
+            let tmp = ("sg_t" + n)
+            pre += [make_stmt("LET", tmp, [call], line)]
+            n += 1
+            return [make_ident(tmp, line), pre, n]
+        return [call, pre, n]
+    if len((e).children) == 0:
+        return [e, pre, n]
+    let kids = []
+    for c in (e).children:
+        let r = ag_anf(c, pre, n, line)
+        pre = ((r)[1] otherwise pre)
+        n = ((r)[2] otherwise n)
+        kids += [((r)[0] otherwise c)]
+    return [make_node((e).kind, (e).name, (e).val_str, (e).val_num, kids, (e).line), pre, n]
+
+# ── backward synthesis ──────────────────────────────────────────────────
+
+action ag_grad_name(name: text) -> text:
+    return ("sg_d_" + name)
+
+# The result is a record, not a list: list indexing needs a proved bound, and a
+# field read is total.  `mlp_loss` becomes `Mlp_lossGrad` with fields `d_x`,
+# `d_w1`, ... holding the gradient of each tensor parameter.
+action ag_record_name(name: text) -> text:
+    let first = ((name)[0] otherwise "?")
+    let up = character((code(first) - 32))
+    return (up + (slice_from(name, 1) + "Grad"))
+
+action ag_param_tensor_names(params: AstNode) -> list:
+    let out = []
+    for p in (params).children:
+        if ag_is_tensor_type((p).val_str) == 1:
+            out += [(p).name]
+    return out
+
+action ag_target_known(params: AstNode, bindings: list, live: list, target: text) -> num:
+    for p in (params).children:
+        if ((p).name == target) and (ag_is_tensor_type((p).val_str) == 1):
+            return 1
+    for b in bindings:
+        if ((b)[0] otherwise "") == target:
+            if ((b)[2] otherwise "") == "tensor":
+                if ag_list_has(live, target) == 1:
+                    return 1
+    return 0
+
+action ag_build_backward(f: AstNode, genname: text) -> list:
+    recursion bounded 32
+    let line = (f).line
+    let params = child_at(f, 0)
+    let body = child_at(f, 2)
+    if (body).kind != "BLOCK":
+        return [none_node(), none_node(), ag_err(line, "the forward pass must have an indented body")]
+    let env = []
+    for p in (params).children:
+        if (p).val_str == "":
+            return [none_node(), none_node(), ag_err(line, ("declare a type for parameter '" + (p).name + "' so static_grad can tell a tensor from a scalar"))]
+        let ty = "num"
+        if ag_is_tensor_type((p).val_str) == 1:
+            ty = "tensor"
+        env += [[(p).name, ty]]
+    let bindings = []
+    let replay = []
+    let ret = none_node()
+    let nret = 0
+    let bad = ""
+    let lifted = 0
+    for st in (body).children:
+        if (st).kind == "LET":
+            if len((st).children) != 1:
+                bad = "a let on the loss path must bind exactly one expression"
+            elif bad == "":
+                let anf = ag_anf(child_at(st, 0), [], lifted, line)
+                let pre = ((anf)[1] otherwise [])
+                lifted = ((anf)[2] otherwise lifted)
+                for ps in pre:
+                    bindings += [[(ps).name, child_at(ps, 0), "tensor"]]
+                    replay += [ps]
+                    env += [[(ps).name, "tensor"]]
+                let e = ((anf)[0] otherwise none_node())
+                let ty = ag_expr_type(e, env)
+                if ty == "?":
+                    bad = ("cannot infer the static type of '" + (st).name + "'")
+                else:
+                    bindings += [[(st).name, e, ty]]
+                    replay += [make_stmt("LET", (st).name, [e], line)]
+                    env += [[(st).name, ty]]
+        elif (st).kind == "RETURN":
+            nret += 1
+            if len((st).children) == 1:
+                let anf = ag_anf(child_at(st, 0), [], lifted, line)
+                let pre = ((anf)[1] otherwise [])
+                lifted = ((anf)[2] otherwise lifted)
+                for ps in pre:
+                    bindings += [[(ps).name, child_at(ps, 0), "tensor"]]
+                    replay += [ps]
+                    env += [[(ps).name, "tensor"]]
+                ret = ((anf)[0] otherwise none_node())
+        else:
+            bad = ("static_grad accepts a straight-line body of let bindings and one return; " + (st).kind + " is not supported")
+    if bad != "":
+        return [none_node(), none_node(), ag_err(line, bad)]
+    if nret != 1:
+        return [none_node(), none_node(), ag_err(line, "the forward pass must return exactly once")]
+    let retty = ag_expr_type(ret, env)
+    if retty != "tensor":
+        return [none_node(), none_node(), ag_err(line, "the forward pass must return a tensor so a seed gradient has its shape")]
+    # The returned expression becomes a binding of its own, so the seed and the
+    # reverse pass treat it like every other value on the loss path.
+    bindings += [["sg_out", ret, "tensor"]]
+    replay += [make_stmt("LET", "sg_out", [ret], line)]
+    # Liveness: a binding that the return value does not reach costs no
+    # gradient allocation and no VJP.
+    let live = ["sg_out"]
+    let i = (len(bindings) - 1)
+    while i >= 0 bounded 100000:
+        let b = ((bindings)[i] otherwise [])
+        let nm = ((b)[0] otherwise "")
+        let ty = ((b)[2] otherwise "")
+        if ag_list_has(live, nm) == 1:
+            # Only tensor dependencies carry a gradient; a scalar constant or a
+            # shape list on the path is replayed but has no VJP.
+            if ty == "tensor":
+                let ids = vbuf_new()
+                ag_idents_collect(((b)[1] otherwise none_node()), ids)
+                for id in vbuf_list(ids):
+                    if (ag_type_lookup(env, id) == "tensor") and (ag_list_has(live, id) == 0):
+                        live += [id]
+        i -= 1
+    let stmts = []
+    for st in replay:
+        stmts += [st]
+    for p in (params).children:
+        if ag_is_tensor_type((p).val_str) == 1:
+            let gn = ag_grad_name((p).name)
+            stmts += [make_stmt("LET", gn, [make_call("zeros_like", [make_ident((p).name, line)], line)], line)]
+    for b in bindings:
+        if ((b)[2] otherwise "") == "tensor":
+            let nm = ((b)[0] otherwise "")
+            if ag_list_has(live, nm) == 1:
+                let gn = ag_grad_name(nm)
+                stmts += [make_stmt("LET", gn, [make_call("zeros_like", [make_ident(nm, line)], line)], line)]
+    stmts += [make_stmt("SET", ag_grad_name("sg_out"), [make_call("ones_like", [make_ident("sg_out", line)], line)], line)]
+    i = (len(bindings) - 1)
+    while i >= 0 bounded 100000:
+        let b = ((bindings)[i] otherwise [])
+        let nm = ((b)[0] otherwise "")
+        if (((b)[2] otherwise "") == "tensor") and (ag_list_has(live, nm) == 1):
+            let vr = ag_vjp(((b)[1] otherwise none_node()), make_ident(ag_grad_name(nm), line), line)
+            let contribs = ((vr)[0] otherwise [])
+            let err = ((vr)[1] otherwise "")
+            if err != "":
+                return [none_node(), none_node(), err]
+            for c in contribs:
+                let target = ((c)[0] otherwise "")
+                let dexpr = ((c)[1] otherwise none_node())
+                if ag_target_known(params, bindings, live, target) == 0:
+                    return [none_node(), none_node(), ag_err(line, ("the gradient of '" + nm + "' flows into '" + target + "', which is not a differentiable tensor binding"))]
+                let gn = ag_grad_name(target)
+                let sum = make_call("tensor_add", [make_ident(gn, line), dexpr], line)
+                stmts += [make_stmt("SET", gn, [sum], line)]
+        i -= 1
+    let recname = ag_record_name((f).name)
+    let fields = []
+    let args = []
+    for p in (params).children:
+        if ag_is_tensor_type((p).val_str) == 1:
+            let field = ("d_" + (p).name)
+            fields += [make_field_def(field, (p).val_str, line)]
+            args += [make_named_arg(field, make_ident(ag_grad_name((p).name), line), line)]
+    let record = make_record_item(recname, fields, line)
+    stmts += [make_stmt("RETURN", "", [make_call(recname, args, line)], line)]
+    let contracts = make_node("CONTRACTS", "", "", 0, [], line)
+    let built = make_item("action", genname, params, contracts, recname, make_block("body", stmts, line), line)
+    return [built, record, ""]
+
+# ── lowering ────────────────────────────────────────────────────────────
+
+action ag_made_has(made: list, name: text) -> num:
+    for item in made:
+        if (item).name == name:
+            return 1
+    return 0
+
+action ag_synth_call(call: AstNode, items: list, made: list, errs: list) -> list:
+    let line = (call).line
+    let args = (call).children
+    let zero = make_num("0", line)
+    if len(args) < 2:
+        return [zero, made, (errs + [make_node("UNKNOWN_ITEM", "static_grad", ag_err(line, "static_grad needs a forward routine and its arguments"), 0, [], line)])]
+    let target = child_at(call, 0)
+    if (target).kind != "IDENT":
+        return [zero, made, (errs + [make_node("UNKNOWN_ITEM", "static_grad", ag_err(line, "the first argument must name a forward routine"), 0, [], line)])]
+    let fname = (target).name
+    let f = ag_find_action(items, fname)
+    if (f).kind == "NONE":
+        return [zero, made, (errs + [make_node("UNKNOWN_ITEM", "static_grad", ag_err(line, ("'" + fname + "' is not an action in this file")), 0, [], line)])]
+    let params = (child_at(f, 0)).children
+    if len(params) != (len(args) - 1):
+        return [zero, made, (errs + [make_node("UNKNOWN_ITEM", "static_grad", ag_err(line, ("'" + fname + "' takes " + len(params) + " parameters, the call passes " + (len(args) - 1))), 0, [], line)])]
+    let genname = (fname + "_grad")
+    let recname = ag_record_name(fname)
+    if ((ag_find_item(items, genname)).kind != "NONE") or (ag_made_has(made, genname) == 1):
+        return [zero, made, (errs + [make_node("UNKNOWN_ITEM", "static_grad", ag_err(line, ("the generated name '" + genname + "' is already taken")), 0, [], line)])]
+    if ((ag_find_item(items, recname)).kind != "NONE") or (ag_made_has(made, recname) == 1):
+        return [zero, made, (errs + [make_node("UNKNOWN_ITEM", "static_grad", ag_err(line, ("the generated record '" + recname + "' is already taken")), 0, [], line)])]
+    let built = ag_build_backward(f, genname)
+    let err = ((built)[2] otherwise "")
+    if err != "":
+        return [zero, made, (errs + [make_node("UNKNOWN_ITEM", "static_grad", err, 0, [], line)])]
+    let call_args = []
+    let i = 1
+    while i < len(args) bounded 4096:
+        call_args += [((args)[i] otherwise none_node())]
+        i += 1
+    let made2 = (made + [((built)[1] otherwise none_node()), ((built)[0] otherwise none_node())])
+    return [make_call(genname, call_args, line), made2, errs]
+
+action ag_rewrite_node(n: AstNode, items: list, made: list, errs: list) -> list:
+    recursion bounded 256
+    if ((n).kind == "CALL") and ((n).name == "static_grad"):
+        return ag_synth_call(n, items, made, errs)
+    if ag_has_marker_node(n) == 0:
+        return [n, made, errs]
+    let kids = []
+    for c in (n).children:
+        let r = ag_rewrite_node(c, items, made, errs)
+        made = ((r)[1] otherwise made)
+        errs = ((r)[2] otherwise errs)
+        kids += [((r)[0] otherwise c)]
+    return [make_node((n).kind, (n).name, (n).val_str, (n).val_num, kids, (n).line), made, errs]
+
+action ag_lower_item(item: AstNode, items: list, made: list, errs: list) -> list:
+    recursion bounded 32
+    if ag_has_marker_node(item) == 0:
+        return [item, made, errs]
+    let kids = []
+    for c in (item).children:
+        let r = ag_rewrite_node(c, items, made, errs)
+        made = ((r)[1] otherwise made)
+        errs = ((r)[2] otherwise errs)
+        kids += [((r)[0] otherwise c)]
+    return [make_node((item).kind, (item).name, (item).val_str, (item).val_num, kids, (item).line), made, errs]
+
+# Rewrite every static_grad call, append one generated action per forward
+# routine, and turn a refusal into an UNKNOWN_ITEM so the checker reports it.
+# Lowering is idempotent: with no marker left the program is returned as is.
+action autograd_lower(prog: AstNode) -> AstNode:
+    recursion bounded 32
+    if ag_program_has_marker(prog) == 0:
+        return prog
+    let raw_items = program_items(prog)
+    let items = []
+    let made = []
+    let errs = []
+    for item in raw_items:
+        let r = ag_lower_item(item, raw_items, made, errs)
+        made = ((r)[1] otherwise made)
+        errs = ((r)[2] otherwise errs)
+        items += [((r)[0] otherwise item)]
+    for item in made:
+        items += [item]
+    for e in errs:
+        items += [e]
+    return make_program((program_uses(prog)).children, (program_needs(prog)).children, items, program_config(prog))

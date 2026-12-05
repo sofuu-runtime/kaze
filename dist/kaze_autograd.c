@@ -59,6 +59,15 @@ static void tape_fail(const char *msg)
     (void)kaze_trap(KAZE_ERR_BADARG, msg);
 }
 
+/* Plan 19.12: a cumulative allocation counter makes the static-AD promise
+ * measurable rather than inferred from a matching number. */
+static size_t g_tape_nodes_allocated;
+
+size_t kaze_tape_nodes_allocated(void)
+{
+    return g_tape_nodes_allocated;
+}
+
 kaze_tape_t *kaze_tape_new(kaze_arena_t *arena)
 {
     kaze_tape_t *t;
@@ -156,6 +165,7 @@ void kaze_tape_reset(kaze_tape_t *tape)
 
 static kaze_tape_node_t *tape_push(kaze_tape_t *tape, kaze_tape_op_t op)
 {
+    g_tape_nodes_allocated += 1;
     kaze_tape_node_t *n;
 
     if (tape->count == tape->cap) {
@@ -1095,49 +1105,14 @@ kaze_tensor_t *kaze_tape_im2col(kaze_tape_t *tape, kaze_arena_t *arena,
 {
     kaze_tensor_t *out;
     kaze_tape_node_t *n;
-    int64_t dims[2];
-    int64_t B, C, H, W, OH, OW, b, c, oh, ow, i, j;
 
-    if (tape == NULL || arena == NULL || x == NULL || x->rank != 4 ||
-        kh < 1 || kw < 1 || stride < 1 || pad < 0) {
-        tape_fail("kaze_tape_im2col needs [B, C, H, W] and positive kernel/stride");
+    if (tape == NULL) {
+        tape_fail("kaze_tape_im2col needs a tape");
         return NULL;
     }
-    B = x->shape[0];
-    C = x->shape[1];
-    H = x->shape[2];
-    W = x->shape[3];
-    OH = (H + 2 * pad - kh) / stride + 1;
-    OW = (W + 2 * pad - kw) / stride + 1;
-    if (OH < 1 || OW < 1) {
-        tape_fail("kaze_tape_im2col kernel is larger than the padded image");
-        return NULL;
-    }
-    dims[0] = B * OH * OW;
-    dims[1] = C * kh * kw;
-    out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, 2, dims);
+    out = kaze_tensor_im2col(arena, x, kh, kw, stride, pad);
     if (out == NULL) {
         return NULL;
-    }
-    for (b = 0; b < B; b++) {
-        for (oh = 0; oh < OH; oh++) {
-            for (ow = 0; ow < OW; ow++) {
-                int64_t row = (b * OH + oh) * OW + ow;
-                for (c = 0; c < C; c++) {
-                    for (i = 0; i < kh; i++) {
-                        for (j = 0; j < kw; j++) {
-                            int64_t y = oh * stride + i - pad;
-                            int64_t z = ow * stride + j - pad;
-                            double v = 0.0;
-                            if (y >= 0 && y < H && z >= 0 && z < W) {
-                                v = (double)kaze_tensor_get(x, ((b * C + c) * H + y) * W + z);
-                            }
-                            kaze_tensor_set(out, row * dims[1] + (c * kh + i) * kw + j, (kaze_float_t)v);
-                        }
-                    }
-                }
-            }
-        }
     }
     n = tape_push(tape, KAZE_TAPE_IM2COL);
     if (n == NULL) {

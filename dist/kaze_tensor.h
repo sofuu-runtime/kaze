@@ -306,6 +306,27 @@ kaze_tensor_t *kaze_tensor_conv_transpose2d(kaze_arena_t *arena,
                                             const kaze_tensor_t *w,
                                             const kaze_tensor_t *bias,
                                             int32_t stride, int32_t pad);
+/* Plan 19.12 static-AD kernels. A compiler-synthesised backward pass calls
+ * these directly, so it needs no tape node: zeros_like/ones_like allocate the
+ * seed, reshape_like restores a value's shape, sum_rows is the VJP of a
+ * broadcast bias, step_mask carries relu's derivative, and im2col/col2im are
+ * the forward and scatter halves of a convolution. */
+kaze_tensor_t *kaze_tensor_zeros_like(kaze_arena_t *arena, const kaze_tensor_t *t);
+kaze_tensor_t *kaze_tensor_ones_like(kaze_arena_t *arena, const kaze_tensor_t *t);
+kaze_tensor_t *kaze_tensor_reshape_like(kaze_arena_t *arena,
+                                        const kaze_tensor_t *t,
+                                        const kaze_tensor_t *like);
+kaze_tensor_t *kaze_tensor_sum_rows(kaze_arena_t *arena, const kaze_tensor_t *t);
+kaze_tensor_t *kaze_tensor_step_mask(kaze_arena_t *arena, const kaze_tensor_t *t);
+kaze_tensor_t *kaze_tensor_im2col(kaze_arena_t *arena, const kaze_tensor_t *x,
+                                  int32_t kh, int32_t kw, int32_t stride,
+                                  int32_t pad);
+kaze_tensor_t *kaze_tensor_col2im(kaze_arena_t *arena,
+                                  const kaze_tensor_t *cols,
+                                  const kaze_tensor_t *like,
+                                  int32_t kh, int32_t kw, int32_t stride,
+                                  int32_t pad);
+
 /* ------------------------------------------------------------------------- */
 /* Reverse-mode automatic differentiation (training substrate)                 */
 /* ------------------------------------------------------------------------- */
@@ -371,6 +392,9 @@ typedef enum kaze_tape_op_t {
 } kaze_tape_op_t;
 
 kaze_tape_t *kaze_tape_new(kaze_arena_t *arena);
+/* Nodes ever appended to any tape. Static-AD code must leave this unchanged;
+ * the 19.12 gate reads it before and after a compiled backward pass. */
+size_t kaze_tape_nodes_allocated(void);
 /* A tape that owns its storage. The header and node array survive a reset of the
  * caller's step arena (tensor_step()), so one tape serves a whole training run:
  * kaze_tape_reset() rewinds it for the next step without freeing the tape. */

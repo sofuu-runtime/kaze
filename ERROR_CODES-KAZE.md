@@ -58,6 +58,7 @@ diagnostic cannot land undocumented.
 | `E_KAZE_RESERVED` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `acc += [diag("E_KAZE_RESERVED", (n).line, ("'" + nm + "' starts with _kz_, which the compiler reserves for its own bookkeeping"))]` |
 | `E_KAZE_RESERVED_NAME` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `out += [diag("E_KAZE_RESERVED_NAME", (item).line, ("'" + (item).name + "' is a builtin; a routine may not reuse the name"))]` |
 | `E_KAZE_SHAPE_MISMATCH` | `compiler/checker.kaze`, `compiler/kaze_self.kaze`, `compiler/module.kaze` | `out += [diag_in("E_KAZE_SHAPE_MISMATCH", (call).line, ("'" + (item).name + "' expects " + render_spec(want_shape) + " for '" + (p).name + "' but the argument...` |
+| `E_KAZE_STATIC_GRAD` | `compiler/autograd.kaze`, `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `# user routine or uses an op without a VJP is refused with E_KAZE_STATIC_GRAD` |
 | `E_KAZE_TAG_COLLISION` | `compiler/kaze_self.kaze`, `compiler/module.kaze` | `cur_diags += [diag_in("E_KAZE_TAG_COLLISION", 1, ("module tag " + tag + " is shared by " + (m).path + " and " + norm + "; rename one path"), norm)]` |
 | `E_KAZE_TASK_BOUND` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze` | `h += "        kz_conc_fail(\"E_KAZE_TASK_BOUND\", \"the task ceiling is reached; raise KAZE_MAX_TASKS or spawn fewer tasks\");\n"` |
 | `E_KAZE_UNIT_MISMATCH` | `compiler/checker.kaze`, `compiler/kaze_self.kaze`, `compiler/module.kaze` | `# reports as E_KAZE_UNIT_MISMATCH. Literals and in-unit wrappers carry a dimension;` |
@@ -65,4 +66,4 @@ diagnostic cannot land undocumented.
 | `E_KAZE_UNSUPPORTED` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze`, `compiler/machine.kaze` | `h += "    fprintf(stderr, \"E_KAZE_UNSUPPORTED: %s is not lowered by the pure-Kaze C emitter\\n\", what);\n"` |
 | `E_KAZE_YIELD` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   a. yield only inside a fiber body                 E_KAZE_YIELD` |
 
-Total: 57 codes in 17 compiler files.
+Total: 58 codes in 18 compiler files.

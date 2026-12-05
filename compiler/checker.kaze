@@ -26,6 +26,7 @@
 # everything else: type inference, unit algebra, host-record field fallbacks,
 # capability argument counts, contract satisfiability and interval propagation.
 use "./ast.kaze"
+use "./autograd.kaze"
 record Diagnostic:
     code: str
     line: num
@@ -228,6 +229,14 @@ action pure_builtin(name):
     if (name == "tensor_sum") or (name == "tensor_mean"):
         return 1
     if (name == "argmax") or (name == "tensor_get") or (name == "tensor_shape"):
+        return 1
+    # Plan 19.12 static-AD kernels: the generated backward pass is ordinary
+    # pure tensor code, so its helpers are pure builtins too.
+    if (name == "zeros_like") or (name == "ones_like") or (name == "reshape_like"):
+        return 1
+    if (name == "sum_rows") or (name == "step_mask") or (name == "tensor_neg") or (name == "tensor_scale"):
+        return 1
+    if (name == "im2col") or (name == "col2im") or (name == "tensor_numel") or (name == "tape_nodes"):
         return 1
     # tensor_step() releases the derived tensors of one training step. It is a
     # statement, and it answers 0 like every other value-free builtin.
@@ -2088,6 +2097,35 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
     if name == "tensor_shape":
         let rx = infer_expr(child_at(e, 0), env, binds, items, diags)
         return [["list"], ((rx)[1] otherwise ""), ((rx)[2] otherwise "")]
+    if name == "tensor_numel":
+        let rn = infer_expr(child_at(e, 0), env, binds, items, diags)
+        return [["num"], ((rn)[1] otherwise ""), ((rn)[2] otherwise "")]
+    if name == "tape_nodes":
+        return [["num"], binds, diags]
+    if (name == "zeros_like") or (name == "ones_like") or (name == "step_mask") or (name == "tensor_neg"):
+        let rz = infer_expr(child_at(e, 0), env, binds, items, diags)
+        return [((rz)[0] otherwise ["?"]), ((rz)[1] otherwise ""), ((rz)[2] otherwise "")]
+    if name == "tensor_scale":
+        let rs = infer_expr(child_at(e, 0), env, binds, items, diags)
+        return [((rs)[0] otherwise ["?"]), ((rs)[1] otherwise ""), ((rs)[2] otherwise "")]
+    if name == "reshape_like":
+        let rt = infer_expr(child_at(e, 0), env, binds, items, diags)
+        let rl = infer_expr(child_at(e, 1), env, ((rt)[1] otherwise ""), items, ((rt)[2] otherwise ""))
+        return [((rl)[0] otherwise ["?"]), ((rl)[1] otherwise ""), ((rl)[2] otherwise "")]
+    if name == "sum_rows":
+        let rr = infer_expr(child_at(e, 0), env, binds, items, diags)
+        let sp = ((rr)[0] otherwise "")
+        let rank = rank_of(sp)
+        if rank >= 1:
+            return [["tensor", dim_of(sp, (rank - 1))], ((rr)[1] otherwise ""), ((rr)[2] otherwise "")]
+        return [["tensor", "?"], ((rr)[1] otherwise ""), ((rr)[2] otherwise "")]
+    if name == "im2col":
+        let ri = infer_expr(child_at(e, 0), env, binds, items, diags)
+        return [["tensor", "?", "?"], ((ri)[1] otherwise ""), ((ri)[2] otherwise "")]
+    if name == "col2im":
+        let rc = infer_expr(child_at(e, 0), env, binds, items, diags)
+        let rk = infer_expr(child_at(e, 1), env, ((rc)[1] otherwise ""), items, ((rc)[2] otherwise ""))
+        return [((rk)[0] otherwise ["?"]), ((rk)[1] otherwise ""), ((rk)[2] otherwise "")]
     if name == "list_shuffle":
         let rs = infer_expr(child_at(e, 0), env, binds, items, diags)
         return [["list"], ((rs)[1] otherwise ""), ((rs)[2] otherwise "")]
@@ -2472,6 +2510,11 @@ action tensor_diags(items: list, need_list: list, needs_node: AstNode) -> list:
     return out
 
 action check_program(prog: AstNode):
+    # Plan 19.12: a static_grad call is lowered before any rule looks at the
+    # tree, so the synthesised backward routine is checked like authored code.
+    return check_program_impl(autograd_lower(prog))
+
+action check_program_impl(prog: AstNode):
     recursion bounded 200
     let out = []
     let items = program_items(prog)
@@ -2534,7 +2577,10 @@ action check_program(prog: AstNode):
             let msg = (item).val_str
             if len(msg) == 0:
                 msg = ("the machine reader does not know the form '" + (item).name + "'")
-            out += [diag("E_KAZE_PARSE", (item).line, msg)]
+            let code = "E_KAZE_PARSE"
+            if starts_with(msg, "E_KAZE_STATIC_GRAD") == 1:
+                code = "E_KAZE_STATIC_GRAD"
+            out += [diag(code, (item).line, msg)]
         if ((item).kind == "WHEN") or ((item).kind == "EVERY"):
             let body = child_at(item, 1)
             out = check_stmts((body).children, [], [], items, declared, open, out)

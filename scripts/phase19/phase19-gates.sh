@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # phase19-gates.sh -- Plan 19 (Python-parity ML/DL training and datasets) gates.
 # 19.1 gradcheck | 19.2 PyTorch parity | 19.3 datasets | 19.4 SafeTensors
-# 19.5 classical ML | 19.6 Metal. Missing pillars report SKIP, never a silent pass.
+# 19.5 classical ML | 19.6 Metal | 19.7 gap closure | 19.8 math/attention/RNN
+# 19.9 strict dispatch + AMP | 19.10 images, extra ML, targets + GGUF writer
+# 19.11 model registry + dataset loops | 19.12 compile-time static AD.
+# Missing pillars report SKIP, never a silent pass.
 set -u
 cd "$(dirname "$0")/../.." || exit 2
 ROOT=$(pwd)
@@ -973,6 +976,13 @@ EOS
     run '19.11 model registry + stateful layers' env ROOT="$ROOT" WORK="$WORK" bash "$WORK/model1911.sh"
 else
     printf '%-34s SKIP  (19.11 fixtures missing)\n' '19.11 model registry + stateful layers'; SKIP=$((SKIP + 1))
+fi
+
+# --- 19.12 compile-time symbolic AD synthesis ------------------------------
+if [ -f scripts/phase19/parity_static_ad.py ] && [ -f tests/phase19/static_ad_199.kaze ]; then
+    run '19.12 static AD synthesis' python3 scripts/phase19/parity_static_ad.py
+else
+    printf '%-34s SKIP  (static AD test or parity driver missing)\n' '19.12 static AD synthesis'; SKIP=$((SKIP + 1))
 fi
 
 echo
