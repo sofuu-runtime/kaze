@@ -1450,3 +1450,606 @@ action log_loss(actual, probability) -> num:
         i += 1
     let mean = ((total / n) otherwise 0)
     return (0 - mean)
+
+# ---------------------------------------------------------------------------
+# Plan 19.10c: ROC-AUC, Gaussian naive Bayes, linear SVM, DBSCAN, L-BFGS and
+# gradient-boosted trees.
+#
+# Every routine is deterministic: models are fitted from the arguments alone,
+# and the seeded ones draw from the same MINSTD stream the trees use.  All of
+# them are bounded, so a huge input returns a clamped model instead of looping
+# without end.
+# ---------------------------------------------------------------------------
+
+record GaussianNBModel:
+    classes: list
+    means: list
+    vars: list
+    priors: list
+
+record SVMModel:
+    weights: list
+    bias: num
+
+record GBDTModel:
+    trees: list
+    base: num
+    learning_rate: num
+    task: num
+
+action ml_dot(a, b) -> num:
+    let n = len(a)
+    let m = len(b)
+    if m < n:
+        n = m
+    let total = 0
+    let i = 0
+    while i < n bounded 4096:
+        total += (((a)[i] otherwise 0) * ((b)[i] otherwise 0))
+        i += 1
+    return total
+
+action ml_argmax(xs) -> num:
+    let best = 0
+    let best_v = ((xs)[0] otherwise 0)
+    let i = 1
+    while i < len(xs) bounded 1000000:
+        let v = ((xs)[i] otherwise 0)
+        if v > best_v:
+            best_v = v
+            best = i
+        i += 1
+    return best
+
+action ml_unique_sorted(labels) -> list:
+    let out = []
+    for label in labels:
+        let v = label
+        let placed = 0
+        let duplicate = 0
+        let next = []
+        for seen in out:
+            if (placed == 0) and (v < seen):
+                next += [v]
+                placed = 1
+            if v == seen:
+                duplicate = 1
+            next += [seen]
+        if (placed == 0) and (duplicate == 0):
+            next += [v]
+        out = next
+    return out
+
+# ---- ROC-AUC ---------------------------------------------------------------
+
+# Pairwise (Mann-Whitney) AUC with half credit for ties.  The quadratic form is
+# exact and keeps the routine free of a sort; the bound covers 4 million pairs,
+# beyond which the call is refused with a neutral 0.5 instead of stalling.
+action roc_auc(y_true, scores) -> num:
+    let n = len(y_true)
+    if len(scores) < n:
+        n = len(scores)
+    if n > 2000:
+        return 0.5
+    let positives = 0
+    let negatives = 0
+    let i = 0
+    while i < n bounded 2000:
+        if ((y_true)[i] otherwise 0) > 0.5:
+            positives += 1
+        else:
+            negatives += 1
+        i += 1
+    if (positives == 0) or (negatives == 0):
+        return 0.5
+    let credit = 0
+    i = 0
+    while i < n bounded 2000:
+        if ((y_true)[i] otherwise 0) > 0.5:
+            let si = ((scores)[i] otherwise 0)
+            let j = 0
+            while j < n bounded 2000:
+                if not (((y_true)[j] otherwise 0) > 0.5):
+                    let sj = ((scores)[j] otherwise 0)
+                    if si > sj:
+                        credit += 1
+                    if si == sj:
+                        credit += 0.5
+                j += 1
+        i += 1
+    return ((((credit / positives) otherwise 0) / negatives) otherwise 0)
+
+# ---- Gaussian naive Bayes --------------------------------------------------
+
+action gaussian_nb_fit(x, y, var_smoothing) -> GaussianNBModel:
+    let n = ml_rows(x)
+    let d = ml_cols(x)
+    let classes = ml_unique_sorted(y)
+    let want = len(classes)
+    let eps = var_smoothing
+    if not (eps > 0):
+        eps = 0.000000001
+    let means = []
+    let vars = []
+    let priors = []
+    let c = 0
+    while c < want bounded 4096:
+        let label = ((classes)[c] otherwise 0)
+        let count = 0
+        let sums = ml_zeros(d)
+        let squares = ml_zeros(d)
+        let i = 0
+        while i < n bounded 1000000:
+            if ((y)[i] otherwise 0) == label:
+                count += 1
+                let j = 0
+                while j < d bounded 4096:
+                    let v = ml_cell(x, i, j)
+                    sums = vector_set(sums, j, (((sums)[j] otherwise 0) + v))
+                    squares = vector_set(squares, j, (((squares)[j] otherwise 0) + (v * v)))
+                    j += 1
+            i += 1
+        let mean_row = []
+        let var_row = []
+        let j2 = 0
+        while j2 < d bounded 4096:
+            let mu = 0
+            let var = eps
+            if count > 0:
+                mu = ((((sums)[j2] otherwise 0) / count) otherwise 0)
+                var = (((((squares)[j2] otherwise 0) / count) otherwise 0) - (mu * mu))
+                if var < 0:
+                    var = 0
+                var += eps
+            mean_row += [mu]
+            var_row += [var]
+            j2 += 1
+        means += [mean_row]
+        vars += [var_row]
+        let prior = 0
+        if n > 0:
+            prior = ((count / n) otherwise 0)
+        priors += [prior]
+        c += 1
+    return GaussianNBModel(classes: classes, means: means, vars: vars, priors: priors)
+
+action gaussian_nb_log_proba(model: GaussianNBModel, row) -> list:
+    let out = []
+    let c = 0
+    let want = len((model).classes)
+    while c < want bounded 4096:
+        let mean_row = (((model).means)[c] otherwise [])
+        let var_row = (((model).vars)[c] otherwise [])
+        let prior = (((model).priors)[c] otherwise 0)
+        let lp = 0
+        if prior > 0:
+            lp = ml_ln(prior)
+        else:
+            lp = (0 - 700)
+        let j = 0
+        while j < len(mean_row) bounded 4096:
+            let mu = ((mean_row)[j] otherwise 0)
+            let var = ((var_row)[j] otherwise 1)
+            if not (var > 0):
+                var = 0.000000001
+            let diff = (((row)[j] otherwise 0) - mu)
+            lp += (0 - (0.5 * ml_ln((6.283185307179586 * var))))
+            lp += (0 - (((diff * diff / var) otherwise 0) * 0.5))
+            j += 1
+        out += [lp]
+        c += 1
+    return out
+
+action gaussian_nb_predict_one(model: GaussianNBModel, row) -> num:
+    let scores = gaussian_nb_log_proba(model, row)
+    let best = ml_argmax(scores)
+    return (((model).classes)[best] otherwise 0)
+
+action gaussian_nb_predict(model: GaussianNBModel, x) -> list:
+    let out = []
+    for row in x:
+        out += [gaussian_nb_predict_one(model, row)]
+    return out
+
+action gaussian_nb_score(model: GaussianNBModel, x, y) -> num:
+    let n = ml_rows(x)
+    if n == 0:
+        return 0
+    let hits = 0
+    let i = 0
+    while i < n bounded 1000000:
+        if gaussian_nb_predict_one(model, ml_row_at(x, i)) == ((y)[i] otherwise 0):
+            hits += 1
+        i += 1
+    return ((hits / n) otherwise 0)
+
+# ---- Linear SVM (Pegasos) --------------------------------------------------
+
+action svm_fit(x, y, lambda, epochs, seed) -> SVMModel:
+    let n = ml_rows(x)
+    let d = ml_cols(x)
+    let w = ml_zeros(d)
+    let b = 0
+    let lam = lambda
+    if not (lam > 0):
+        lam = 0.000001
+    let rounds = floor(epochs)
+    if rounds < 0:
+        rounds = 0
+    if rounds > 10000:
+        rounds = 10000
+    let t = 0
+    let e = 0
+    while e < rounds bounded 10000:
+        let order = ml_permutation(n, (seed + e))
+        for idx in order:
+            if (idx >= 0) and (idx < n):
+                t += 1
+                let eta = ((1 / (lam * t)) otherwise 0)
+                let label = 1
+                if ((y)[idx] otherwise 0) <= 0:
+                    label = (0 - 1)
+                let row = ml_row_at(x, idx)
+                let margin = (label * (ml_dot(w, row) + b))
+                let shrink = (1 - (eta * lam))
+                let j = 0
+                while j < d bounded 4096:
+                    w = vector_set(w, j, (((w)[j] otherwise 0) * shrink))
+                    j += 1
+                if margin < 1:
+                    j = 0
+                    while j < d bounded 4096:
+                        let add = (eta * label * ((row)[j] otherwise 0))
+                        w = vector_set(w, j, (((w)[j] otherwise 0) + add))
+                        j += 1
+                    b += (eta * label)
+        e += 1
+    return SVMModel(weights: w, bias: b)
+
+action svm_decision(model: SVMModel, row) -> num:
+    return (ml_dot((model).weights, row) + (model).bias)
+
+action svm_predict_one(model: SVMModel, row) -> num:
+    if svm_decision(model, row) >= 0:
+        return 1
+    return 0
+
+action svm_predict(model: SVMModel, x) -> list:
+    let out = []
+    for row in x:
+        out += [svm_predict_one(model, row)]
+    return out
+
+# ---- DBSCAN ----------------------------------------------------------------
+
+action ml_dbscan_neighbors(points, i, eps) -> list:
+    let out = []
+    let n = ml_rows(points)
+    let limit = (eps * eps)
+    let row = ml_row_at(points, i)
+    let j = 0
+    while j < n bounded 100000:
+        let other = ml_row_at(points, j)
+        let width = len(row)
+        if len(other) < width:
+            width = len(other)
+        let dist = 0
+        let k = 0
+        while k < width bounded 4096:
+            let diff = (((row)[k] otherwise 0) - ((other)[k] otherwise 0))
+            dist += (diff * diff)
+            k += 1
+        if dist <= limit:
+            out += [j]
+        j += 1
+    return out
+
+action dbscan_fit(points, eps, min_samples) -> list:
+    let n = ml_rows(points)
+    let labels = ml_fill(n, (0 - 999))
+    let radius = eps
+    if not (radius > 0):
+        radius = 0.000001
+    let need = floor(min_samples)
+    if need < 1:
+        need = 1
+    let cluster = 0
+    let i = 0
+    while i < n bounded 100000:
+        if ((labels)[i] otherwise (0 - 999)) != (0 - 999):
+            i += 1
+        else:
+            let neighbors = ml_dbscan_neighbors(points, i, radius)
+            if len(neighbors) < need:
+                labels = vector_set(labels, i, (0 - 1))
+                i += 1
+            else:
+                labels = vector_set(labels, i, cluster)
+                let queue = neighbors
+                let qi = 0
+                while qi < len(queue) bounded 1000000:
+                    let q = ((queue)[qi] otherwise 0)
+                    let qlabel = ((labels)[q] otherwise (0 - 999))
+                    if qlabel == (0 - 999):
+                        let qn = ml_dbscan_neighbors(points, q, radius)
+                        if len(qn) >= need:
+                            for r in qn:
+                                if ((labels)[r] otherwise (0 - 999)) == (0 - 999):
+                                    queue += [r]
+                        labels = vector_set(labels, q, cluster)
+                    if qlabel == (0 - 1):
+                        labels = vector_set(labels, q, cluster)
+                    qi += 1
+                cluster += 1
+                i += 1
+    return labels
+
+# ---- L-BFGS for logistic regression ----------------------------------------
+
+action ml_logistic_loss_grad(a, y, w, l2) -> list:
+    let n = ml_rows(a)
+    let d = ml_cols(a)
+    let grad = ml_zeros(d)
+    let loss = 0
+    let i = 0
+    while i < n bounded 1000000:
+        let z = 0
+        let j = 0
+        while j < d bounded 4096:
+            z += (ml_cell(a, i, j) * ((w)[j] otherwise 0))
+            j += 1
+        let target = ((y)[i] otherwise 0)
+        let soft = 0
+        if z > 0:
+            soft = (z + ml_ln((1 + ml_exp((0 - z)))))
+        else:
+            soft = ml_ln((1 + ml_exp(z)))
+        loss += (soft - (target * z))
+        let p = ml_sigmoid(z)
+        let err = (p - target)
+        j = 0
+        while j < d bounded 4096:
+            grad = vector_set(grad, j, (((grad)[j] otherwise 0) + (err * ml_cell(a, i, j))))
+            j += 1
+        i += 1
+    let inv = 0
+    if n > 0:
+        inv = ((1 / n) otherwise 0)
+    let penalty = 0
+    let j2 = 0
+    while j2 < d bounded 4096:
+        let v = ((w)[j2] otherwise 0)
+        grad = vector_set(grad, j2, ((((grad)[j2] otherwise 0) * inv) + (l2 * v)))
+        if j2 < (d - 1):
+            penalty += (v * v)
+        j2 += 1
+    loss = ((loss * inv) + (0.5 * l2 * penalty))
+    return [loss, grad]
+
+action ml_vec_inf(v) -> num:
+    let best = 0
+    for x in v:
+        let a = x
+        if a < 0:
+            a = (0 - a)
+        if a > best:
+            best = a
+    return best
+
+action ml_vec_add_scaled(a, b, scale) -> list:
+    let out = []
+    let i = 0
+    while i < len(a) bounded 4096:
+        out += [(((a)[i] otherwise 0) + (((b)[i] otherwise 0) * scale))]
+        i += 1
+    return out
+
+action lbfgs_logistic_fit(x, y, l2, iterations, memory) -> list:
+    let a = ml_design(x)
+    let n = ml_rows(a)
+    let d = ml_cols(a)
+    let w = ml_zeros(d)
+    if (n == 0) or (d == 0):
+        return w
+    let rounds = floor(iterations)
+    if rounds < 0:
+        rounds = 0
+    if rounds > 1000:
+        rounds = 1000
+    let mem = floor(memory)
+    if mem < 1:
+        mem = 1
+    if mem > 20:
+        mem = 20
+    let state = ml_logistic_loss_grad(a, y, w, l2)
+    let f = ((state)[0] otherwise 0)
+    let g = ((state)[1] otherwise [])
+    let s_hist = []
+    let y_hist = []
+    let rho_hist = []
+    let it = 0
+    while it < rounds bounded 1000:
+        if ml_vec_inf(g) < 0.000000001:
+            it = rounds
+        else:
+            let qv = g
+            let alphas = []
+            let k = (len(s_hist) - 1)
+            while k >= 0 bounded 20:
+                let sk = ((s_hist)[k] otherwise [])
+                let yk = ((y_hist)[k] otherwise [])
+                let rho = ((rho_hist)[k] otherwise 0)
+                let alpha = (rho * ml_dot(sk, qv))
+                alphas = ([alpha] + alphas)
+                qv = ml_vec_add_scaled(qv, yk, (0 - alpha))
+                k -= 1
+            let gamma = 1
+            if len(s_hist) > 0:
+                let last = (len(s_hist) - 1)
+                let sy = ml_dot(((s_hist)[last] otherwise []), ((y_hist)[last] otherwise []))
+                let yy = ml_dot(((y_hist)[last] otherwise []), ((y_hist)[last] otherwise []))
+                if yy > 0:
+                    gamma = ((sy / yy) otherwise 1)
+                    if not (gamma > 0):
+                        gamma = 1
+            let rv = []
+            let j = 0
+            while j < d bounded 4096:
+                rv += [(((qv)[j] otherwise 0) * gamma)]
+                j += 1
+            let m = 0
+            while m < len(s_hist) bounded 20:
+                let ym = ((y_hist)[m] otherwise [])
+                let sm = ((s_hist)[m] otherwise [])
+                let rho = ((rho_hist)[m] otherwise 0)
+                let alpha = ((alphas)[m] otherwise 0)
+                let beta = (rho * ml_dot(ym, rv))
+                rv = ml_vec_add_scaled(rv, sm, (alpha - beta))
+                m += 1
+            let dir = []
+            j = 0
+            while j < d bounded 4096:
+                dir += [(0 - ((rv)[j] otherwise 0))]
+                j += 1
+            let slope = ml_dot(g, dir)
+            if not (slope < 0):
+                s_hist = []
+                y_hist = []
+                rho_hist = []
+                dir = []
+                j = 0
+                while j < d bounded 4096:
+                    dir += [(0 - ((g)[j] otherwise 0))]
+                    j += 1
+                slope = ml_dot(g, dir)
+            let step = 1
+            let tries = 0
+            while tries < 30 bounded 30:
+                let trial = ml_vec_add_scaled(w, dir, step)
+                let trial_state = ml_logistic_loss_grad(a, y, trial, l2)
+                let trial_f = ((trial_state)[0] otherwise 0)
+                if trial_f <= (f + (0.0001 * step * slope)):
+                    tries = 30
+                else:
+                    step *= 0.5
+                    tries += 1
+            let s = []
+            j = 0
+            while j < d bounded 4096:
+                s += [(((dir)[j] otherwise 0) * step)]
+                j += 1
+            let w_new = ml_vec_add_scaled(w, s, 1)
+            let next = ml_logistic_loss_grad(a, y, w_new, l2)
+            let f_new = ((next)[0] otherwise 0)
+            let g_new = ((next)[1] otherwise [])
+            let dy = ml_vec_add_scaled(g_new, g, (0 - 1))
+            let sy = ml_dot(s, dy)
+            if sy > 0.000000000001:
+                s_hist += [s]
+                y_hist += [dy]
+                rho_hist += [((1 / sy) otherwise 0)]
+            while len(s_hist) > mem bounded 20:
+                s_hist = vector_slice(s_hist, 1, (len(s_hist) - 1))
+                y_hist = vector_slice(y_hist, 1, (len(y_hist) - 1))
+                rho_hist = vector_slice(rho_hist, 1, (len(rho_hist) - 1))
+            w = w_new
+            f = f_new
+            g = g_new
+            it += 1
+    return w
+
+# ---- Gradient-boosted decision trees ---------------------------------------
+
+action gbdt_fit(x, y, n_estimators, max_depth, learning_rate, task, seed) -> GBDTModel:
+    let n = ml_rows(x)
+    let want = floor(n_estimators)
+    if want < 0:
+        want = 0
+    if want > 512:
+        want = 512
+    let depth = floor(max_depth)
+    if depth < 0:
+        depth = 0
+    if depth > 40:
+        depth = 40
+    let rate = learning_rate
+    if not (rate > 0):
+        rate = 0.1
+    let kind = floor(task)
+    if kind != 1:
+        kind = 0
+    let base = 0
+    if n > 0:
+        if kind == 1:
+            let total = 0
+            for v in y:
+                total += v
+            base = ((total / n) otherwise 0)
+        else:
+            let hits = 0
+            for v2 in y:
+                if v2 > 0.5:
+                    hits += 1
+            let p = ((hits / n) otherwise 0.5)
+            if p < 0.000001:
+                p = 0.000001
+            if p > 0.999999:
+                p = 0.999999
+            base = ml_ln(((p / (1 - p)) otherwise 0.5))
+    let pred = ml_fill(n, base)
+    let trees = []
+    let m = 0
+    while m < want bounded 512:
+        let residual = []
+        let i = 0
+        while i < n bounded 1000000:
+            let r = 0
+            if kind == 1:
+                r = (((y)[i] otherwise 0) - ((pred)[i] otherwise 0))
+            else:
+                r = (((y)[i] otherwise 0) - ml_sigmoid(((pred)[i] otherwise 0)))
+            residual += [r]
+            i += 1
+        let tree = tree_fit(x, residual, depth, 2, 1)
+        let root = (tree).root
+        trees += [root]
+        i = 0
+        while i < n bounded 1000000:
+            let leaf = ml_tree_node_predict(root, ml_row_at(x, i))
+            pred = vector_set(pred, i, (((pred)[i] otherwise 0) + (rate * leaf)))
+            i += 1
+        m += 1
+    return GBDTModel(trees: trees, base: base, learning_rate: rate, task: kind)
+
+action gbdt_predict_raw(model: GBDTModel, x) -> list:
+    let out = ml_fill(ml_rows(x), (model).base)
+    let rate = (model).learning_rate
+    let t = 0
+    while t < len((model).trees) bounded 512:
+        let root = (((model).trees)[t] otherwise [])
+        let i = 0
+        while i < ml_rows(x) bounded 1000000:
+            let leaf = ml_tree_node_predict(root, ml_row_at(x, i))
+            out = vector_set(out, i, (((out)[i] otherwise 0) + (rate * leaf)))
+            i += 1
+        t += 1
+    return out
+
+action gbdt_predict(model: GBDTModel, x) -> list:
+    let raw = gbdt_predict_raw(model, x)
+    let out = []
+    for v in raw:
+        if (model).task == 1:
+            out += [v]
+        elif v >= 0:
+            out += [1]
+        else:
+            out += [0]
+    return out
+
+action gbdt_predict_proba(model: GBDTModel, x) -> list:
+    let raw = gbdt_predict_raw(model, x)
+    let out = []
+    for v in raw:
+        out += [ml_sigmoid(v)]
+    return out

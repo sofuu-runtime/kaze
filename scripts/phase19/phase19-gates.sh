@@ -747,6 +747,21 @@ else
     printf '%-34s SKIP  (image transform harness or torch missing)\n' '19.10b image transforms'; SKIP=$((SKIP + 1))
 fi
 
+# --- 19.10c ROC-AUC, GaussianNB, SVM, DBSCAN, L-BFGS, GBDT ----------------
+if [ -f scripts/phase19/parity_ml_extra.py ] && [ -f lib/ml.kaze ]; then
+    cat > "$WORK/mlextra.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+out=$(python3 scripts/phase19/parity_ml_extra.py 2>&1)
+printf '%s\n' "$out" | tail -3
+printf '%s\n' "$out" | grep -q 'gb_compose' || { echo "FAIL no GBDT composition comparison"; exit 1; }
+printf '%s\n' "$out" | grep -q '0 failed' || { echo "FAIL parity_ml_extra reported failures"; exit 1; }
+EOS
+    run '19.10c extra ML parity' env ROOT="$ROOT" WORK="$WORK" bash "$WORK/mlextra.sh"
+else
+    printf '%-34s SKIP  (extra ML parity harness missing)\n' '19.10c extra ML parity'; SKIP=$((SKIP + 1))
+fi
+
 # --- 19.11 ModelState registry, for-batch loops, stateful layers -----------
 if [ -f tests/phase19/model_registry.kaze ] && [ -f tests/phase19/for_batch_train.kaze ] && [ -f tests/phase19/stateful_layers.kaze ]; then
     cat > "$WORK/model1911.sh" <<'EOS'
