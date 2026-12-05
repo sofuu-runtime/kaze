@@ -1,0 +1,38 @@
+use "../../lib/nn.kaze"
+needs log, memory
+# Plan 19 gate 19.11: the ModelState registry drives a two-layer MLP.  Nothing
+# in the loop names the weights again; model_watch watches every registered
+# parameter and model_step applies AdamW to all of them.
+action main() -> num:
+    let x = param_tensor([0.0, 1.0, 1.0, 0.0, 0.5, 0.5, 1.0, 1.0], [4, 2])
+    let y = param_tensor([1.0, 3.0, 2.0, 4.0], [4, 1])
+    let m = model_new()
+    let w1 = model_param(m, "fc1.w", param_xavier([2, 4], 11))
+    let b1 = model_param(m, "fc1.b", param_zeros([4]))
+    let w2 = model_param(m, "fc2.w", param_xavier([4, 1], 12))
+    let b2 = model_param(m, "fc2.b", param_zeros([1]))
+    let opt = model_adamw_init(m, 0.05, 0.0)
+    let tape = tape_new()
+    let step = 1
+    let first = 0.0
+    let last = 0.0
+    while step < 300 bounded 400:
+        tape_clear(tape)
+        let watched = model_watch(m, tape)
+        if step == 2:
+            log.info(("watch=" + watched + " count=" + model_count(m)))
+        let pred = mlp2(tape, x, w1, b1, w2, b2)
+        let loss = mse(tape, pred, y)
+        if step == 1:
+            first = tensor_get(loss, 0)
+        last = tensor_get(loss, 0)
+        tape_backward(tape, loss)
+        if step == 2:
+            log.info(("gnorm=" + model_grad_norm(m, tape)))
+        step = model_step(m, opt, tape, step)
+    log.info(("model first=" + first + " last=" + last + " step=" + step))
+    if step != 300:
+        return 1
+    if last < (first * 0.01):
+        return 0
+    return 1

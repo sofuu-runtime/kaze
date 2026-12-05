@@ -1,0 +1,39 @@
+use "../../lib/data.kaze"
+use "../../lib/nn.kaze"
+needs log, memory
+# Plan 19 gate 19.11: `for batch in ds bounded n:` desugars to the bounded
+# dataset_next loop and binds the feature batch plus `<name>_labels`, while
+# the ModelState registry owns every weight and the optimizer step.
+action main() -> num:
+    let ds = csv_open("/tmp/p19_forbatch.csv", 16, 2, 1)
+    if ds == 0:
+        log.info("open failed")
+        return 1
+    let m = model_new()
+    let w = model_param(m, "linear.w", param_zeros([2, 1]))
+    let b = model_param(m, "linear.b", param_zeros([1]))
+    let opt = model_adamw_init(m, 0.01, 0.0)
+    let tape = tape_new()
+    let step = 1
+    let first = 0.0
+    let last = 0.0
+    let epoch = 0
+    while epoch < 20 bounded 100:
+        shuffle(ds, (epoch + 1))
+        while dataset_next(ds) bounded 1000:
+            let batch = dataset_x(ds)
+            let batch_labels = dataset_y(ds)
+            tape_clear(tape)
+            model_watch(m, tape)
+            let pred = linear(tape, batch, w, b)
+            let loss = mse(tape, pred, batch_labels)
+            if step == 1:
+                first = tensor_get(loss, 0)
+            last = tensor_get(loss, 0)
+            tape_backward(tape, loss)
+            step = model_step(m, opt, tape, step)
+        epoch += 1
+    log.info(("forbatch first=" + first + " last=" + last + " step=" + step))
+    if last < (first * 0.001):
+        return 0
+    return 1

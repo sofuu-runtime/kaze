@@ -64,3 +64,38 @@ action load_checkpoint(path: text, name: text):
 
 action checkpoint_error() -> text:
     return safetensors_error()
+
+# ── Plan 19.11: ModelState checkpoints ─────────────────────────────────
+# ModelState lives in lib/nn.kaze; its layout is documented there.  Save/load
+# join this module because only data declares the `memory` capability that
+# SafeTensors needs, and a capability must not leak into every nn caller.
+action model_save(m: list, path: text) -> bool:
+    let names = ((m)[0] otherwise 0)
+    let params = ((m)[1] otherwise 0)
+    let ns = []
+    let ts = []
+    let i = 1
+    while i < len(names) bounded 4096:
+        if i < len(names):
+            list_push(ns, ((names)[i] otherwise ""))
+            list_push(ts, ((params)[i] otherwise 0))
+        i += 1
+    return save_safetensors(path, ns, ts, "kaze model")
+
+action model_load(m: list, path: text) -> num:
+    let names = ((m)[0] otherwise 0)
+    let params = ((m)[1] otherwise 0)
+    list_clear(params)
+    list_push(params, 0)
+    let ms = ((m)[2] otherwise 0)
+    let vs = ((m)[3] otherwise 0)
+    list_clear(ms)
+    list_push(ms, 0)
+    list_clear(vs)
+    list_push(vs, 0)
+    let i = 1
+    while i < len(names) bounded 4096:
+        if i < len(names):
+            list_push(params, load_safetensors(path, ((names)[i] otherwise "")))
+        i += 1
+    return (len(params) - 1)

@@ -1,3 +1,4 @@
+use "./optim.kaze"
 action linear(tape, x: tensor<f32,[B,D]>, w: tensor<f32,[D,H]>, b: tensor<f32,[H]>) -> tensor<f32,[B,H]>:
     return tape_add_bias(tape, tape_matmul(tape, x, w), b)
 
@@ -183,3 +184,164 @@ action init_lstm(indim: num, hidden: num, seed: num) -> list:
 
 action init_gru(indim: num, hidden: num, seed: num) -> list:
     return [param_xavier([indim, (3 * hidden)], seed), param_xavier([hidden, (3 * hidden)], (seed + 1)), param_zeros([(3 * hidden)])]
+
+# ── Plan 19.11: model state registry ────────────────────────────────────
+# A model is one mutable list holding parallel registries.  Every inner list
+# starts with a one-element sentinel so `+=` grows the shared KzList header in
+# place; a caller's `m` therefore sees every later registration without the
+# language needing reference parameters or OOP inheritance.
+#   0 names      1 params      2 adamw m      3 adamw v
+#   4 watched    5 lr          6 weight decay 7 step
+# Slot 4 is cleared at the start of each watch, so stale tape handles from the
+# previous step are never read.
+action model_new() -> list:
+    ensure len(result) == 8
+    return [[0], [0], [0], [0], [0], 0.0, 0.0, 1]
+
+action model_param(m: list, name: text, t):
+    let names = ((m)[0] otherwise 0)
+    let params = ((m)[1] otherwise 0)
+    list_push(names, name)
+    list_push(params, t)
+    return t
+
+# Allocate one moment/velocity buffer per registered parameter.  tensor_shape
+# gives the same shape back, so the optimizer state lives in the parameter
+# arena and survives tensor_step() exactly like the weights do.
+action model_adamw_init(m: list, lr: num, wd: num) -> list:
+    ensure len(result) == 3
+    let params = ((m)[1] otherwise 0)
+    let ms = ((m)[2] otherwise 0)
+    let vs = ((m)[3] otherwise 0)
+    list_clear(ms)
+    list_push(ms, 0)
+    list_clear(vs)
+    list_push(vs, 0)
+    let i = 1
+    while i < len(params) bounded 4096:
+        if i < len(params):
+            let p = ((params)[i] otherwise 0)
+            let shape = tensor_shape(p)
+            list_push(ms, param_zeros(shape))
+            list_push(vs, param_zeros(shape))
+        i += 1
+    return [lr, wd, 1000000000.0]
+
+action model_adamw_init_clip(m: list, lr: num, wd: num, clip: num) -> list:
+    ensure len(result) == 3
+    return [lr, wd, clip]
+
+# Watch every parameter and remember the handles for model_step.  Returns the
+# number of gradients that will be available after tape_backward.
+action model_watch(m: list, tape) -> num:
+    let params = ((m)[1] otherwise 0)
+    let watched = ((m)[4] otherwise 0)
+    list_clear(watched)
+    list_push(watched, 0)
+    let i = 1
+    while i < len(params) bounded 4096:
+        if i < len(params):
+            list_push(watched, tape_watch(tape, ((params)[i] otherwise 0)))
+        i += 1
+    return (len(watched) - 1)
+
+# Clip each gradient, apply AdamW, bump the step counter and release the
+# step's derived tensors.  The caller runs tape_backward first.
+action model_step(m: list, opt: list, tape, step: num) -> num:
+    let params = ((m)[1] otherwise 0)
+    let watched = ((m)[4] otherwise 0)
+    let ms = ((m)[2] otherwise 0)
+    let vs = ((m)[3] otherwise 0)
+    let lr = ((opt)[0] otherwise 0.001)
+    let clip = ((opt)[2] otherwise 1000000000.0)
+    let i = 1
+    while i < len(params) bounded 4096:
+        if (i < len(params)) and (i < len(watched)):
+            let p = ((params)[i] otherwise 0)
+            let g = tape_grad(tape, ((watched)[i] otherwise 0))
+            clip_grad(g, clip)
+            adamw_default(p, g, ((ms)[i] otherwise 0), ((vs)[i] otherwise 0), lr, step)
+        i += 1
+    tensor_step()
+    return (step + 1)
+
+action model_steps(m: list) -> num:
+    return ((m)[7] otherwise 1)
+
+# Registry introspection used by the 19.11 equivalence gate.
+action model_count(m: list) -> num:
+    return (len(((m)[1] otherwise 0)) - 1)
+
+action model_grad_norm(m: list, tape) -> num:
+    let watched = ((m)[4] otherwise 0)
+    if len(watched) > 1:
+        if 1 < len(watched):
+            return grad_norm(tape_grad(tape, ((watched)[1] otherwise 0)))
+    return 0.0
+
+# ── Plan 19.11: stateful layers and train/eval mode ─────────────────────
+# BatchNormState is [gamma, beta, running_mean, running_var].  Training steps
+# update the running buffers in place through tape_batch_norm_state; eval
+# steps read them and never write.  gamma starts at one, beta at zero, the
+# running mean at zero and the running variance at one.
+action bn_state_new(features: num, seed: num) -> list:
+    ensure len(result) == 4
+    return [param_randn([features], 1.0, 0.0, seed), param_zeros([features]), param_zeros([features]), param_randn([features], 1.0, 0.0, (seed + 1))]
+
+action bn_apply(tape, state: list, x: tensor<f32,[B,D]>, training: num):
+    let gamma = ((state)[0] otherwise 0)
+    let beta = ((state)[1] otherwise 0)
+    let mean = ((state)[2] otherwise 0)
+    let var = ((state)[3] otherwise 0)
+    return tape_batch_norm_state(tape, x, gamma, beta, mean, var, training, 0.1, 0.00001)
+
+action dropout_apply(tape, x: tensor<f32,[B,D]>, p: num, training: num, seed: num) -> tensor<f32,[B,D]>:
+    return tape_dropout(tape, x, p, training, seed)
+
+action embedding_new(vocab: num, dim: num, seed: num) -> list:
+    ensure len(result) == 1
+    return [param_randn([vocab, dim], 0.0, 0.02, seed)]
+
+action embedding_apply(tape, state: list, ids: tensor<f32,[B,S]>):
+    return tape_embedding(tape, ((state)[0] otherwise 0), ids)
+
+action resblock(tape, x: tensor<f32,[B,D]>, w1: tensor<f32,[D,H]>, b1: tensor<f32,[H]>, w2: tensor<f32,[H,D]>, b2: tensor<f32,[D]>, training: num, drop: num, seed: num) -> tensor<f32,[B,D]>:
+    let h = mlp2(tape, x, w1, b1, w2, b2)
+    let d = tape_dropout(tape, h, drop, training, seed)
+    return tape_add(tape, x, d)
+
+# Sequential is a tagged list: [0] sentinel, then per-layer lists whose first
+# element selects linear (1) or dropout (2).  Activation codes are 0 identity,
+# 1 relu, 2 gelu, 3 silu.  Forward threads one tensor through the stack.
+action sequential_new() -> list:
+    ensure len(result) == 1
+    return [[0]]
+
+action sequential_add_linear(seq: list, w, b, act: num) -> num:
+    list_push(seq, [1, w, b, act])
+    return (len(seq) - 1)
+
+action sequential_add_dropout(seq: list, p: num) -> num:
+    list_push(seq, [2, p])
+    return (len(seq) - 1)
+
+action sequential_forward(tape, seq: list, x, training: num, seed: num):
+    let y = x
+    let i = 1
+    while i < len(seq) bounded 256:
+        if i < len(seq):
+            let layer = ((seq)[i] otherwise 0)
+            let kind = ((layer)[0] otherwise 0)
+            if kind == 1:
+                y = tape_add_bias(tape, tape_matmul(tape, y, ((layer)[1] otherwise 0)), ((layer)[2] otherwise 0))
+                let act = ((layer)[3] otherwise 0)
+                if act == 1:
+                    y = tape_relu(tape, y)
+                if act == 2:
+                    y = tape_gelu(tape, y)
+                if act == 3:
+                    y = tape_silu(tape, y)
+            if kind == 2:
+                y = tape_dropout(tape, y, ((layer)[1] otherwise 0.0), training, seed)
+        i += 1
+    return y

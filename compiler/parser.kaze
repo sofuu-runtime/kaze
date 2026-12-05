@@ -872,9 +872,11 @@ action parse_stmt(tokens: TokenStream, pos):
             let q2 = lep
             # `for batch in ds bounded n:` is dataset iteration sugar: it
             # desugars at parse time to the existing bounded while loop over
-            # dataset_next, with one list binding [dataset_x, dataset_y]. No
-            # new AST kind is needed, so the checker, IR and emitters are
-            # unchanged and the Plan 01 loop ceiling still applies.
+            # dataset_next.  The loop name binds the feature batch and a second
+            # binding `<name>_labels` carries the targets, so the body reads
+            # `batch` and `batch_labels` with their static [B,F] / [B,C]
+            # shapes.  No new AST kind is needed, so the checker, IR and
+            # emitters are unchanged and the Plan 01 loop ceiling still applies.
             if is_word(tokens, q2, "bounded"):
                 let bound = make_bound("", l)
                 if tok_kind(tokens, (q2 + 1)) == "NUM":
@@ -889,12 +891,12 @@ action parse_stmt(tokens: TokenStream, pos):
                 let pkeep24d = bdp
                 vbuf_clear((tokens).work)
                 vbuf_add((tokens).work, pkeep24d)
-                let nx = make_call(make_ident("dataset_x", l), [le], l)
-                let ny = make_call(make_ident("dataset_y", l), [le], l)
-                let pair = make_list_expr([nx, ny], l)
-                let bind = make_stmt("LET", var, [pair], l)
-                let inner = make_block((bd).label, ([bind] + (bd).children), l)
-                let cond = make_call(make_ident("dataset_next", l), [le], l)
+                let nx = make_call("dataset_x", [le], l)
+                let ny = make_call("dataset_y", [le], l)
+                let bx = make_stmt("LET", var, [nx], l)
+                let by = make_stmt("LET", (var + "_labels"), [ny], l)
+                let inner = make_block((bd).label, ([bx, by] + (bd).children), l)
+                let cond = make_call("dataset_next", [le], l)
                 return make_while(cond, inner, bound, l)
             if is_sym(tokens, q2, ":"):
                 q2 += 1

@@ -185,7 +185,7 @@ action pure_builtin(name):
     # A deterministic Fisher-Yates over a fresh copy of a list. The copy makes
     # the shuffle safe on a shared value and keeps it O(n); rebuilding through
     # vector_set costs O(n*n) allocations and does not fit the arena.
-    if name == "list_shuffle":
+    if (name == "list_shuffle") or (name == "list_clear") or (name == "list_push"):
         return 1
     if (name == "clock_monotonic_ns") or (name == "clock_utc_seconds"):
         return 1
@@ -243,7 +243,7 @@ action pure_builtin(name):
         return 1
     if (name == "tape_relu") or (name == "tape_silu") or (name == "tape_gelu") or (name == "tape_softmax"):
         return 1
-    if (name == "tape_rms_norm") or (name == "tape_layer_norm") or (name == "tape_batch_norm"):
+    if (name == "tape_rms_norm") or (name == "tape_layer_norm") or (name == "tape_batch_norm") or (name == "tape_batch_norm_state"):
         return 1
     if (name == "tape_mse") or (name == "tape_cross_entropy") or (name == "tape_cross_entropy_batch"):
         return 1
@@ -2081,6 +2081,16 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
     if name == "list_shuffle":
         let rs = infer_expr(child_at(e, 0), env, binds, items, diags)
         return [["list"], ((rs)[1] otherwise ""), ((rs)[2] otherwise "")]
+    if name == "list_clear":
+        let rs = infer_expr(child_at(e, 0), env, binds, items, diags)
+        return [["bool"], ((rs)[1] otherwise ""), ((rs)[2] otherwise "")]
+    if name == "list_push":
+        # The pushed value keeps its own type; the call answers the new length.
+        # Checking the element here re-entered inference with the list's binds
+        # and turned a nested `tensor_shape` into three empty diagnostics, so
+        # the argument is checked by the ordinary expression walk instead.
+        let rs = infer_expr(child_at(e, 0), env, binds, items, diags)
+        return [["num"], ((rs)[1] otherwise ""), ((rs)[2] otherwise "")]
     # Plan 19 training surface. A parameter's shape is its literal shape list;
     # a tape op's shape is the shape of its tensor operand; a GGUF or dataset
     # batch is a rank-2 tensor whose dims are only known at run time.
@@ -2101,9 +2111,11 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
     if (name == "gguf_tensor") or (name == "gguf_quant") or (name == "causal_mask") or (name == "causal_bool_mask"):
         return [["tensor", "?", "?"], binds, diags]
     if name == "dataset_y_1d":
-        return [["tensor", "?"], binds, diags]
-    if (name == "dataset_x") or (name == "dataset_y"):
-        return [["tensor", "?", "?"], binds, diags]
+        return [["tensor", "B"], binds, diags]
+    if name == "dataset_x":
+        return [["tensor", "B", "F"], binds, diags]
+    if name == "dataset_y":
+        return [["tensor", "B", "C"], binds, diags]
     if (name == "tape_watch") or (name == "tape_grad"):
         let rtw = infer_expr(child_at(e, 1), env, binds, items, diags)
         return [((rtw)[0] otherwise ["?"]), ((rtw)[1] otherwise binds), ((rtw)[2] otherwise diags)]
@@ -2149,7 +2161,7 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
         if rank_of(((rtt)[0] otherwise "")) > 2:
             return [["?"], ((rtt)[1] otherwise binds), ((rtt)[2] otherwise diags)]
         return [((rtt)[0] otherwise ["?"]), ((rtt)[1] otherwise binds), ((rtt)[2] otherwise diags)]
-    if (name == "tape_transpose") or (name == "tape_slice") or (name == "tape_concat") or (name == "tape_scale") or (name == "tape_dropout") or (name == "tape_embedding") or (name == "tape_im2col") or (name == "tape_maxpool2d") or (name == "tape_avgpool2d") or (name == "tape_softmax") or (name == "tape_relu") or (name == "tape_silu") or (name == "tape_gelu") or (name == "tape_rms_norm") or (name == "tape_layer_norm") or (name == "tape_batch_norm"):
+    if (name == "tape_transpose") or (name == "tape_slice") or (name == "tape_concat") or (name == "tape_scale") or (name == "tape_dropout") or (name == "tape_embedding") or (name == "tape_im2col") or (name == "tape_maxpool2d") or (name == "tape_avgpool2d") or (name == "tape_softmax") or (name == "tape_relu") or (name == "tape_silu") or (name == "tape_gelu") or (name == "tape_rms_norm") or (name == "tape_layer_norm") or (name == "tape_batch_norm") or (name == "tape_batch_norm_state"):
         let rtx2 = infer_expr(child_at(e, 1), env, binds, items, diags)
         return [((rtx2)[0] otherwise ["?"]), ((rtx2)[1] otherwise binds), ((rtx2)[2] otherwise diags)]
     if (name == "tape_mse") or (name == "tape_cross_entropy"):

@@ -418,6 +418,60 @@ else
     printf '%-34s SKIP  (19.8 training fixtures missing)\n' '19.8 attention + recurrent training'; SKIP=$((SKIP + 1))
 fi
 
+# --- 19.11 ModelState registry, for-batch loops, stateful layers -----------
+if [ -f tests/phase19/model_registry.kaze ] && [ -f tests/phase19/for_batch_train.kaze ] && [ -f tests/phase19/stateful_layers.kaze ]; then
+    cat > "$WORK/model1911.sh" <<'EOS'
+set -eu
+cd "$ROOT"
+python3 - <<'PY'
+import random
+random.seed(7)
+with open("/tmp/p19_forbatch.csv", "w") as f:
+    f.write("x1,x2,y\n")
+    for _ in range(200):
+        a = random.uniform(-2, 2); b = random.uniform(-2, 2)
+        f.write("%.6f,%.6f,%.6f\n" % (a, b, 2 * a - b + 1))
+PY
+model=$(./bin/kaze run tests/phase19/model_registry.kaze 2>&1)
+printf '%s\n' "$model" | grep -q 'model first=' || { echo "FAIL registry produced no loss"; echo "$model" | tail -4; exit 1; }
+batch=$(./bin/kaze run tests/phase19/for_batch_train.kaze 2>&1)
+printf '%s\n' "$batch" | grep -q 'forbatch first=' || { echo "FAIL for-batch produced no loss"; echo "$batch" | tail -4; exit 1; }
+layers=$(./bin/kaze run tests/phase19/stateful_layers.kaze 2>&1)
+printf '%s\n' "$layers" | grep -q 'bn rm=' || { echo "FAIL batchnorm state"; echo "$layers" | tail -4; exit 1; }
+printf '%s\n' "$layers" | grep -q 'seq first=' || { echo "FAIL sequential"; echo "$layers" | tail -4; exit 1; }
+printf '%s\n' "$layers" | grep -q 'res first=' || { echo "FAIL resblock"; echo "$layers" | tail -4; exit 1; }
+printf '%s\n' "$layers" | grep -q 'emb gnorm=' || { echo "FAIL embedding"; echo "$layers" | tail -4; exit 1; }
+python3 - "$model" "$batch" "$layers" <<'PY'
+import re, sys
+NUM = r"(-?[0-9.eE+-]+)"
+def pair(text, key):
+    m = re.search(key + r" first=" + NUM + r" last=" + NUM, text)
+    assert m, "missing loss pair for %s" % key
+    return float(m.group(1)), float(m.group(2))
+m = sys.argv[1]
+f, l = pair(m, "model")
+s = int(re.search(r"step=([0-9]+)", m).group(1))
+assert s == 300, "registry step counter drifted: %d" % s
+assert l < f * 0.01, "registry loss did not converge: %.5f -> %.5f" % (f, l)
+b = sys.argv[2]
+f, l = pair(b, "forbatch")
+assert l < f * 0.001, "for-batch loss did not converge: %.5f -> %.5f" % (f, l)
+t = sys.argv[3]
+rm = float(re.search(r"bn rm=" + NUM, t).group(1))
+assert rm > 0.0, "batchnorm running mean never moved"
+for key, ratio in (("seq", 0.2), ("res", 0.5)):
+    f, l = pair(t, key)
+    assert l < f * ratio, "%s loss did not fall enough: %.5f -> %.5f" % (key, f, l)
+g = float(re.search(r"emb gnorm=" + NUM, t).group(1))
+assert g > 0.0, "embedding table received no gradient"
+print("PASS registry + for-batch + stateful layers")
+PY
+EOS
+    run '19.11 model registry + stateful layers' env ROOT="$ROOT" WORK="$WORK" bash "$WORK/model1911.sh"
+else
+    printf '%-34s SKIP  (19.11 fixtures missing)\n' '19.11 model registry + stateful layers'; SKIP=$((SKIP + 1))
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then
     echo "phase19: $PASS passed, $SKIP skipped, 0 failed"

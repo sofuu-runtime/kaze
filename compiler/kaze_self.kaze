@@ -1767,9 +1767,11 @@ action parse_stmt(tokens: TokenStream, pos):
             let q2 = lep
             # `for batch in ds bounded n:` is dataset iteration sugar: it
             # desugars at parse time to the existing bounded while loop over
-            # dataset_next, with one list binding [dataset_x, dataset_y]. No
-            # new AST kind is needed, so the checker, IR and emitters are
-            # unchanged and the Plan 01 loop ceiling still applies.
+            # dataset_next.  The loop name binds the feature batch and a second
+            # binding `<name>_labels` carries the targets, so the body reads
+            # `batch` and `batch_labels` with their static [B,F] / [B,C]
+            # shapes.  No new AST kind is needed, so the checker, IR and
+            # emitters are unchanged and the Plan 01 loop ceiling still applies.
             if is_word(tokens, q2, "bounded"):
                 let bound = make_bound("", l)
                 if tok_kind(tokens, (q2 + 1)) == "NUM":
@@ -1784,12 +1786,12 @@ action parse_stmt(tokens: TokenStream, pos):
                 let pkeep24d = bdp
                 vbuf_clear((tokens).work)
                 vbuf_add((tokens).work, pkeep24d)
-                let nx = make_call(make_ident("dataset_x", l), [le], l)
-                let ny = make_call(make_ident("dataset_y", l), [le], l)
-                let pair = make_list_expr([nx, ny], l)
-                let bind = make_stmt("LET", var, [pair], l)
-                let inner = make_block((bd).label, ([bind] + (bd).children), l)
-                let cond = make_call(make_ident("dataset_next", l), [le], l)
+                let nx = make_call("dataset_x", [le], l)
+                let ny = make_call("dataset_y", [le], l)
+                let bx = make_stmt("LET", var, [nx], l)
+                let by = make_stmt("LET", (var + "_labels"), [ny], l)
+                let inner = make_block((bd).label, ([bx, by] + (bd).children), l)
+                let cond = make_call("dataset_next", [le], l)
                 return make_while(cond, inner, bound, l)
             if is_sym(tokens, q2, ":"):
                 q2 += 1
@@ -2770,7 +2772,7 @@ action pure_builtin(name):
     # A deterministic Fisher-Yates over a fresh copy of a list. The copy makes
     # the shuffle safe on a shared value and keeps it O(n); rebuilding through
     # vector_set costs O(n*n) allocations and does not fit the arena.
-    if name == "list_shuffle":
+    if (name == "list_shuffle") or (name == "list_clear") or (name == "list_push"):
         return 1
     if (name == "clock_monotonic_ns") or (name == "clock_utc_seconds"):
         return 1
@@ -2828,7 +2830,7 @@ action pure_builtin(name):
         return 1
     if (name == "tape_relu") or (name == "tape_silu") or (name == "tape_gelu") or (name == "tape_softmax"):
         return 1
-    if (name == "tape_rms_norm") or (name == "tape_layer_norm") or (name == "tape_batch_norm"):
+    if (name == "tape_rms_norm") or (name == "tape_layer_norm") or (name == "tape_batch_norm") or (name == "tape_batch_norm_state"):
         return 1
     if (name == "tape_mse") or (name == "tape_cross_entropy") or (name == "tape_cross_entropy_batch"):
         return 1
@@ -4666,6 +4668,16 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
     if name == "list_shuffle":
         let rs = infer_expr(child_at(e, 0), env, binds, items, diags)
         return [["list"], ((rs)[1] otherwise ""), ((rs)[2] otherwise "")]
+    if name == "list_clear":
+        let rs = infer_expr(child_at(e, 0), env, binds, items, diags)
+        return [["bool"], ((rs)[1] otherwise ""), ((rs)[2] otherwise "")]
+    if name == "list_push":
+        # The pushed value keeps its own type; the call answers the new length.
+        # Checking the element here re-entered inference with the list's binds
+        # and turned a nested `tensor_shape` into three empty diagnostics, so
+        # the argument is checked by the ordinary expression walk instead.
+        let rs = infer_expr(child_at(e, 0), env, binds, items, diags)
+        return [["num"], ((rs)[1] otherwise ""), ((rs)[2] otherwise "")]
     # Plan 19 training surface. A parameter's shape is its literal shape list;
     # a tape op's shape is the shape of its tensor operand; a GGUF or dataset
     # batch is a rank-2 tensor whose dims are only known at run time.
@@ -4686,9 +4698,11 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
     if (name == "gguf_tensor") or (name == "gguf_quant") or (name == "causal_mask") or (name == "causal_bool_mask"):
         return [["tensor", "?", "?"], binds, diags]
     if name == "dataset_y_1d":
-        return [["tensor", "?"], binds, diags]
-    if (name == "dataset_x") or (name == "dataset_y"):
-        return [["tensor", "?", "?"], binds, diags]
+        return [["tensor", "B"], binds, diags]
+    if name == "dataset_x":
+        return [["tensor", "B", "F"], binds, diags]
+    if name == "dataset_y":
+        return [["tensor", "B", "C"], binds, diags]
     if (name == "tape_watch") or (name == "tape_grad"):
         let rtw = infer_expr(child_at(e, 1), env, binds, items, diags)
         return [((rtw)[0] otherwise ["?"]), ((rtw)[1] otherwise binds), ((rtw)[2] otherwise diags)]
@@ -4734,7 +4748,7 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
         if rank_of(((rtt)[0] otherwise "")) > 2:
             return [["?"], ((rtt)[1] otherwise binds), ((rtt)[2] otherwise diags)]
         return [((rtt)[0] otherwise ["?"]), ((rtt)[1] otherwise binds), ((rtt)[2] otherwise diags)]
-    if (name == "tape_transpose") or (name == "tape_slice") or (name == "tape_concat") or (name == "tape_scale") or (name == "tape_dropout") or (name == "tape_embedding") or (name == "tape_im2col") or (name == "tape_maxpool2d") or (name == "tape_avgpool2d") or (name == "tape_softmax") or (name == "tape_relu") or (name == "tape_silu") or (name == "tape_gelu") or (name == "tape_rms_norm") or (name == "tape_layer_norm") or (name == "tape_batch_norm"):
+    if (name == "tape_transpose") or (name == "tape_slice") or (name == "tape_concat") or (name == "tape_scale") or (name == "tape_dropout") or (name == "tape_embedding") or (name == "tape_im2col") or (name == "tape_maxpool2d") or (name == "tape_avgpool2d") or (name == "tape_softmax") or (name == "tape_relu") or (name == "tape_silu") or (name == "tape_gelu") or (name == "tape_rms_norm") or (name == "tape_layer_norm") or (name == "tape_batch_norm") or (name == "tape_batch_norm_state"):
         let rtx2 = infer_expr(child_at(e, 1), env, binds, items, diags)
         return [((rtx2)[0] otherwise ["?"]), ((rtx2)[1] otherwise binds), ((rtx2)[2] otherwise diags)]
     if (name == "tape_mse") or (name == "tape_cross_entropy"):
@@ -12873,6 +12887,22 @@ action get_c_runtime_header():
     h += "    KzValue v; v.kind = KZ_VAL_LIST; v.as.list = l; return v;\n"
     h += "}\n"
     h += "#define kz_list_new(n) kz_list_new_at(__func__, (n))\n\n"
+    h += "/* In-place list mutation for registries.  The KzList header is shared by\n"
+    h += "   every alias of the value, so clearing or replacing a slot is visible\n"
+    h += "   through the registry the caller still holds. */\n"
+    h += "KZ_MAYBE_UNUSED static inline bool kz_list_clear(KzValue v) {\n"
+    h += "    if (v.kind != KZ_VAL_LIST || v.as.list == NULL) return false;\n"
+    h += "    v.as.list->len = 0;\n"
+    h += "    return true;\n"
+    h += "}\n"
+    h += "/* Append through the shared header, not through value assignment: two\n"
+    h += "   variables naming one registry must both see the growth. */\n"
+    h += "KZ_MAYBE_UNUSED static inline double kz_list_push(KzValue v, KzValue x) {\n"
+    h += "    if (v.kind != KZ_VAL_LIST || v.as.list == NULL) return 0.0;\n"
+    h += "    kz_list_reserve(v.as.list, v.as.list->len + 1);\n"
+    h += "    v.as.list->items[v.as.list->len++] = x;\n"
+    h += "    return (double)v.as.list->len;\n"
+    h += "}\n\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_list_concat_at(const char* kz_site, KzValue a, KzValue b) {\n"
     h += "    size_t la = (a.kind == KZ_VAL_LIST && a.as.list) ? a.as.list->len : 0;\n"
     h += "    size_t lb = (b.kind == KZ_VAL_LIST && b.as.list) ? b.as.list->len : 0;\n"
@@ -14060,6 +14090,10 @@ action emit_c_call(node: AstNode):
         return ("kz_byte_at(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
     if name == "list_shuffle":
         return ("kz_list_shuffle(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "list_clear":
+        return ("kz_bool(kz_list_clear(" + nth_arg(args, 0) + "))")
+    if name == "list_push":
+        return ("kz_num(kz_list_push(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + "))")
     if name == "clock_monotonic_ns":
         return "kz_clock_monotonic_ns()"
     if name == "clock_utc_seconds":
@@ -14270,6 +14304,8 @@ action emit_c_call(node: AstNode):
         return ("kz_tensor_wrap(kaze_tape_layer_norm(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + ", " + tensor_unwrap(child_at(node, 3)) + ", (float)kz_f32(" + nth_arg(args, 4) + ")))")
     if name == "tape_batch_norm":
         return ("kz_tensor_wrap(kaze_tape_batch_norm(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + ", " + tensor_unwrap(child_at(node, 3)) + ", NULL, NULL, (int32_t)kz_f32(" + nth_arg(args, 4) + "), 0.1f, (float)kz_f32(" + nth_arg(args, 5) + ")))")
+    if name == "tape_batch_norm_state":
+        return ("kz_tensor_wrap(kaze_tape_batch_norm(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + ", " + tensor_unwrap(child_at(node, 3)) + ", " + tensor_unwrap(child_at(node, 4)) + ", " + tensor_unwrap(child_at(node, 5)) + ", (int32_t)kz_f32(" + nth_arg(args, 6) + "), (float)kz_f32(" + nth_arg(args, 7) + "), (float)kz_f32(" + nth_arg(args, 8) + ")))")
     if name == "tape_mse":
         return ("kz_tensor_wrap(kaze_tape_mse(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + "))")
     if name == "tape_cross_entropy":

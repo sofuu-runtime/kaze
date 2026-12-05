@@ -671,6 +671,22 @@ action get_c_runtime_header():
     h += "    KzValue v; v.kind = KZ_VAL_LIST; v.as.list = l; return v;\n"
     h += "}\n"
     h += "#define kz_list_new(n) kz_list_new_at(__func__, (n))\n\n"
+    h += "/* In-place list mutation for registries.  The KzList header is shared by\n"
+    h += "   every alias of the value, so clearing or replacing a slot is visible\n"
+    h += "   through the registry the caller still holds. */\n"
+    h += "KZ_MAYBE_UNUSED static inline bool kz_list_clear(KzValue v) {\n"
+    h += "    if (v.kind != KZ_VAL_LIST || v.as.list == NULL) return false;\n"
+    h += "    v.as.list->len = 0;\n"
+    h += "    return true;\n"
+    h += "}\n"
+    h += "/* Append through the shared header, not through value assignment: two\n"
+    h += "   variables naming one registry must both see the growth. */\n"
+    h += "KZ_MAYBE_UNUSED static inline double kz_list_push(KzValue v, KzValue x) {\n"
+    h += "    if (v.kind != KZ_VAL_LIST || v.as.list == NULL) return 0.0;\n"
+    h += "    kz_list_reserve(v.as.list, v.as.list->len + 1);\n"
+    h += "    v.as.list->items[v.as.list->len++] = x;\n"
+    h += "    return (double)v.as.list->len;\n"
+    h += "}\n\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_list_concat_at(const char* kz_site, KzValue a, KzValue b) {\n"
     h += "    size_t la = (a.kind == KZ_VAL_LIST && a.as.list) ? a.as.list->len : 0;\n"
     h += "    size_t lb = (b.kind == KZ_VAL_LIST && b.as.list) ? b.as.list->len : 0;\n"
@@ -1858,6 +1874,10 @@ action emit_c_call(node: AstNode):
         return ("kz_byte_at(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
     if name == "list_shuffle":
         return ("kz_list_shuffle(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "list_clear":
+        return ("kz_bool(kz_list_clear(" + nth_arg(args, 0) + "))")
+    if name == "list_push":
+        return ("kz_num(kz_list_push(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + "))")
     if name == "clock_monotonic_ns":
         return "kz_clock_monotonic_ns()"
     if name == "clock_utc_seconds":
@@ -2068,6 +2088,8 @@ action emit_c_call(node: AstNode):
         return ("kz_tensor_wrap(kaze_tape_layer_norm(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + ", " + tensor_unwrap(child_at(node, 3)) + ", (float)kz_f32(" + nth_arg(args, 4) + ")))")
     if name == "tape_batch_norm":
         return ("kz_tensor_wrap(kaze_tape_batch_norm(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + ", " + tensor_unwrap(child_at(node, 3)) + ", NULL, NULL, (int32_t)kz_f32(" + nth_arg(args, 4) + "), 0.1f, (float)kz_f32(" + nth_arg(args, 5) + ")))")
+    if name == "tape_batch_norm_state":
+        return ("kz_tensor_wrap(kaze_tape_batch_norm(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + ", " + tensor_unwrap(child_at(node, 3)) + ", " + tensor_unwrap(child_at(node, 4)) + ", " + tensor_unwrap(child_at(node, 5)) + ", (int32_t)kz_f32(" + nth_arg(args, 6) + "), (float)kz_f32(" + nth_arg(args, 7) + "), (float)kz_f32(" + nth_arg(args, 8) + ")))")
     if name == "tape_mse":
         return ("kz_tensor_wrap(kaze_tape_mse(kz_tape_unwrap(" + nth_arg(args, 0) + "), kz_tensor_scratch(), " + tensor_unwrap(child_at(node, 1)) + ", " + tensor_unwrap(child_at(node, 2)) + "))")
     if name == "tape_cross_entropy":

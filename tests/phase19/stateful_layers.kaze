@@ -1,0 +1,130 @@
+use "../../lib/nn.kaze"
+use "../../lib/optim.kaze"
+needs log, memory
+# Plan 19 gate 19.11: stateful BatchNorm, Sequential, ResBlock, Embedding and
+# Dropout under one shared train_mode flag.  BatchNorm is trained first so its
+# running buffers move, then applied in eval mode; the other layers train end
+# to end and must halve their loss.
+action main() -> num:
+    let x = param_tensor([1.0, 2.0, 2.0, 4.0, 3.0, 6.0, 4.0, 8.0], [4, 2])
+    let y = param_zeros([4, 2])
+    let bn = bn_state_new(2, 5)
+    let tape = tape_new()
+    let gamma = tape_watch(tape, ((bn)[0] otherwise 0))
+    let beta = tape_watch(tape, ((bn)[1] otherwise 0))
+    let mg = param_zeros([2])
+    let vg = param_zeros([2])
+    let mb = param_zeros([2])
+    let vb = param_zeros([2])
+    let step = 1
+    while step < 60 bounded 100:
+        tape_clear(tape)
+        gamma = tape_watch(tape, ((bn)[0] otherwise 0))
+        beta = tape_watch(tape, ((bn)[1] otherwise 0))
+        let out = bn_apply(tape, bn, x, 1)
+        let loss = mse(tape, out, y)
+        tape_backward(tape, loss)
+        adamw_default(((bn)[0] otherwise 0), tape_grad(tape, gamma), mg, vg, 0.02, step)
+        adamw_default(((bn)[1] otherwise 0), tape_grad(tape, beta), mb, vb, 0.02, step)
+        step += 1
+        tensor_step()
+    let running_mean = tensor_get(((bn)[2] otherwise 0), 0)
+    let running_var = tensor_get(((bn)[3] otherwise 0), 0)
+    let eval_out = bn_apply(tape, bn, x, 0)
+    let eval_first = tensor_get(eval_out, 0)
+    log.info(("bn rm=" + running_mean + " rv=" + running_var + " eval=" + eval_first))
+    if running_mean <= 0.0:
+        return 1
+    let sw1 = param_xavier([2, 4], 21)
+    let sb1 = param_zeros([4])
+    let sw2 = param_xavier([4, 1], 22)
+    let sb2 = param_zeros([1])
+    let seq = sequential_new()
+    sequential_add_linear(seq, sw1, sb1, 1)
+    sequential_add_linear(seq, sw2, sb2, 0)
+    let target = param_tensor([1.0, 3.0, 2.0, 4.0], [4, 1])
+    let sm1 = param_zeros([2, 4])
+    let sv1 = param_zeros([2, 4])
+    let smb1 = param_zeros([4])
+    let svb1 = param_zeros([4])
+    let sm2 = param_zeros([4, 1])
+    let sv2 = param_zeros([4, 1])
+    let smb2 = param_zeros([1])
+    let svb2 = param_zeros([1])
+    step = 1
+    let seq_first = 0.0
+    let seq_last = 0.0
+    while step < 200 bounded 250:
+        tape_clear(tape)
+        let t1 = tape_watch(tape, sw1)
+        let tb1 = tape_watch(tape, sb1)
+        let t2 = tape_watch(tape, sw2)
+        let tb2 = tape_watch(tape, sb2)
+        let pred = sequential_forward(tape, seq, x, 1, 7)
+        let loss = mse(tape, pred, target)
+        if step == 1:
+            seq_first = tensor_get(loss, 0)
+        seq_last = tensor_get(loss, 0)
+        tape_backward(tape, loss)
+        adamw_default(sw1, tape_grad(tape, t1), sm1, sv1, 0.05, step)
+        adamw_default(sb1, tape_grad(tape, tb1), smb1, svb1, 0.05, step)
+        adamw_default(sw2, tape_grad(tape, t2), sm2, sv2, 0.05, step)
+        adamw_default(sb2, tape_grad(tape, tb2), smb2, svb2, 0.05, step)
+        step += 1
+        tensor_step()
+    log.info(("seq first=" + seq_first + " last=" + seq_last))
+    if seq_last >= (seq_first * 0.2):
+        return 1
+    let rw1 = param_xavier([2, 4], 31)
+    let rb1 = param_zeros([4])
+    let rw2 = param_xavier([4, 2], 32)
+    let rb2 = param_zeros([2])
+    let rt = param_randn([4, 2], 0.0, 0.2, 33)
+    let rm1 = param_zeros([2, 4])
+    let rv1 = param_zeros([2, 4])
+    let rmb1 = param_zeros([4])
+    let rvb1 = param_zeros([4])
+    let rm2 = param_zeros([4, 2])
+    let rv2 = param_zeros([4, 2])
+    let rmb2 = param_zeros([2])
+    let rvb2 = param_zeros([2])
+    step = 1
+    let res_first = 0.0
+    let res_last = 0.0
+    while step < 200 bounded 250:
+        tape_clear(tape)
+        let t1 = tape_watch(tape, rw1)
+        let tb1 = tape_watch(tape, rb1)
+        let t2 = tape_watch(tape, rw2)
+        let tb2 = tape_watch(tape, rb2)
+        let pred = resblock(tape, x, rw1, rb1, rw2, rb2, 1, 0.0, 9)
+        let loss = mse(tape, pred, rt)
+        if step == 1:
+            res_first = tensor_get(loss, 0)
+        res_last = tensor_get(loss, 0)
+        tape_backward(tape, loss)
+        adamw_default(rw1, tape_grad(tape, t1), rm1, rv1, 0.03, step)
+        adamw_default(rb1, tape_grad(tape, tb1), rmb1, rvb1, 0.03, step)
+        adamw_default(rw2, tape_grad(tape, t2), rm2, rv2, 0.03, step)
+        adamw_default(rb2, tape_grad(tape, tb2), rmb2, rvb2, 0.03, step)
+        step += 1
+        tensor_step()
+    log.info(("res first=" + res_first + " last=" + res_last))
+    if res_last >= (res_first * 0.5):
+        return 1
+    let emb = embedding_new(5, 3, 41)
+    let ids = param_tensor([0.0, 1.0, 4.0, 2.0], [2, 2])
+    let et = param_randn([2, 2, 3], 0.0, 0.2, 42)
+    tape_clear(tape)
+    let table = tape_watch(tape, ((emb)[0] otherwise 0))
+    let eout = embedding_apply(tape, emb, ids)
+    let eloss = tape_mse(tape, eout, et)
+    tape_backward(tape, eloss)
+    let egn = grad_norm(tape_grad(tape, table))
+    let dout = dropout_apply(tape, x, 0.5, 1, 77)
+    let d0 = tensor_get(dout, 0)
+    let keep = tensor_get(x, 0)
+    log.info(("emb gnorm=" + egn + " dropout0=" + d0 + " keep=" + keep))
+    if egn <= 0.0:
+        return 1
+    return 0
