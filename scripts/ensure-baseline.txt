@@ -1,6 +1,6 @@
 # ensure-baseline.txt -- routines returning a record or list
 # without an ensure clause, frozen on 2026-12-05.
-# Reason: Plan 22 adds batch_y_1d, cross_entropy_ignore and cross_entropy_seq beside the Phase 19.8 init_rnn/init_lstm/init_gru helpers. The Phase 16 linear verifier cannot prove a list length through param_xavier/param_zeros, so the three list constructors join the dated baseline like init_mlp instead of carrying an unprovable ensure.
+# Reason: Plan 19.11 model/sequence registries and stateful-layer constructors return lists whose length the Phase 16 linear verifier cannot discharge; the list-length ensures were dropped in e3a1dc8 for exactly that reason, so the six constructors join the dated baseline like init_mlp instead of carrying an unprovable ensure.
 # Format: <path>::<routine>. Remove an entry when the routine gains an ensure.
 compiler/ast.kaze::use_symbols
 compiler/ast.kaze::with_pub
@@ -384,12 +384,18 @@ lib/ml.kaze::train_test_split_indices
 lib/ml.kaze::tree_fit
 lib/ml.kaze::tree_predict
 lib/ml.kaze::tree_rules
+lib/nn.kaze::bn_state_new
+lib/nn.kaze::embedding_new
 lib/nn.kaze::init_gru
 lib/nn.kaze::init_linear
 lib/nn.kaze::init_linear_xavier
 lib/nn.kaze::init_lstm
 lib/nn.kaze::init_mlp
 lib/nn.kaze::init_rnn
+lib/nn.kaze::model_adamw_init
+lib/nn.kaze::model_adamw_init_clip
+lib/nn.kaze::model_new
+lib/nn.kaze::sequential_new
 lib/protobuf.kaze::field_bytes
 lib/protobuf.kaze::field_varint
 lib/protobuf.kaze::read_tag
