@@ -180,6 +180,18 @@ action memory_builtin(name):
         return 1
     if (name == "gguf_tensor") or (name == "gguf_quant"):
         return 1
+    # Plan 23: user-facing filesystem authority. The compiler host's
+    # source_read is unguarded because it only names dependencies; these reach
+    # a path the user supplied, so they are the memory capability.
+    if (name == "file_read") or (name == "file_write") or (name == "file_append"):
+        return 1
+    if (name == "file_exists") or (name == "file_size") or (name == "dir_ensure") or (name == "file_error"):
+        return 1
+    # Plan 23 raw categorical CSV preparation and streaming.
+    if (name == "dataset_csv_named_open") or (name == "dataset_csv_set_scaler"):
+        return 1
+    if (name == "dataset_prepare_csv") or (name == "csv_prepare_error"):
+        return 1
     return 0
 
 action pure_builtin(name):
@@ -308,6 +320,15 @@ action pure_builtin(name):
     if (name == "dataset_seen") or (name == "dataset_label_width") or (name == "dataset_features"):
         return 1
     if (name == "dataset_close") or (name == "dataset_error") or (name == "dataset_line"):
+        return 1
+    # Plan 23: filesystem builtins and the raw CSV preparation engine.
+    if (name == "file_read") or (name == "file_write") or (name == "file_append"):
+        return 1
+    if (name == "file_exists") or (name == "file_size") or (name == "dir_ensure") or (name == "file_error"):
+        return 1
+    if (name == "dataset_csv_named_open") or (name == "dataset_csv_set_scaler"):
+        return 1
+    if (name == "dataset_prepare_csv") or (name == "csv_prepare_error"):
         return 1
     if (name == "save_safetensors") or (name == "load_safetensors") or (name == "safetensors_error"):
         return 1
@@ -839,6 +860,36 @@ action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
                 out += [diag("E_KAZE_UNKNOWN_NAME", (e).line, ("'" + fn_name + "' is not a routine in this file"))]
         return out
     if memory_builtin(name) == 1:
+        # Plan 23 builtins have fixed arity. Checking here (not only in the
+        # shape-inference pass, which is not on every call's path) keeps a
+        # missing argument from reaching the C emitter as an empty expression.
+        if name == "file_read":
+            if len((e).children) != 1:
+                out += [diag("E_KAZE_ARITY", (e).line, "file_read takes 1 argument: path")]
+        elif (name == "file_write") or (name == "file_append"):
+            if len((e).children) != 2:
+                out += [diag("E_KAZE_ARITY", (e).line, (name + " takes 2 arguments: path, data"))]
+        elif (name == "file_exists") or (name == "dir_ensure"):
+            if len((e).children) != 1:
+                out += [diag("E_KAZE_ARITY", (e).line, (name + " takes 1 argument: path"))]
+        elif name == "file_size":
+            if len((e).children) != 1:
+                out += [diag("E_KAZE_ARITY", (e).line, "file_size takes 1 argument: path")]
+        elif name == "file_error":
+            if len((e).children) != 0:
+                out += [diag("E_KAZE_ARITY", (e).line, "file_error takes no arguments")]
+        elif name == "csv_prepare_error":
+            if len((e).children) != 0:
+                out += [diag("E_KAZE_ARITY", (e).line, "csv_prepare_error takes no arguments")]
+        elif name == "dataset_csv_named_open":
+            if len((e).children) != 5:
+                out += [diag("E_KAZE_ARITY", (e).line, "dataset_csv_named_open takes 5 arguments: path, batch, feature_cols, label_col, label_names")]
+        elif name == "dataset_csv_set_scaler":
+            if len((e).children) != 3:
+                out += [diag("E_KAZE_ARITY", (e).line, "dataset_csv_set_scaler takes 3 arguments: dataset, means, stds")]
+        elif name == "dataset_prepare_csv":
+            if len((e).children) != 11:
+                out += [diag("E_KAZE_ARITY", (e).line, "dataset_prepare_csv takes 11 arguments: input, train_out, test_out, feature_cols, target_col, label_names, header_out, test_fraction, stratify, normalize, seed")]
         if list_has(needs, "memory") == 0:
             out += [diag("E_CAP_UNDECLARED", (e).line, ("'" + name + "' reads a file; declare 'needs: memory' at the top of the program"))]
         return out
@@ -2126,6 +2177,45 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
         let rc = infer_expr(child_at(e, 0), env, binds, items, diags)
         let rk = infer_expr(child_at(e, 1), env, ((rc)[1] otherwise ""), items, ((rc)[2] otherwise ""))
         return [((rk)[0] otherwise ["?"]), ((rk)[1] otherwise ""), ((rk)[2] otherwise "")]
+    # Plan 23: file I/O, named CSV readers and the one-shot prepare engine.
+    # Arity is fixed for every one of them; a missing argument would otherwise
+    # reach the C emitter as an empty expression and fail at cc time.
+    if name == "file_read":
+        if len((e).children) != 1:
+            return [["text"], binds, (diags + [diag("E_KAZE_ARITY", (e).line, "file_read takes 1 argument: path")])]
+        return [["text"], binds, diags]
+    if (name == "file_write") or (name == "file_append"):
+        if len((e).children) != 2:
+            return [["bool"], binds, (diags + [diag("E_KAZE_ARITY", (e).line, (name + " takes 2 arguments: path, data"))])]
+        return [["bool"], binds, diags]
+    if (name == "file_exists") or (name == "dir_ensure"):
+        if len((e).children) != 1:
+            return [["bool"], binds, (diags + [diag("E_KAZE_ARITY", (e).line, (name + " takes 1 argument: path"))])]
+        return [["bool"], binds, diags]
+    if name == "file_size":
+        if len((e).children) != 1:
+            return [["num"], binds, (diags + [diag("E_KAZE_ARITY", (e).line, "file_size takes 1 argument: path")])]
+        return [["num"], binds, diags]
+    if name == "file_error":
+        if len((e).children) != 0:
+            return [["text"], binds, (diags + [diag("E_KAZE_ARITY", (e).line, "file_error takes no arguments")])]
+        return [["text"], binds, diags]
+    if name == "csv_prepare_error":
+        if len((e).children) != 0:
+            return [["text"], binds, (diags + [diag("E_KAZE_ARITY", (e).line, "csv_prepare_error takes no arguments")])]
+        return [["text"], binds, diags]
+    if name == "dataset_csv_named_open":
+        if len((e).children) != 5:
+            return [["num"], binds, (diags + [diag("E_KAZE_ARITY", (e).line, "dataset_csv_named_open takes 5 arguments: path, batch, feature_cols, label_col, label_names")])]
+        return [["num"], binds, diags]
+    if name == "dataset_csv_set_scaler":
+        if len((e).children) != 3:
+            return [["bool"], binds, (diags + [diag("E_KAZE_ARITY", (e).line, "dataset_csv_set_scaler takes 3 arguments: dataset, means, stds")])]
+        return [["bool"], binds, diags]
+    if name == "dataset_prepare_csv":
+        if len((e).children) != 11:
+            return [["list"], binds, (diags + [diag("E_KAZE_ARITY", (e).line, "dataset_prepare_csv takes 11 arguments: input, train_out, test_out, feature_cols, target_col, label_names, header_out, test_fraction, stratify, normalize, seed")])]
+        return [["list"], binds, diags]
     if name == "list_shuffle":
         let rs = infer_expr(child_at(e, 0), env, binds, items, diags)
         return [["list"], ((rs)[1] otherwise ""), ((rs)[2] otherwise "")]

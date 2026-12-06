@@ -21,6 +21,7 @@
  * false and writes the handle's error string.
  */
 #include "kaze_dataset.h"
+#include "kaze_fs.h"
 #include "kaze_image.h"
 
 #include <dirent.h>
@@ -161,6 +162,16 @@ struct kaze_dataset_t {
     int32_t row_count;
     size_t row_stride;
     float *take_row;    /* one row taken out of the window */
+
+    /* Plan 23: header-named CSV and a train-fit scaler */
+    int32_t named;
+    int32_t *named_feat_cols;
+    int32_t named_label_col;
+    char **named_labels;
+    int32_t named_label_count;
+    float *scaler_mean;
+    float *scaler_sd;
+    int32_t has_scaler;
 
     /* token shards */
     int32_t seq;
@@ -703,9 +714,57 @@ static int ds_csv_read_row(kaze_dataset_t *d, float *row)
                d->csv_record_no, d->csv_rec.nfields, d->ncols);
         return -1;
     }
+    if (d->named != 0) {
+        for (i = 0; i < d->feature_cols; i++) {
+            int32_t col = d->named_feat_cols[i];
+            float v = ds_csv_float(d->csv_rec.text + d->csv_rec.off[col],
+                                   (size_t)d->csv_rec.flen[col]);
+            if (d->has_scaler != 0 && isfinite(v)) {
+                v = (float)(((double)v - (double)d->scaler_mean[i]) /
+                            (double)d->scaler_sd[i]);
+            }
+            row[i] = v;
+        }
+        if (d->named_label_count > 0) {
+            const char *s = d->csv_rec.text + d->csv_rec.off[d->named_label_col];
+            size_t len = (size_t)d->csv_rec.flen[d->named_label_col];
+            int32_t k;
+            for (k = 0; k < d->named_label_count; k++) {
+                if (strlen(d->named_labels[k]) == len &&
+                    memcmp(d->named_labels[k], s, len) == 0) {
+                    row[d->feature_cols] = (float)k;
+                    return 1;
+                }
+            }
+            ds_err(d->error, sizeof d->error,
+                   "csv: record %" PRId64 " has unknown class \"%.*s\" (expected one of the %" PRId32 " label_names)",
+                   d->csv_record_no, (int)len, s, d->named_label_count);
+            return -1;
+        } else {
+            int64_t cls = 0;
+            if (!ds_csv_class(d->csv_rec.text + d->csv_rec.off[d->named_label_col],
+                              (size_t)d->csv_rec.flen[d->named_label_col], &cls,
+                              d->error, sizeof d->error)) {
+                return -1;
+            }
+            if (cls >= (int64_t)d->label_width) {
+                ds_err(d->error, sizeof d->error,
+                       "csv: class %" PRId64 " exceeds the %" PRId32 " classes found when opening",
+                       cls, d->label_width);
+                return -1;
+            }
+            row[d->feature_cols] = (float)cls;
+        }
+        return 1;
+    }
     for (i = 0; i < d->feature_cols; i++) {
-        row[i] = ds_csv_float(d->csv_rec.text + d->csv_rec.off[i],
-                              (size_t)d->csv_rec.flen[i]);
+        float v = ds_csv_float(d->csv_rec.text + d->csv_rec.off[i],
+                               (size_t)d->csv_rec.flen[i]);
+        if (d->has_scaler != 0 && isfinite(v)) {
+            v = (float)(((double)v - (double)d->scaler_mean[i]) /
+                        (double)d->scaler_sd[i]);
+        }
+        row[i] = v;
     }
     if (d->label_col >= 0) {
         int32_t k = 0;
@@ -2495,6 +2554,15 @@ static void ds_free_fields(kaze_dataset_t *d)
     ds_rec_free(&d->csv_rec);
     free(d->rowbuf);
     free(d->take_row);
+    free(d->named_feat_cols);
+    free(d->scaler_mean);
+    free(d->scaler_sd);
+    if (d->named_labels != NULL) {
+        for (i = 0; i < d->named_label_count; i++) {
+            free(d->named_labels[i]);
+        }
+    }
+    free(d->named_labels);
     free(d->window_idx);
     free(d->tok_scratch);
     free(d->linebuf);
@@ -2891,6 +2959,780 @@ kaze_dataset_t *dataset_csv_targets_open(const char *path, int32_t batch_size,
     }
     return ds_csv_open_impl(path, batch_size, feature_cols, first_label_col,
                             label_cols);
+}
+
+/* ------------------------------------------------------------------------- */
+/* CSV: header-named columns and categorical labels (Plan 23)                 */
+/* ------------------------------------------------------------------------- */
+
+static int32_t ds_csv_find_header(const kaze_dataset_t *d, const char *name)
+{
+    size_t want;
+    int32_t i;
+    if (name == NULL) {
+        return -1;
+    }
+    want = strlen(name);
+    for (i = 0; i < d->csv_rec.nfields; i++) {
+        if ((size_t)d->csv_rec.flen[i] == want &&
+            memcmp(d->csv_rec.text + d->csv_rec.off[i], name, want) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int32_t ds_csv_named_label(const kaze_dataset_t *d)
+{
+    const char *s = d->csv_rec.text + d->csv_rec.off[d->named_label_col];
+    size_t len = (size_t)d->csv_rec.flen[d->named_label_col];
+    int32_t k;
+    for (k = 0; k < d->named_label_count; k++) {
+        if (strlen(d->named_labels[k]) == len &&
+            memcmp(d->named_labels[k], s, len) == 0) {
+            return k;
+        }
+    }
+    return -1;
+}
+
+kaze_dataset_t *dataset_csv_named_open(const char *path, int32_t batch_size,
+                                       const char *const *feature_cols,
+                                       int32_t n_features,
+                                       const char *label_col,
+                                       const char *const *label_names,
+                                       int32_t n_labels)
+{
+    kaze_dataset_t *d;
+    int32_t ncols;
+    int32_t i;
+    int64_t rows = 0;
+    int64_t max_class = -1;
+    int32_t slots;
+    size_t stride;
+
+    g_open_error[0] = '\0';
+    if (path == NULL || path[0] == '\0') {
+        ds_err(g_open_error, sizeof g_open_error, "csv named: empty path");
+        return NULL;
+    }
+    if (batch_size < 1 || n_features < 1 || feature_cols == NULL) {
+        ds_err(g_open_error, sizeof g_open_error,
+               "csv named: batch_size and n_features must be >= 1");
+        return NULL;
+    }
+    if (label_col == NULL || label_col[0] == '\0') {
+        ds_err(g_open_error, sizeof g_open_error,
+               "csv named: the label column name is empty");
+        return NULL;
+    }
+    if (n_labels < 0 || (n_labels > 0 && label_names == NULL)) {
+        ds_err(g_open_error, sizeof g_open_error,
+               "csv named: label_names is inconsistent with its count");
+        return NULL;
+    }
+    d = ds_alloc(KAZE_DATASET_CSV, path);
+    if (d == NULL) {
+        return NULL;
+    }
+    d->fp = fopen(path, "rb");
+    if (d->fp == NULL) {
+        ds_err(g_open_error, sizeof g_open_error, "csv named: cannot open %s: %s",
+               path, ds_strerror(errno));
+        ds_free_fields(d);
+        free(d);
+        return NULL;
+    }
+    ds_csv_in_init(&d->csv_in, d->fp);
+    {
+        int r = ds_csv_next_record(d);
+        if (r == 0) {
+            ds_err(g_open_error, sizeof g_open_error, "csv named: %s is empty", path);
+            ds_free_fields(d);
+            free(d);
+            return NULL;
+        }
+        if (r < 0) {
+            ds_err(g_open_error, sizeof g_open_error, "csv named: %s: %s", path,
+                   d->error);
+            ds_free_fields(d);
+            free(d);
+            return NULL;
+        }
+        ncols = d->csv_rec.nfields;
+    }
+    if (ncols < 2) {
+        ds_err(g_open_error, sizeof g_open_error,
+               "csv named: %s needs at least one feature and one label column",
+               path);
+        ds_free_fields(d);
+        free(d);
+        return NULL;
+    }
+    d->ncols = ncols;
+    d->batch_size = batch_size;
+    d->feature_cols = n_features;
+    d->label_col = -1;
+    d->named = 1;
+    d->named_label_col = -1;
+    d->named_feat_cols = (int32_t *)malloc((size_t)n_features * sizeof *d->named_feat_cols);
+    if (d->named_feat_cols == NULL) {
+        ds_err(g_open_error, sizeof g_open_error,
+               "csv named: cannot allocate the column map");
+        ds_free_fields(d);
+        free(d);
+        return NULL;
+    }
+    for (i = 0; i < n_features; i++) {
+        int32_t col = ds_csv_find_header(d, feature_cols[i]);
+        if (col < 0) {
+            ds_err(g_open_error, sizeof g_open_error,
+                   "csv named: %s has no feature column \"%s\"; header is:",
+                   path, feature_cols[i] != NULL ? feature_cols[i] : "");
+            ds_free_fields(d);
+            free(d);
+            return NULL;
+        }
+        d->named_feat_cols[i] = col;
+    }
+    d->named_label_col = ds_csv_find_header(d, label_col);
+    if (d->named_label_col < 0) {
+        ds_err(g_open_error, sizeof g_open_error,
+               "csv named: %s has no label column \"%s\"", path, label_col);
+        ds_free_fields(d);
+        free(d);
+        return NULL;
+    }
+    if (n_labels > 0) {
+        d->named_labels = (char **)calloc((size_t)n_labels, sizeof *d->named_labels);
+        if (d->named_labels == NULL) {
+            ds_err(g_open_error, sizeof g_open_error,
+                   "csv named: cannot allocate the label names");
+            ds_free_fields(d);
+            free(d);
+            return NULL;
+        }
+        d->named_label_count = n_labels;
+        for (i = 0; i < n_labels; i++) {
+            size_t len;
+            int32_t k;
+            if (label_names[i] == NULL || label_names[i][0] == '\0') {
+                ds_err(g_open_error, sizeof g_open_error,
+                       "csv named: label_names[%" PRId32 "] is empty", i);
+                ds_free_fields(d);
+                free(d);
+                return NULL;
+            }
+            for (k = 0; k < i; k++) {
+                if (strcmp(label_names[k], label_names[i]) == 0) {
+                    ds_err(g_open_error, sizeof g_open_error,
+                           "csv named: label name \"%s\" is duplicated", label_names[i]);
+                    ds_free_fields(d);
+                    free(d);
+                    return NULL;
+                }
+            }
+            len = strlen(label_names[i]);
+            d->named_labels[i] = (char *)malloc(len + 1u);
+            if (d->named_labels[i] == NULL) {
+                ds_err(g_open_error, sizeof g_open_error,
+                       "csv named: cannot copy the label names");
+                ds_free_fields(d);
+                free(d);
+                return NULL;
+            }
+            memcpy(d->named_labels[i], label_names[i], len + 1u);
+        }
+        d->label_width = n_labels;
+    }
+
+    /* Prescan: validate every record, count rows, and learn the numeric class
+     * count when label_names is empty. */
+    if (!ds_csv_rewind(d)) {
+        ds_err(g_open_error, sizeof g_open_error, "csv named: %s: %s", path, d->error);
+        ds_free_fields(d);
+        free(d);
+        return NULL;
+    }
+    for (;;) {
+        int r = ds_csv_next_record(d);
+        if (r < 0) {
+            ds_err(g_open_error, sizeof g_open_error, "csv named: %s: %s", path,
+                   d->error);
+            ds_free_fields(d);
+            free(d);
+            return NULL;
+        }
+        if (r == 0) {
+            break;
+        }
+        if (d->csv_rec.nfields != ncols) {
+            ds_err(g_open_error, sizeof g_open_error,
+                   "csv named: %s record %" PRId64 " has %" PRId32
+                   " fields, the header has %" PRId32,
+                   path, d->csv_record_no, d->csv_rec.nfields, ncols);
+            ds_free_fields(d);
+            free(d);
+            return NULL;
+        }
+        if (d->named_label_count > 0) {
+            if (ds_csv_named_label(d) < 0) {
+                const char *s = d->csv_rec.text + d->csv_rec.off[d->named_label_col];
+                ds_err(g_open_error, sizeof g_open_error,
+                       "csv named: %s record %" PRId64 " has unknown class \"%.*s\"",
+                       path, d->csv_record_no,
+                       (int)d->csv_rec.flen[d->named_label_col], s);
+                ds_free_fields(d);
+                free(d);
+                return NULL;
+            }
+        } else {
+            int64_t cls = 0;
+            if (!ds_csv_class(d->csv_rec.text + d->csv_rec.off[d->named_label_col],
+                              (size_t)d->csv_rec.flen[d->named_label_col], &cls,
+                              d->error, sizeof d->error)) {
+                ds_err(g_open_error, sizeof g_open_error, "csv named: %s: %s", path,
+                       d->error);
+                ds_free_fields(d);
+                free(d);
+                return NULL;
+            }
+            if (cls > max_class) {
+                max_class = cls;
+            }
+        }
+        rows++;
+    }
+    if (rows == 0) {
+        ds_err(g_open_error, sizeof g_open_error,
+               "csv named: %s has no data records", path);
+        ds_free_fields(d);
+        free(d);
+        return NULL;
+    }
+    d->num_records = rows;
+    if (d->named_label_count == 0) {
+        d->label_width = (int32_t)(max_class + 1);
+    }
+
+    stride = (size_t)n_features + 1u;
+    slots = batch_size * 4;
+    if (slots < DS_SHUFFLE_MIN_SLOTS) {
+        slots = DS_SHUFFLE_MIN_SLOTS;
+    }
+    if ((int64_t)slots > rows) {
+        slots = (int32_t)rows;
+    }
+    d->row_stride = stride;
+    d->row_cap = slots;
+    d->rowbuf = (float *)malloc((size_t)slots * stride * sizeof(float));
+    d->take_row = (float *)malloc(stride * sizeof(float));
+    if (d->rowbuf == NULL || d->take_row == NULL) {
+        ds_err(g_open_error, sizeof g_open_error,
+               "csv named: cannot allocate the shuffle window");
+        ds_free_fields(d);
+        free(d);
+        return NULL;
+    }
+    if (!dataset_reset(d, 0u)) {
+        ds_err(g_open_error, sizeof g_open_error, "csv named: %s: %s", path,
+               d->error);
+        ds_free_fields(d);
+        free(d);
+        return NULL;
+    }
+    return d;
+}
+
+bool dataset_csv_set_scaler(kaze_dataset_t *d, const double *means,
+                            const double *stds, int32_t n_features)
+{
+    int32_t i;
+
+    if (d == NULL) {
+        ds_err(g_open_error, sizeof g_open_error, "csv scaler: NULL handle");
+        return false;
+    }
+    if (d->kind != KAZE_DATASET_CSV) {
+        ds_err(d->error, sizeof d->error, "csv scaler: the handle is not a CSV reader");
+        return false;
+    }
+    if (n_features != d->feature_cols) {
+        ds_err(d->error, sizeof d->error,
+               "csv scaler: %" PRId32 " means/stds for %" PRId32 " features",
+               n_features, d->feature_cols);
+        return false;
+    }
+    if (means == NULL || stds == NULL) {
+        ds_err(d->error, sizeof d->error, "csv scaler: NULL means or stds");
+        return false;
+    }
+    free(d->scaler_mean);
+    free(d->scaler_sd);
+    d->scaler_mean = (float *)malloc((size_t)n_features * sizeof(float));
+    d->scaler_sd = (float *)malloc((size_t)n_features * sizeof(float));
+    if (d->scaler_mean == NULL || d->scaler_sd == NULL) {
+        free(d->scaler_mean);
+        free(d->scaler_sd);
+        d->scaler_mean = NULL;
+        d->scaler_sd = NULL;
+        d->has_scaler = 0;
+        ds_err(d->error, sizeof d->error, "csv scaler: cannot allocate the scaler");
+        return false;
+    }
+    for (i = 0; i < n_features; i++) {
+        double sd = stds[i];
+        if (!(sd > 0.0) || !isfinite(sd)) {
+            sd = 1.0;
+        }
+        d->scaler_mean[i] = (float)means[i];
+        d->scaler_sd[i] = (float)sd;
+    }
+    d->has_scaler = 1;
+    /* Rows already sitting in the shuffle window were parsed before the
+     * scaler existed. Rewind and prime again so the first batch is scaled too;
+     * the documented use is to set the scaler before iterating. */
+    if (d->fp != NULL) {
+        return dataset_reset(d, d->seed);
+    }
+    return true;
+}
+
+/* ------------------------------------------------------------------------- */
+/* One-shot raw CSV preparation (Plan 23)                                     */
+/* ------------------------------------------------------------------------- */
+
+static char g_prepare_error[DS_ERROR_CAP];
+
+static void prep_err(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    (void)vsnprintf(g_prepare_error, sizeof g_prepare_error, fmt, ap);
+    va_end(ap);
+}
+
+const char *dataset_prepare_error(void)
+{
+    return g_prepare_error;
+}
+
+static void ds_shuffle_i32(int32_t *a, int32_t n, uint64_t seed, uint64_t stream)
+{
+    ds_pcg32_t rng;
+    int32_t i;
+    if (a == NULL || n < 2) {
+        return;
+    }
+    ds_pcg32_seed(&rng, seed, stream);
+    for (i = n - 1; i > 0; i--) {
+        uint32_t j = ds_pcg32_below(&rng, (uint32_t)(i + 1));
+        int32_t tmp = a[i];
+        a[i] = a[j];
+        a[j] = tmp;
+    }
+}
+
+typedef struct ds_prep_data_t {
+    float *x;
+    int32_t *y;
+    int64_t rows;
+    int64_t cap;
+    int32_t features;
+    int32_t classes;
+} ds_prep_data_t;
+
+static bool ds_prep_reserve(ds_prep_data_t *p, int64_t need)
+{
+    int64_t cap = p->cap == 0 ? 1024 : p->cap;
+    float *x;
+    int32_t *y;
+
+    if (need <= p->cap) {
+        return true;
+    }
+    while (cap < need) {
+        if (cap > (INT64_MAX / 2)) {
+            prep_err("csv prepare: row table overflow");
+            return false;
+        }
+        cap *= 2;
+    }
+    if ((uint64_t)cap > (uint64_t)(SIZE_MAX / sizeof(float)) / (uint64_t)p->features) {
+        prep_err("csv prepare: the feature table is too large");
+        return false;
+    }
+    x = (float *)realloc(p->x, (size_t)cap * (size_t)p->features * sizeof(float));
+    if (x == NULL) {
+        prep_err("csv prepare: cannot grow the feature table");
+        return false;
+    }
+    p->x = x;
+    y = (int32_t *)realloc(p->y, (size_t)cap * sizeof(int32_t));
+    if (y == NULL) {
+        prep_err("csv prepare: cannot grow the label table");
+        return false;
+    }
+    p->y = y;
+    p->cap = cap;
+    return true;
+}
+
+/* Read every row through the named reader so the prep path and the streaming
+ * path agree on quoting, CRLF, missing values and class mapping. */
+static bool ds_prep_read(const char *path, const char *const *feature_cols,
+                         int32_t n_features, const char *target_col,
+                         const char *const *label_names, int32_t n_labels,
+                         ds_prep_data_t *out)
+{
+    kaze_dataset_t *d;
+    int32_t i;
+
+    d = dataset_csv_named_open(path, 1024, feature_cols, n_features, target_col,
+                               label_names, n_labels);
+    if (d == NULL) {
+        prep_err("%s", dataset_error(NULL));
+        return false;
+    }
+    out->features = dataset_feature_cols(d);
+    out->classes = dataset_label_width(d);
+    while (dataset_next_batch(d)) {
+        int32_t nrows = dataset_batch_rows(d);
+        kaze_tensor_t *x = dataset_batch_x(d);
+        kaze_tensor_t *y = dataset_batch_y(d);
+        int32_t r;
+        if (!ds_prep_reserve(out, out->rows + nrows)) {
+            dataset_close(d);
+            return false;
+        }
+        if (x == NULL || y == NULL || nrows < 0) {
+            prep_err("csv prepare: the reader produced no batch tensors");
+            dataset_close(d);
+            return false;
+        }
+        memcpy(out->x + (size_t)out->rows * (size_t)out->features, x->data,
+               (size_t)nrows * (size_t)out->features * sizeof(float));
+        for (r = 0; r < nrows; r++) {
+            if (out->classes > 1) {
+                const float *row = (const float *)y->data +
+                                   (size_t)r * (size_t)out->classes;
+                int32_t best = 0;
+                float bestv = row[0];
+                for (i = 1; i < out->classes; i++) {
+                    if (row[i] > bestv) {
+                        bestv = row[i];
+                        best = i;
+                    }
+                }
+                out->y[out->rows + r] = best;
+            } else {
+                const float *row = (const float *)y->data + (size_t)r;
+                double v = (double)row[0];
+                out->y[out->rows + r] = (int32_t)(v + (v >= 0.0 ? 0.5 : -0.5));
+            }
+        }
+        out->rows += nrows;
+    }
+    if (dataset_error(d)[0] != '\0') {
+        prep_err("%s", dataset_error(d));
+        dataset_close(d);
+        return false;
+    }
+    dataset_close(d);
+    if (out->rows == 0) {
+        prep_err("csv prepare: %s has no rows", path);
+        return false;
+    }
+    for (i = 0; i < out->rows; i++) {
+        int32_t f;
+        for (f = 0; f < out->features; f++) {
+            if (!isfinite(out->x[(size_t)i * (size_t)out->features + (size_t)f])) {
+                prep_err("csv prepare: row %d feature %d is missing or non-finite; "
+                         "clean the raw CSV before preparing it", (int)i + 1, (int)f + 1);
+                return false;
+            }
+        }
+    }
+    for (i = 0; i < out->rows; i++) {
+        if (out->y[i] < 0 || out->y[i] >= out->classes) {
+            prep_err("csv prepare: label %d is outside the %d classes", out->y[i],
+                     out->classes);
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool ds_prep_stats(const ds_prep_data_t *p, const int32_t *idx, int32_t n,
+                          double *means, double *stds)
+{
+    int32_t f;
+    if (n < 1) {
+        prep_err("csv prepare: the train split is empty");
+        return false;
+    }
+    for (f = 0; f < p->features; f++) {
+        double sum = 0.0;
+        double var = 0.0;
+        int32_t i;
+        for (i = 0; i < n; i++) {
+            sum += (double)p->x[(size_t)idx[i] * (size_t)p->features + (size_t)f];
+        }
+        means[f] = sum / (double)n;
+        for (i = 0; i < n; i++) {
+            double d = (double)p->x[(size_t)idx[i] * (size_t)p->features + (size_t)f] -
+                       means[f];
+            var += d * d;
+        }
+        stds[f] = sqrt(var / (double)n);
+        if (!(stds[f] > 0.0) || !isfinite(stds[f])) {
+            stds[f] = 1.0;
+        }
+    }
+    return true;
+}
+
+static bool ds_buf_add(char **buf, size_t *cap, size_t *len, const char *text,
+                       size_t n)
+{
+    size_t need = *len + n + 1u;
+    char *p;
+    if (need > *cap) {
+        size_t next = *cap == 0u ? 8192u : *cap;
+        while (next < need) {
+            next *= 2u;
+        }
+        p = (char *)realloc(*buf, next);
+        if (p == NULL) {
+            prep_err("csv prepare: cannot grow the output buffer");
+            return false;
+        }
+        *buf = p;
+        *cap = next;
+    }
+    memcpy(*buf + *len, text, n);
+    *len += n;
+    (*buf)[*len] = '\0';
+    return true;
+}
+
+static bool ds_prep_write(const char *path, const char *const *header,
+                          int32_t n_header, const ds_prep_data_t *p,
+                          const int32_t *idx, int32_t n, int32_t normalize,
+                          const double *means, const double *stds)
+{
+    char *buf = NULL;
+    size_t cap = 0;
+    size_t len = 0;
+    int32_t i, f;
+    char num[64];
+
+    for (f = 0; f < n_header; f++) {
+        if (f > 0) {
+            if (!ds_buf_add(&buf, &cap, &len, ",", 1u)) goto fail;
+        }
+        if (!ds_buf_add(&buf, &cap, &len, header[f], strlen(header[f]))) goto fail;
+    }
+    if (!ds_buf_add(&buf, &cap, &len, "\n", 1u)) goto fail;
+    for (i = 0; i < n; i++) {
+        int32_t src = idx[i];
+        for (f = 0; f < p->features; f++) {
+            double v = (double)p->x[(size_t)src * (size_t)p->features + (size_t)f];
+            if (normalize != 0) {
+                v = (v - means[f]) / stds[f];
+            }
+            if (v == 0.0) {
+                v = 0.0; /* -0.000000 is not what f"{v:.6f}" intends */
+            }
+            (void)snprintf(num, sizeof num, "%.6f", v);
+            if (!ds_buf_add(&buf, &cap, &len, num, strlen(num))) goto fail;
+            if (!ds_buf_add(&buf, &cap, &len, ",", 1u)) goto fail;
+        }
+        (void)snprintf(num, sizeof num, "%d\n", p->y[src]);
+        if (!ds_buf_add(&buf, &cap, &len, num, strlen(num))) goto fail;
+    }
+    if (!kaze_dir_ensure_parent(path)) {
+        prep_err("%s", kaze_file_error());
+        goto fail;
+    }
+    if (!kaze_file_write(path, buf, len)) {
+        prep_err("%s", kaze_file_error());
+        goto fail;
+    }
+    free(buf);
+    return true;
+fail:
+    free(buf);
+    return false;
+}
+
+bool dataset_prepare_csv(const char *in_path, const char *train_out,
+                         const char *test_out,
+                         const char *const *feature_cols, int32_t n_features,
+                         const char *target_col,
+                         const char *const *label_names, int32_t n_labels,
+                         const char *const *header_out, int32_t n_header,
+                         double test_fraction, int32_t stratify,
+                         int32_t normalize, uint64_t seed,
+                         int32_t *out_train_rows, int32_t *out_test_rows,
+                         int32_t *out_classes, double *out_means,
+                         double *out_stds)
+{
+    ds_prep_data_t data;
+    double *means = NULL;
+    double *stds = NULL;
+    int32_t *idx = NULL;
+    int32_t *train = NULL;
+    int32_t *test = NULL;
+    int32_t n_train = 0;
+    int32_t n_test = 0;
+    int32_t n_header_final = 0;
+    const char *const *header = NULL;
+    char **allocated_header = NULL;
+    int32_t i, c;
+    bool ok = false;
+
+    memset(&data, 0, sizeof data);
+    g_prepare_error[0] = '\0';
+    if (in_path == NULL || train_out == NULL || test_out == NULL ||
+        feature_cols == NULL || n_features < 1 || target_col == NULL ||
+        n_labels < 0 || (n_labels > 0 && label_names == NULL) ||
+        (header_out == NULL && n_header > 0)) {
+        prep_err("csv prepare: missing path, feature list or target column");
+        return false;
+    }
+    if (!(test_fraction >= 0.0) || test_fraction >= 1.0) {
+        prep_err("csv prepare: test_fraction must be in [0, 1)");
+        return false;
+    }
+    if (!ds_prep_read(in_path, feature_cols, n_features, target_col, label_names,
+                      n_labels, &data)) {
+        goto done;
+    }
+    if (header_out != NULL && n_header > 0 && n_header != data.features + 1) {
+        prep_err("csv prepare: header_out has %d names for %d features plus a label",
+                 n_header, data.features);
+        goto done;
+    }
+    means = (double *)calloc((size_t)data.features, sizeof(double));
+    stds = (double *)calloc((size_t)data.features, sizeof(double));
+    idx = (int32_t *)malloc((size_t)data.rows * sizeof(int32_t));
+    train = (int32_t *)malloc((size_t)data.rows * sizeof(int32_t));
+    test = (int32_t *)malloc((size_t)data.rows * sizeof(int32_t));
+    if (means == NULL || stds == NULL || idx == NULL || train == NULL ||
+        test == NULL) {
+        prep_err("csv prepare: cannot allocate the split tables");
+        goto done;
+    }
+    for (i = 0; i < data.rows; i++) {
+        idx[i] = i;
+    }
+    if (stratify != 0) {
+        int32_t *counts = (int32_t *)calloc((size_t)data.classes, sizeof(int32_t));
+        int32_t *start = (int32_t *)malloc((size_t)data.classes * sizeof(int32_t));
+        int32_t *fill = (int32_t *)calloc((size_t)data.classes, sizeof(int32_t));
+        int32_t *grouped = (int32_t *)malloc((size_t)data.rows * sizeof(int32_t));
+        if (counts == NULL || start == NULL || fill == NULL || grouped == NULL) {
+            free(counts);
+            free(start);
+            free(fill);
+            free(grouped);
+            prep_err("csv prepare: cannot allocate the stratified split");
+            goto done;
+        }
+        for (i = 0; i < data.rows; i++) {
+            counts[data.y[i]]++;
+        }
+        start[0] = 0;
+        for (c = 1; c < data.classes; c++) {
+            start[c] = start[c - 1] + counts[c - 1];
+        }
+        for (i = 0; i < data.rows; i++) {
+            int32_t cls = data.y[i];
+            grouped[start[cls] + fill[cls]] = i;
+            fill[cls]++;
+        }
+        for (c = 0; c < data.classes; c++) {
+            int32_t count = counts[c];
+            int32_t take;
+            int32_t k;
+            ds_shuffle_i32(grouped + start[c], count, seed, (uint64_t)(0x9e37u + c));
+            take = (int32_t)((double)count * test_fraction + 1e-9);
+            if (take > count) take = count;
+            if (test_fraction > 0.0 && take == 0 && count >= 2) take = 1;
+            for (k = 0; k < take; k++) {
+                test[n_test++] = grouped[start[c] + k];
+            }
+            for (k = take; k < count; k++) {
+                train[n_train++] = grouped[start[c] + k];
+            }
+        }
+        free(counts);
+        free(start);
+        free(fill);
+        free(grouped);
+    } else {
+        int32_t take;
+        ds_shuffle_i32(idx, (int32_t)data.rows, seed, UINT64_C(0x5eed));
+        take = (int32_t)((double)data.rows * test_fraction + 1e-9);
+        if (take > data.rows) take = (int32_t)data.rows;
+        if (test_fraction > 0.0 && take == 0 && data.rows >= 2) take = 1;
+        for (i = 0; i < take; i++) {
+            test[n_test++] = idx[i];
+        }
+        for (i = take; i < data.rows; i++) {
+            train[n_train++] = idx[i];
+        }
+    }
+    ds_shuffle_i32(train, n_train, seed, UINT64_C(0x7ea1));
+    ds_shuffle_i32(test, n_test, seed, UINT64_C(0x7e57));
+    if (!ds_prep_stats(&data, train, n_train, means, stds)) {
+        goto done;
+    }
+    if (header_out != NULL && n_header > 0) {
+        header = header_out;
+        n_header_final = n_header;
+    } else {
+        allocated_header = (char **)malloc(((size_t)data.features + 1u) * sizeof(char *));
+        if (allocated_header == NULL) {
+            prep_err("csv prepare: cannot allocate the output header");
+            goto done;
+        }
+        for (i = 0; i < data.features; i++) {
+            allocated_header[i] = (char *)feature_cols[i];
+        }
+        allocated_header[data.features] = (char *)target_col;
+        header = (const char *const *)allocated_header;
+        n_header_final = data.features + 1;
+    }
+    if (!ds_prep_write(train_out, header, n_header_final, &data, train, n_train,
+                       normalize, means, stds)) {
+        goto done;
+    }
+    if (!ds_prep_write(test_out, header, n_header_final, &data, test, n_test,
+                       normalize, means, stds)) {
+        goto done;
+    }
+    if (out_train_rows != NULL) *out_train_rows = n_train;
+    if (out_test_rows != NULL) *out_test_rows = n_test;
+    if (out_classes != NULL) *out_classes = data.classes;
+    if (out_means != NULL) {
+        memcpy(out_means, means, (size_t)data.features * sizeof(double));
+    }
+    if (out_stds != NULL) {
+        memcpy(out_stds, stds, (size_t)data.features * sizeof(double));
+    }
+    ok = true;
+done:
+    free(allocated_header);
+    free(data.x);
+    free(data.y);
+    free(means);
+    free(stds);
+    free(idx);
+    free(train);
+    free(test);
+    return ok;
 }
 
 /* ------------------------------------------------------------------------- */

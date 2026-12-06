@@ -6,6 +6,25 @@ action csv_open(path: text, batch: num, features: num, label: num) -> num:
 action csv_targets_open(path: text, batch: num, features: num, first_label: num, label_cols: num) -> num:
     return dataset_csv_targets_open(path, batch, features, first_label, label_cols)
 
+# Plan 23: a raw CSV with a text header and string class labels. Columns are
+# resolved by header name in any order; label_names maps each string to its
+# index ([] means the target column is numeric).
+action csv_named_open(path: text, batch: num, feature_cols: list, label_col: text, label_names: list) -> num:
+    return dataset_csv_named_open(path, batch, feature_cols, label_col, label_names)
+
+# Apply a train-fit (mu, sd) to every feature as the reader parses it.
+action csv_set_scaler(ds: num, means: list, stds: list) -> bool:
+    return dataset_csv_set_scaler(ds, means, stds)
+
+# One-shot raw CSV preparation: split (optionally stratified), fit the scaler
+# on train only, normalise both splits, and atomically write clean artifacts.
+# Returns [ok, train_rows, test_rows, classes, means, stds].
+action csv_prepare_split(in_path: text, train_out: text, test_out: text, feature_cols: list, target_col: text, label_names: list, header_out: list, test_fraction: num, stratify: bool, normalize: bool, seed: num) -> list:
+    return dataset_prepare_csv(in_path, train_out, test_out, feature_cols, target_col, label_names, header_out, test_fraction, stratify, normalize, seed)
+
+action dataset_prepare_error() -> text:
+    return csv_prepare_error()
+
 action tokens_open(path: text, batch: num, seq: num, width: num) -> num:
     return dataset_tokens_open(path, batch, seq, width)
 

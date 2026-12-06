@@ -29,6 +29,8 @@ OUT = os.path.join(DIST, "kaze_embedded_rt.h")
 FILES = [
     "kaze_rt.h",
     "kaze_rt.c",
+    "kaze_fs.h",
+    "kaze_fs.c",
     "kaze_tensor.h",
     "kaze_train.h",
     "kaze_gemm_avx2.h",

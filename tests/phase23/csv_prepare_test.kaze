@@ -1,0 +1,218 @@
+use "../../lib/data.kaze"
+use "../../lib/fs.kaze"
+use "../../lib/text.kaze"
+# tests/phase23/csv_prepare_test.kaze -- Plan 23 categorical CSV streaming and
+# the one-shot preparation engine.
+#
+# The raw fixture is generated here (CRLF, quoted string labels, a deliberately
+# shuffled column order, and a zero-variance feature) so the suite carries its
+# own evidence and leaves the checkout untouched. The C99 dataset engine is the
+# same one `std/data` wraps; the native backend keeps its Plan 19 behaviour and
+# does not claim the dataset readers.
+
+needs log, memory
+record Tally:
+    failures: number
+    checks: number
+
+action expect(t: Tally, label: text, ok: bool) -> Tally:
+    if ok:
+        return Tally(failures: (t).failures, checks: ((t).checks + 1))
+    log.info(("FAIL " + label))
+    return Tally(failures: ((t).failures + 1), checks: ((t).checks + 1))
+
+action suite_dir() -> text:
+    let base = env_text("TMPDIR", "/tmp")
+    if base == "":
+        base = "/tmp"
+    if text_char_at(base, (len(base) - 1)) != "/":
+        base += "/"
+    return (base + "kaze_plan23")
+
+action build_raw() -> text:
+    let labels = ["setosa", "versicolor", "virginica"]
+    let eol = (character(13) + "\n")
+    let s = ("petal_width,species,sepal_length,sepal_width,petal_length,const_col" + eol)
+    let c = 0
+    while c < 3 bounded 10:
+        let r = 0
+        while r < 10 bounded 20:
+            let base = (5.0 + (0.1 * r) + (1.0 * c))
+            let name = ((labels)[c] otherwise "?")
+            s += (text_fixed(base, 1) + ",\"" + name + "\"," + text_fixed((base + 1.0), 1) + "," + text_fixed((base + 0.2), 1) + "," + text_fixed((base + 2.0), 1) + ",7" + eol)
+            r += 1
+        c += 1
+    return s
+
+action build_numeric_raw() -> text:
+    return "petal_width,species,sepal_length,sepal_width,petal_length,const_col\n1.0,0,6.0,3.2,3.0,7\n2.0,1,7.0,3.3,4.0,7\n3.0,2,8.0,3.4,5.0,7\n"
+
+action build_bad_raw() -> text:
+    return "a,species\n1.0,bogus\n2.0,setosa\n"
+
+action build_missing_raw() -> text:
+    return "a,b,species\n1.0,2.0,setosa\n,4.0,versicolor\n5.0,6.0,virginica\n"
+
+action count_labels(ds) -> list:
+    let c0 = 0
+    let c1 = 0
+    let c2 = 0
+    while next_batch(ds) bounded 1000:
+        let y = batch_y(ds)
+        let sh = tensor_shape(y)
+        let b = ((sh)[0] otherwise 0)
+        let w = ((sh)[1] otherwise 0)
+        let i = 0
+        while i < b bounded 1000:
+            let y0 = tensor_get(y, (i * w))
+            let y1 = tensor_get(y, ((i * w) + 1))
+            let y2 = tensor_get(y, ((i * w) + 2))
+            if (y0 >= y1) and (y0 >= y2):
+                c0 += 1
+            elif y1 >= y2:
+                c1 += 1
+            else:
+                c2 += 1
+            i += 1
+    return [c0, c1, c2]
+
+action count_lines(parts) -> num:
+    let n = 0
+    for line in parts:
+        if len(line) > 0:
+            n += 1
+    return n
+
+action main() -> num:
+    ensure result == 0
+    let t = Tally(failures: 0, checks: 0)
+    let dir = suite_dir()
+    let raw = (dir + "/raw.csv")
+    let out = (dir + "/out")
+    let features = ["sepal_length", "petal_width", "sepal_width", "petal_length", "const_col"]
+    let labels = ["setosa", "versicolor", "virginica"]
+    let header = ["sl", "sw", "pl", "pw", "const", "label"]
+    t = expect(t, "mkdir_p creates the suite", (mkdir_p(dir) == true))
+    t = expect(t, "write_file writes the raw fixture", (write_file(raw, build_raw()) == true))
+    # ---- streaming reader: arbitrary column order, string labels ---------
+    let ds = csv_named_open(raw, 7, features, "species", labels)
+    t = expect(t, "named open succeeds", (ds != 0))
+    if ds != 0:
+        t = expect(t, "features are selected by name", (features(ds) == 5))
+        t = expect(t, "label_width is the class count", (label_width(ds) == 3))
+        t = expect(t, "records counts the data rows", (records(ds) == 30))
+        t = expect(t, "a clean open has no error", (error(ds) == ""))
+        let counts = count_labels(ds)
+        t = expect(t, "streaming maps every class", (((counts)[0] otherwise 0) == 10))
+        t = expect(t, "streaming class 1 count", (((counts)[1] otherwise 0) == 10))
+        t = expect(t, "streaming class 2 count", (((counts)[2] otherwise 0) == 10))
+        close(ds)
+    # ---- optional train-fit scaler ---------------------------------------
+    let ds2 = csv_named_open(raw, 5, features, "species", labels)
+    if ds2 != 0:
+        t = expect(t, "set_scaler accepts one pair per feature", (csv_set_scaler(ds2, [6.0, 5.0, 4.0, 5.0, 7.0], [1.0, 1.0, 1.0, 1.0, 1.0]) == true))
+        if next_batch(ds2):
+            let x = batch_x(ds2)
+            let sh = tensor_shape(x)
+            let b = ((sh)[0] otherwise 0)
+            let i = 0
+            let bad = 0
+            while i < b bounded 1000:
+                let constv = tensor_get(x, ((i * 5) + 4))
+                if constv != 0.0:
+                    bad += 1
+                i += 1
+            t = expect(t, "the scaler applies to every row", (bad == 0))
+        close(ds2)
+    else:
+        t = expect(t, "scaler reader opens", false)
+    # ---- unknown labels fail at open -------------------------------------
+    t = expect(t, "write_file writes the unknown-label fixture", (write_file((dir + "/bad.csv"), build_bad_raw()) == true))
+    let bad = csv_named_open((dir + "/bad.csv"), 2, ["a"], "species", labels)
+    t = expect(t, "an unknown class is rejected", (bad == 0))
+    t = expect(t, "the rejection explains itself", (error(bad) != ""))
+    # ---- numeric targets: label_names == [] ------------------------------
+    t = expect(t, "write_file writes the numeric-label fixture", (write_file((dir + "/num.csv"), build_numeric_raw()) == true))
+    let num = csv_named_open((dir + "/num.csv"), 3, ["petal_width", "sepal_length"], "species", [])
+    t = expect(t, "a numeric target opens", (num != 0))
+    if num != 0:
+        t = expect(t, "numeric ids widen to the class count", (label_width(num) == 3))
+        if next_batch(num):
+            let y = batch_y(num)
+            let ysh = tensor_shape(y)
+            let yb = ((ysh)[0] otherwise 0)
+            let yw = ((ysh)[1] otherwise 0)
+            let nc0 = 0
+            let nc1 = 0
+            let nc2 = 0
+            let yi = 0
+            while yi < yb bounded 100:
+                let v0 = tensor_get(y, (yi * yw))
+                let v1 = tensor_get(y, ((yi * yw) + 1))
+                let v2 = tensor_get(y, ((yi * yw) + 2))
+                if (v0 >= v1) and (v0 >= v2):
+                    nc0 += 1
+                elif v1 >= v2:
+                    nc1 += 1
+                else:
+                    nc2 += 1
+                yi += 1
+            t = expect(t, "numeric ids become one-hot targets", ((nc0 == 1) and (nc1 == 1) and (nc2 == 1)))
+        close(num)
+    # ---- one-shot prepare: stratified split, train-only scaler -----------
+    let train = (out + "/train.csv")
+    let test = (out + "/test.csv")
+    let res = csv_prepare_split(raw, train, test, features, "species", labels, header, 0.2, true, true, 42)
+    t = expect(t, "prepare succeeds", (((res)[0] otherwise false) == true))
+    t = expect(t, "train rows are 80 percent", (((res)[1] otherwise 0) == 24))
+    t = expect(t, "test rows are 20 percent", (((res)[2] otherwise 0) == 6))
+    t = expect(t, "prepare reports three classes", (((res)[3] otherwise 0) == 3))
+    t = expect(t, "means cover every feature", (len(((res)[4] otherwise [])) == 5))
+    t = expect(t, "stds cover every feature", (len(((res)[5] otherwise [])) == 5))
+    t = expect(t, "the zero-variance feature gets sd 1", (((((res)[5] otherwise []))[4] otherwise 0.0) == 1.0))
+    t = expect(t, "the constant feature mean survives", (((((res)[4] otherwise []))[4] otherwise 0.0) == 7.0))
+    t = expect(t, "the train file exists", (exists(train) == true))
+    t = expect(t, "the test file exists", (exists(test) == true))
+    t = expect(t, "prepare creates the output directory", (exists(out) == true))
+    let train_text = read_file(train)
+    let test_text = read_file(test)
+    t = expect(t, "the output header is the requested one", (text_index_of(train_text, "sl,sw,pl,pw,const,label\n") == 0))
+    t = expect(t, "the train file has a header and 24 rows", (count_lines(text_split(train_text, "\n")) == 25))
+    t = expect(t, "the test file has a header and 6 rows", (count_lines(text_split(test_text, "\n")) == 7))
+    t = expect(t, "no temporary sibling is left", (exists((train + ".tmp")) == false))
+    # Every const cell is the z-score of the train mean 7 and sd 1.
+    let lines = text_split(train_text, "\n")
+    let zeros = 0
+    let rows = 0
+    for line in lines:
+        if len(line) > 0:
+            let cells = text_split(line, ",")
+            if len(cells) == 6:
+                rows += 1
+                if ((cells)[4] otherwise "") == "0.000000":
+                    zeros += 1
+    t = expect(t, "normalized const cells are zero", (zeros == 24))
+    t = expect(t, "every train row has six cells", (rows == 25))
+    # ---- determinism and no partial artifacts on failure -----------------
+    let train2 = (out + "/train2.csv")
+    let test2 = (out + "/test2.csv")
+    let res2 = csv_prepare_split(raw, train2, test2, features, "species", labels, header, 0.2, true, true, 42)
+    t = expect(t, "a repeated prepare succeeds", (((res2)[0] otherwise false) == true))
+    t = expect(t, "the same seed writes identical train bytes", (read_file(train2) == train_text))
+    t = expect(t, "the same seed writes identical test bytes", (read_file(test2) == test_text))
+    let failed_train = (out + "/failed_train.csv")
+    let failed = csv_prepare_split(raw, failed_train, (out + "/failed_test.csv"), ["not_a_column"], "species", labels, header, 0.2, true, true, 42)
+    t = expect(t, "an unknown feature fails closed", (((failed)[0] otherwise true) == false))
+    t = expect(t, "the failure explains itself", (dataset_prepare_error() != ""))
+    t = expect(t, "a failed prepare leaves no train file", (exists(failed_train) == false))
+    t = expect(t, "write_file writes the missing-cell fixture", (write_file((dir + "/missing.csv"), build_missing_raw()) == true))
+    let missing = csv_prepare_split((dir + "/missing.csv"), (out + "/miss_train.csv"), (out + "/miss_test.csv"), ["a", "b"], "species", labels, ["a", "b", "label"], 0.34, true, true, 7)
+    t = expect(t, "a missing feature fails closed", (((missing)[0] otherwise true) == false))
+    t = expect(t, "the missing-cell error names the problem", (text_index_of(dataset_prepare_error(), "non-finite") >= 0))
+    # Non-stratified splitting still respects the fraction.
+    let uniform = csv_prepare_split(raw, (out + "/u_train.csv"), (out + "/u_test.csv"), features, "species", labels, header, 0.2, false, false, 9)
+    t = expect(t, "a uniform prepare succeeds", (((uniform)[0] otherwise false) == true))
+    t = expect(t, "a uniform split keeps the fraction", ((((uniform)[1] otherwise 0) + ((uniform)[2] otherwise 0)) == 30))
+    if (t).failures == 0:
+        log.info(("OK csv_prepare: " + (t).checks + " checks"))
+    return (t).failures

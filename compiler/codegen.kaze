@@ -2205,6 +2205,29 @@ action emit_c_call(node: AstNode):
         return ("kz_dataset_wrap(dataset_csv_targets_open(kz_text_cstr(" + nth_arg(args, 0) + "), (int32_t)kz_f32(" + nth_arg(args, 1) + "), (int32_t)kz_f32(" + nth_arg(args, 2) + "), (int32_t)kz_f32(" + nth_arg(args, 3) + "), (int32_t)kz_f32(" + nth_arg(args, 4) + ")))")
     if name == "dataset_jsonl_targets_open":
         return ("kz_dataset_wrap(dataset_jsonl_targets_open(kz_text_cstr(" + nth_arg(args, 0) + "), (int32_t)kz_f32(" + nth_arg(args, 1) + "), kz_text_cstr(" + nth_arg(args, 2) + "), kz_text_cstr(" + nth_arg(args, 3) + ")))")
+    # Plan 23: capability-gated file I/O and cached scalers.
+    if name == "file_read":
+        return ("kz_file_read_value(" + nth_arg(args, 0) + ")")
+    if name == "file_write":
+        return ("kz_file_write_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "file_append":
+        return ("kz_file_append_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "file_exists":
+        return ("kz_bool(kaze_file_exists(kz_text_cstr(" + nth_arg(args, 0) + ")))")
+    if name == "file_size":
+        return ("kz_num((kaze_float_t)kaze_file_size(kz_text_cstr(" + nth_arg(args, 0) + ")))")
+    if name == "dir_ensure":
+        return ("kz_bool(kaze_dir_ensure(kz_text_cstr(" + nth_arg(args, 0) + ")))")
+    if name == "file_error":
+        return "kz_str(kaze_file_error())"
+    if name == "dataset_csv_named_open":
+        return ("kz_dataset_named_open_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ", " + nth_arg(args, 3) + ", " + nth_arg(args, 4) + ")")
+    if name == "dataset_csv_set_scaler":
+        return ("kz_dataset_set_scaler_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ")")
+    if name == "dataset_prepare_csv":
+        return ("kz_dataset_prepare_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ", " + nth_arg(args, 3) + ", " + nth_arg(args, 4) + ", " + nth_arg(args, 5) + ", " + nth_arg(args, 6) + ", " + nth_arg(args, 7) + ", " + nth_arg(args, 8) + ", " + nth_arg(args, 9) + ", " + nth_arg(args, 10) + ")")
+    if name == "csv_prepare_error":
+        return "kz_str(dataset_prepare_error())"
     if name == "dataset_next":
         return ("kz_bool(dataset_next_batch(kz_dataset_unwrap(" + nth_arg(args, 0) + ")))")
     if name == "dataset_x":
@@ -3566,6 +3589,12 @@ action is_training_builtin(name: text) -> num:
         return 1
     if (name == "dataset_close") or (name == "dataset_error") or (name == "dataset_line"):
         return 1
+    # Plan 23: named CSV streaming and one-shot preparation share the dataset
+    # and tensor preambles; the file helpers are separate (kaze_fs.h).
+    if (name == "dataset_csv_named_open") or (name == "dataset_csv_set_scaler"):
+        return 1
+    if (name == "dataset_prepare_csv") or (name == "csv_prepare_error"):
+        return 1
     if (name == "save_safetensors") or (name == "load_safetensors") or (name == "safetensors_error"):
         return 1
     if (name == "save_gguf") or (name == "gguf_save_error"):
@@ -3635,6 +3664,26 @@ action program_uses_http(items) -> num:
     recursion bounded 64
     for item in items:
         if tree_has_http_call(item) == 1:
+            return 1
+    return 0
+
+action tree_has_file_call(n: AstNode) -> num:
+    recursion bounded 256
+    if (n).kind == "CALL":
+        let nm = (n).name
+        if (nm == "file_read") or (nm == "file_write") or (nm == "file_append"):
+            return 1
+        if (nm == "file_exists") or (nm == "file_size") or (nm == "dir_ensure") or (nm == "file_error"):
+            return 1
+    for c in (n).children:
+        if tree_has_file_call(c) == 1:
+            return 1
+    return 0
+
+action program_uses_file(items) -> num:
+    recursion bounded 64
+    for item in items:
+        if tree_has_file_call(item) == 1:
             return 1
     return 0
 
@@ -3788,6 +3837,28 @@ action tensor_float(e: AstNode) -> text:
 # KzValue number: 64-bit user pointers fit exactly in a double's 53-bit integer
 # range (and 32-bit pointers are exact too). Only the tensor builtins unwrap one,
 # so the rest of the emitter's value model is untouched.
+action get_c_fs_header():
+    let h = ""
+    h += "#include \"kaze_fs.h\"\n"
+    h += "\n/* --- Plan 23 file bridge --- */\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_file_read_value(KzValue p) {\n"
+    h += "    const char *data = \"\";\n"
+    h += "    size_t len = 0;\n"
+    h += "    if (!kaze_file_read(kz_text_cstr(p), &kz_arena, &data, &len)) return kz_str(\"\");\n"
+    h += "    return kz_str(data);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static size_t kz_text_bytes(KzValue v) {\n"
+    h += "    if (v.kind == KZ_VAL_STR && v.as.str.data != NULL) return v.as.str.len;\n"
+    h += "    return strlen(kz_text_cstr(v));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_file_write_value(KzValue path, KzValue data) {\n"
+    h += "    return kz_bool(kaze_file_write(kz_text_cstr(path), kz_text_cstr(data), kz_text_bytes(data)));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_file_append_value(KzValue path, KzValue data) {\n"
+    h += "    return kz_bool(kaze_file_append(kz_text_cstr(path), kz_text_cstr(data), kz_text_bytes(data)));\n"
+    h += "}\n"
+    return h
+
 action get_c_tensor_header():
     let h = ""
     h += "#include \"kaze_tensor.h\"\n"
@@ -3907,6 +3978,61 @@ action get_c_tensor_header():
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static KzValue kz_dataset_close_value(KzValue d) {\n"
     h += "    dataset_close(kz_dataset_unwrap(d)); return kz_bool(true);\n"
+    h += "}\n"
+    h += "/* --- Plan 23: named CSV, scaler and one-shot preparation --- */\n"
+    h += "#define KZ_PREP_MAX_FEATURES 512\n"
+    h += "KZ_MAYBE_UNUSED static int32_t kz_prep_names(KzValue v, const char **out, int32_t cap) {\n"
+    h += "    int32_t n = 0;\n"
+    h += "    size_t i;\n"
+    h += "    if (v.kind != KZ_VAL_LIST || v.as.list == NULL) return 0;\n"
+    h += "    for (i = 0; i < v.as.list->len && n < cap; i++) out[n++] = kz_text_cstr(v.as.list->items[i]);\n"
+    h += "    return n;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_dataset_named_open_value(KzValue path, KzValue batch, KzValue features, KzValue label, KzValue names) {\n"
+    h += "    const char *fc[KZ_PREP_MAX_FEATURES];\n"
+    h += "    const char *ln[KZ_PREP_MAX_FEATURES];\n"
+    h += "    int32_t nf = kz_prep_names(features, fc, KZ_PREP_MAX_FEATURES);\n"
+    h += "    int32_t nl = kz_prep_names(names, ln, KZ_PREP_MAX_FEATURES);\n"
+    h += "    return kz_dataset_wrap(dataset_csv_named_open(kz_text_cstr(path), (int32_t)kz_f32(batch), fc, nf, kz_text_cstr(label), ln, nl));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_dataset_set_scaler_value(KzValue ds, KzValue means, KzValue stds) {\n"
+    h += "    double mu[KZ_PREP_MAX_FEATURES];\n"
+    h += "    double sd[KZ_PREP_MAX_FEATURES];\n"
+    h += "    int32_t n = 0;\n"
+    h += "    size_t i;\n"
+    h += "    if (means.kind != KZ_VAL_LIST || means.as.list == NULL || stds.kind != KZ_VAL_LIST || stds.as.list == NULL) return kz_bool(false);\n"
+    h += "    if (means.as.list->len != stds.as.list->len || means.as.list->len > KZ_PREP_MAX_FEATURES) return kz_bool(false);\n"
+    h += "    for (i = 0; i < means.as.list->len; i++) {\n"
+    h += "        mu[n] = (double)kz_f32(means.as.list->items[i]);\n"
+    h += "        sd[n] = (double)kz_f32(stds.as.list->items[i]);\n"
+    h += "        n++;\n"
+    h += "    }\n"
+    h += "    return kz_bool(dataset_csv_set_scaler(kz_dataset_unwrap(ds), mu, sd, n));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_dataset_prepare_value(KzValue in_path, KzValue train_out, KzValue test_out, KzValue features, KzValue target, KzValue names, KzValue header, KzValue fraction, KzValue stratify, KzValue normalize, KzValue seed) {\n"
+    h += "    const char *fc[KZ_PREP_MAX_FEATURES];\n"
+    h += "    const char *ln[KZ_PREP_MAX_FEATURES];\n"
+    h += "    const char *hd[KZ_PREP_MAX_FEATURES];\n"
+    h += "    double mu[KZ_PREP_MAX_FEATURES];\n"
+    h += "    double sd[KZ_PREP_MAX_FEATURES];\n"
+    h += "    KzValue mi[KZ_PREP_MAX_FEATURES];\n"
+    h += "    KzValue si[KZ_PREP_MAX_FEATURES];\n"
+    h += "    KzValue out[6];\n"
+    h += "    int32_t nf = kz_prep_names(features, fc, KZ_PREP_MAX_FEATURES);\n"
+    h += "    int32_t nl = kz_prep_names(names, ln, KZ_PREP_MAX_FEATURES);\n"
+    h += "    int32_t nh = kz_prep_names(header, hd, KZ_PREP_MAX_FEATURES);\n"
+    h += "    int32_t train_rows = 0, test_rows = 0, classes = 0, i;\n"
+    h += "    bool ok;\n"
+    h += "    if (nf == 0 || nf > KZ_PREP_MAX_FEATURES) nf = 0;\n"
+    h += "    ok = dataset_prepare_csv(kz_text_cstr(in_path), kz_text_cstr(train_out), kz_text_cstr(test_out), fc, nf, kz_text_cstr(target), ln, nl, hd, nh, (double)kz_f32(fraction), (int32_t)(kz_is_truthy(stratify) ? 1 : 0), (int32_t)(kz_is_truthy(normalize) ? 1 : 0), (uint64_t)kz_f32(seed), &train_rows, &test_rows, &classes, mu, sd);\n"
+    h += "    if (ok) for (i = 0; i < nf; i++) { mi[i] = kz_num((kaze_float_t)mu[i]); si[i] = kz_num((kaze_float_t)sd[i]); }\n"
+    h += "    out[0] = kz_bool(ok);\n"
+    h += "    out[1] = kz_num((kaze_float_t)train_rows);\n"
+    h += "    out[2] = kz_num((kaze_float_t)test_rows);\n"
+    h += "    out[3] = kz_num((kaze_float_t)classes);\n"
+    h += "    out[4] = kz_list_from((size_t)(ok ? nf : 0), mi);\n"
+    h += "    out[5] = kz_list_from((size_t)(ok ? nf : 0), si);\n"
+    h += "    return kz_list_from(6, out);\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static KzValue kz_save_safetensors_list(KzValue path, KzValue names, KzValue tensors, KzValue metadata) {\n"
     h += "    size_t n, i;\n"
@@ -4958,6 +5084,8 @@ action emit_c_program_impl(prog_in: AstNode, extras: list, want_main: num, share
     # after the prelude because it uses KzValue and the arena string helpers.
     if program_uses_http(items) == 1:
         out += "\n#include \"kaze_http.h\"\n"
+    if program_uses_file(items) == 1:
+        out += ("\n" + get_c_fs_header())
     if program_uses_parallel(items) == 1:
         out = (out + "\n" + get_c_parallel_header())
     # 1. Forward declarations. Imported public symbols are declared first so a

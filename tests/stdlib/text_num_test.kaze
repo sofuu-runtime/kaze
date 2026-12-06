@@ -1,0 +1,59 @@
+use "../../lib/text.kaze"
+# tests/stdlib/text_num_test.kaze -- Plan 23 numeric text helpers.
+#
+# The parser accepts the decimal and scientific spellings a CSV can carry and
+# rejects trailing garbage. Comparisons are tolerance-based where the pure-Kaze
+# fast path differs from strtod in the last bits; fixed formatting is checked
+# against hand-computed spellings, including halves-to-even.
+
+needs log
+record Tally:
+    failures: number
+    checks: number
+
+action expect(t: Tally, label: text, ok: bool) -> Tally:
+    if ok:
+        return Tally(failures: (t).failures, checks: ((t).checks + 1))
+    log.info(("FAIL " + label))
+    return Tally(failures: ((t).failures + 1), checks: ((t).checks + 1))
+
+action near(a, b) -> bool:
+    let d = (a - b)
+    if d < 0.0:
+        d = (0.0 - d)
+    return (d <= 0.000000001)
+
+action main() -> num:
+    let t = Tally(failures: 0, checks: 0)
+    t = expect(t, "signed decimal", near(text_parse_num("-0.032", 9.0), (0 - 0.032)))
+    t = expect(t, "leading space", near(text_parse_num("  42 ", 0.0), 42.0))
+    t = expect(t, "scientific", near(text_parse_num("1.2e-4", 0.0), 0.00012))
+    t = expect(t, "upper-case exponent", near(text_parse_num("2E3", 0.0), 2000.0))
+    t = expect(t, "leading dot", near(text_parse_num(".5", 0.0), 0.5))
+    t = expect(t, "trailing dot", near(text_parse_num("1.", 0.0), 1.0))
+    t = expect(t, "plus sign", near(text_parse_num("+3", 0.0), 3.0))
+    t = expect(t, "zero spelling", (text_to_num("0") == 0.0))
+    t = expect(t, "invalid empty uses the fallback", (text_parse_num("", (0 - 1.0)) == (0 - 1.0)))
+    t = expect(t, "invalid N/A uses the fallback", (text_parse_num("N/A", (0 - 2.0)) == (0 - 2.0)))
+    t = expect(t, "NaN is not a number", (text_is_num("NaN") == false))
+    t = expect(t, "inf is not a number", (text_is_num("inf") == false))
+    t = expect(t, "a bare exponent is not a number", (text_is_num("1e") == false))
+    t = expect(t, "two dots are not a number", (text_is_num("1..2") == false))
+    t = expect(t, "trailing garbage is rejected", (text_is_num("12x") == false))
+    t = expect(t, "a lone sign is rejected", (text_is_num("-") == false))
+    t = expect(t, "text_to_num maps invalid input to 0", (text_to_num("nope") == 0.0))
+    t = expect(t, "valid text is recognised", (text_is_num("  -1.5e+2 ") == true))
+    t = expect(t, "six decimals", (text_fixed(1.2345675, 6) == "1.234568"))
+    t = expect(t, "half rounds to even (2.5 -> 2)", (text_fixed(2.5, 0) == "2"))
+    t = expect(t, "half rounds to even (3.5 -> 4)", (text_fixed(3.5, 0) == "4"))
+    t = expect(t, "negative half rounds to even", (text_fixed((0 - 2.5), 0) == "-2"))
+    t = expect(t, "carry out of the fraction", (text_fixed(1.9999999, 6) == "2.000000"))
+    t = expect(t, "negative zero is unsigned", (text_fixed((0 - 0.0), 6) == "0.000000"))
+    t = expect(t, "tiny negative rounds to unsigned zero", (text_fixed((0 - 0.0000001), 6) == "0.000000"))
+    t = expect(t, "negative values keep one sign", (text_fixed((0 - 1.25), 2) == "-1.25"))
+    t = expect(t, "decimals are clamped below zero", (text_fixed(7.9, (0 - 3)) == "8"))
+    t = expect(t, "decimals are clamped above fifteen", (text_fixed(0.5, 99) == "0.500000000000000"))
+    t = expect(t, "zero keeps the requested precision", (text_fixed(0.0, 3) == "0.000"))
+    if (t).failures == 0:
+        log.info(("OK text_num: " + (t).checks + " checks"))
+    return (t).failures

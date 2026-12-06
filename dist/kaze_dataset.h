@@ -134,6 +134,23 @@ typedef enum kaze_dataset_kind_t {
 kaze_dataset_t *dataset_csv_open(const char *path, int32_t batch_size,
                                  int32_t feature_cols, int32_t label_col);
 
+/* Plan 23 raw-categorical reader. Columns are chosen by their header names in
+ * any order. The label column is mapped through label_names: when that list is
+ * non-empty its index is the class id and an unknown string is an open-time
+ * error; when it is empty the column is parsed as a non-negative integer.
+ * Feature cells are ordinary numeric CSV cells (missing values stay NaN). */
+kaze_dataset_t *dataset_csv_named_open(const char *path, int32_t batch_size,
+                                       const char *const *feature_cols,
+                                       int32_t n_features,
+                                       const char *label_col,
+                                       const char *const *label_names,
+                                       int32_t n_labels);
+
+/* Apply a train-fit z-score to every feature as it is read. The handle copies
+ * both arrays, so the caller may reuse them immediately. */
+bool dataset_csv_set_scaler(kaze_dataset_t *d, const double *means,
+                            const double *stds, int32_t n_features);
+
 /* Numeric multi-target CSV: y is [B, label_cols], read from the consecutive
  * columns first_label_col .. first_label_col + label_cols - 1. */
 kaze_dataset_t *dataset_csv_targets_open(const char *path, int32_t batch_size,
@@ -214,6 +231,36 @@ const char *dataset_line(const kaze_dataset_t *d);
 /* i-th record of the current batch; NULL when out of range. */
 const char *dataset_line_at(const kaze_dataset_t *d, int32_t index);
 int32_t dataset_line_count(const kaze_dataset_t *d);
+
+/* ---- one-shot raw CSV preparation --------------------------------------- */
+
+/* Read a raw categorical CSV, resolve the named feature and target columns,
+ * split it (optionally stratified by class), fit mean/pstdev on the train split
+ * only, optionally normalise both splits, and atomically write a clean header
+ * plus rows to train_out/test_out.
+ *
+ *   feature_cols/n_features  feature columns, in output order
+ *   target_col               label column name
+ *   label_names/n_labels     string classes; n_labels == 0 means numeric ids
+ *   header_out/n_header      output header; n_header == 0 reuses the input names
+ *   test_fraction            share of each class (stratified) or of all rows
+ *   stratify/normalize       booleans, 1 = yes
+ *   out_means/out_stds       caller arrays of n_features doubles, may be NULL
+ *
+ * Returns true on success. On failure dataset_prepare_error() says why. */
+bool dataset_prepare_csv(const char *in_path, const char *train_out,
+                         const char *test_out,
+                         const char *const *feature_cols, int32_t n_features,
+                         const char *target_col,
+                         const char *const *label_names, int32_t n_labels,
+                         const char *const *header_out, int32_t n_header,
+                         double test_fraction, int32_t stratify,
+                         int32_t normalize, uint64_t seed,
+                         int32_t *out_train_rows, int32_t *out_test_rows,
+                         int32_t *out_classes, double *out_means,
+                         double *out_stds);
+
+const char *dataset_prepare_error(void);
 
 /* ---- lifecycle and errors ------------------------------------------------ */
 

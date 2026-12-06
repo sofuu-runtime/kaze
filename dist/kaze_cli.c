@@ -1577,7 +1577,7 @@ static int archives_ready(const char *libdir, Features *f, int want_sitl) {
 
 /* Write every runtime source named by the features into src_dir. */
 static int materialize_sources(const char *src_dir, Features *f, int want_sitl) {
-    static const char *rt_src[] = { "kaze_rt.c", NULL };
+    static const char *rt_src[] = { "kaze_rt.c", "kaze_fs.c", NULL };
     static const char *tensor_src[] = {
         "kaze_tensor.c", "kaze_quant.c", "kaze_gguf.c", "kaze_llama.c",
         "kaze_tokenizer.c", "kaze_autograd.c",
@@ -1667,7 +1667,7 @@ static void push_runtime_libs(StrVec *args, const char *libdir, const char *src_
         argv_push(args, "-lkaze_rt");
         if (features->blas) argv_push(args, "-lkaze_blas");
     } else {
-        static const char *rt_src[] = { "kaze_rt.c", NULL };
+        static const char *rt_src[] = { "kaze_rt.c", "kaze_fs.c", NULL };
         static const char *tensor_src[] = {
             "kaze_tensor.c", "kaze_quant.c", "kaze_gguf.c", "kaze_llama.c",
             "kaze_tokenizer.c", "kaze_autograd.c",
@@ -1730,7 +1730,8 @@ static int prepare_include_dir(const char *tmpdir, int want_sitl, int want_metal
      * They are materialised beside the headers so a generated program that uses
      * them links; a build that does not uses neither. */
     if (embedded_write(inc_dir, "kaze_dataset.c") != 0 ||
-        embedded_write(inc_dir, "kaze_safetensors.c") != 0) {
+        embedded_write(inc_dir, "kaze_safetensors.c") != 0 ||
+        embedded_write(inc_dir, "kaze_fs.c") != 0) {
         fprintf(stderr, "kaze: cannot materialise the dataset runtime\n");
         free(inc_dir);
         return -1;

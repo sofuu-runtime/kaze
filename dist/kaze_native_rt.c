@@ -14,6 +14,11 @@
 #include <time.h>
 #include <unistd.h>
 
+/* Plan 23: the file primitives shared with the C99 runtime. The native host
+ * has no arena, so it uses the malloc entry point only. */
+#define KAZE_FS_NO_ARENA 1
+#include "kaze_fs.c"
+
 static void kaze_native_format_f64(char *buf, size_t cap, double v)
 {
     if (isnan(v)) {
@@ -237,6 +242,61 @@ KzNv *kz_nv_str_n(const char *s, size_t n)
 KzNv *kz_nv_str(const char *s)
 {
     return kz_nv_str_n(s != NULL ? s : "", s != NULL ? strlen(s) : 0);
+}
+
+/* Plan 23 native file builtins. They keep the C99 contract: failure returns an
+ * empty text / false / -1 and leaves the message in kaze_file_error(). */
+static const char *kz_nv_cstr(KzNv *v)
+{
+    return (v != NULL && v->kind == 3 && v->str != NULL) ? v->str : "";
+}
+
+static size_t kz_nv_text_len(KzNv *v, const char *s)
+{
+    return (v != NULL && v->kind == 3) ? v->len : strlen(s);
+}
+
+KzNv *kaze_native_file_read(KzNv *path)
+{
+    char *data = NULL;
+    size_t len = 0;
+    KzNv *out;
+    if (!kaze_file_read_alloc(kz_nv_cstr(path), &data, &len)) return kz_nv_str("");
+    out = kz_nv_str_n(data, len);
+    free(data);
+    return out;
+}
+
+KzNv *kaze_native_file_write(KzNv *path, KzNv *data)
+{
+    const char *s = kz_nv_cstr(data);
+    return kz_nv_bool(kaze_file_write(kz_nv_cstr(path), s, kz_nv_text_len(data, s)));
+}
+
+KzNv *kaze_native_file_append(KzNv *path, KzNv *data)
+{
+    const char *s = kz_nv_cstr(data);
+    return kz_nv_bool(kaze_file_append(kz_nv_cstr(path), s, kz_nv_text_len(data, s)));
+}
+
+KzNv *kaze_native_file_exists(KzNv *path)
+{
+    return kz_nv_bool(kaze_file_exists(kz_nv_cstr(path)));
+}
+
+double kaze_native_file_size(KzNv *path)
+{
+    return (double)kaze_file_size(kz_nv_cstr(path));
+}
+
+KzNv *kaze_native_dir_ensure(KzNv *path)
+{
+    return kz_nv_bool(kaze_dir_ensure(kz_nv_cstr(path)));
+}
+
+KzNv *kaze_native_file_error(void)
+{
+    return kz_nv_str(kaze_file_error());
 }
 
 KzNv *kz_nv_list_new(int64_t n)

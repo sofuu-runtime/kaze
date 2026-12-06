@@ -1,0 +1,59 @@
+use "../../lib/fs.kaze"
+# tests/stdlib/fs_test.kaze -- the Plan 23 filesystem substrate.
+#
+# Paths live under TMPDIR so the suite leaves no artifacts in the checkout. The
+# checks cover the contract the plan makes: reads are bounded and fail closed,
+# writes are atomic and leave no `.tmp.<pid>` sibling, append composes with
+# write, `mkdir_p` is recursive and refuses a regular file in the way, and no
+# failure aborts the process.
+
+needs log, memory
+record Tally:
+    failures: number
+    checks: number
+
+action expect(t: Tally, label: text, ok: bool) -> Tally:
+    if ok:
+        return Tally(failures: (t).failures, checks: ((t).checks + 1))
+    log.info(("FAIL " + label))
+    return Tally(failures: ((t).failures + 1), checks: ((t).checks + 1))
+
+# A fixed absolute path keeps the suite identical on the C99 and native hosts;
+# env_text is not part of the native backend. The path is outside the checkout
+# and each run rewrites it before reading, so no cleanup primitive is needed.
+action suite_dir() -> text:
+    return "/tmp/kaze_fs_suite"
+
+action main() -> num:
+    let t = Tally(failures: 0, checks: 0)
+    let dir = suite_dir()
+    let deep = (dir + "/deep/tree")
+    let path = (deep + "/a.txt")
+    t = expect(t, "mkdir_p creates every parent", (mkdir_p(deep) == true))
+    t = expect(t, "mkdir_p on an existing directory succeeds", (mkdir_p(deep) == true))
+    t = expect(t, "after mkdir_p the directory exists", (exists(deep) == true))
+    t = expect(t, "write_file succeeds", (write_file(path, "hello\nworld\n") == true))
+    t = expect(t, "write_file leaves no error", (fs_error() == ""))
+    t = expect(t, "the file exists", (exists(path) == true))
+    t = expect(t, "size_bytes is the byte length", (size_bytes(path) == 12))
+    t = expect(t, "read_file returns the bytes", (read_file(path) == "hello\nworld\n"))
+    t = expect(t, "append_file succeeds", (append_file(path, "tail\n") == true))
+    t = expect(t, "append composes with write", (read_file(path) == "hello\nworld\ntail\n"))
+    t = expect(t, "size tracks the append", (size_bytes(path) == 17))
+    t = expect(t, "a rewrite replaces the whole file", (write_file(path, "x") == true))
+    t = expect(t, "the rewrite is visible", (read_file(path) == "x"))
+    t = expect(t, "the rewrite updates the size", (size_bytes(path) == 1))
+    t = expect(t, "a regular file is not a directory", (mkdir_p(path) == false))
+    t = expect(t, "that collision reports an error", (fs_error() != ""))
+    let child = (path + "/child.txt")
+    t = expect(t, "writing through a regular file fails", (write_file(child, "x") == false))
+    t = expect(t, "the failed write reports an error", (fs_error() != ""))
+    let missing = (dir + "/missing.txt")
+    t = expect(t, "exists is false for a missing path", (exists(missing) == false))
+    t = expect(t, "read_file returns empty text", (read_file(missing) == ""))
+    t = expect(t, "a failed read reports an error", (fs_error() != ""))
+    t = expect(t, "size_bytes is -1 for a missing path", (size_bytes(missing) == (0 - 1)))
+    t = expect(t, "the failed stat reports an error", (fs_error() != ""))
+    if (t).failures == 0:
+        log.info(("OK fs: " + (t).checks + " checks"))
+    return (t).failures

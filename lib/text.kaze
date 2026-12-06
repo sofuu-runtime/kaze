@@ -176,6 +176,204 @@ action text_trim(t) -> text:
         stop -= 1
     return text_slice(t, start, (stop - start))
 
+# ── numeric text ───────────────────────────────────────────────────────
+#
+# CSV cells arrive as text and have to become numbers. The compiler's own
+# parser is deliberately private (it has to stay dependency-free), so the
+# public spelling lives here: an optional sign, digits, an optional fraction,
+# and an optional decimal exponent. Anything else is invalid, including the
+# messy-cell spellings ("", "N/A", "NaN") the dataset reader treats as missing.
+
+action text_is_num(t) -> bool:
+    let s = text_trim(t)
+    let n = len(s)
+    if n == 0:
+        return false
+    let i = 0
+    let b = code(((s)[0] otherwise " "))
+    if (b == 43) or (b == 45):
+        i += 1
+    let int_digits = 0
+    let go = 1
+    while (i < n) and (go == 1) bounded 1000000:
+        let d = code(((s)[i] otherwise " "))
+        if (d >= 48) and (d <= 57):
+            int_digits += 1
+            i += 1
+        else:
+            go = 0
+    let digits = int_digits
+    if (i < n) and (code(((s)[i] otherwise " ")) == 46):
+        i += 1
+        let frac_digits = 0
+        go = 1
+        while (i < n) and (go == 1) bounded 1000000:
+            let d2 = code(((s)[i] otherwise " "))
+            if (d2 >= 48) and (d2 <= 57):
+                frac_digits += 1
+                i += 1
+            else:
+                go = 0
+        digits += frac_digits
+    if digits == 0:
+        return false
+    if (i < n) and ((code(((s)[i] otherwise " ")) == 101) or (code(((s)[i] otherwise " ")) == 69)):
+        i += 1
+        b = code(((s)[i] otherwise " "))
+        if (b == 43) or (b == 45):
+            i += 1
+        let exp_digits = 0
+        go = 1
+        while (i < n) and (go == 1) bounded 1000000:
+            let d3 = code(((s)[i] otherwise " "))
+            if (d3 >= 48) and (d3 <= 57):
+                exp_digits += 1
+                i += 1
+            else:
+                go = 0
+        if exp_digits == 0:
+            return false
+    return (i == n)
+
+action text_parse_num(t, fallback) -> num:
+    let s = text_trim(t)
+    if text_is_num(s) == false:
+        return fallback
+    let n = len(s)
+    let i = 0
+    let sign = 1.0
+    let b = code(((s)[0] otherwise " "))
+    if b == 45:
+        sign = (0.0 - 1.0)
+        i = 1
+    elif b == 43:
+        i = 1
+    let value = 0.0
+    let go = 1
+    while (i < n) and (go == 1) bounded 1000000:
+        let d = code(((s)[i] otherwise " "))
+        if (d >= 48) and (d <= 57):
+            value = ((value * 10.0) + (d - 48))
+            i += 1
+        else:
+            go = 0
+    if (i < n) and (code(((s)[i] otherwise " ")) == 46):
+        i += 1
+        let scale = 0.1
+        go = 1
+        while (i < n) and (go == 1) bounded 1000000:
+            let d2 = code(((s)[i] otherwise " "))
+            if (d2 >= 48) and (d2 <= 57):
+                value += ((d2 - 48) * scale)
+                scale *= 0.1
+                i += 1
+            else:
+                go = 0
+    let exp = 0
+    if (i < n) and ((code(((s)[i] otherwise " ")) == 101) or (code(((s)[i] otherwise " ")) == 69)):
+        i += 1
+        let esign = 1
+        let eb = code(((s)[i] otherwise " "))
+        if eb == 45:
+            esign = (0 - 1)
+            i += 1
+        elif eb == 43:
+            i += 1
+        go = 1
+        while (i < n) and (go == 1) bounded 1000000:
+            let d3 = code(((s)[i] otherwise " "))
+            if (d3 >= 48) and (d3 <= 57):
+                if exp < 400:
+                    exp = ((exp * 10) + (d3 - 48))
+                i += 1
+            else:
+                go = 0
+        exp *= esign
+    if exp > 400:
+        exp = 400
+    elif exp < (0 - 400):
+        exp = (0 - 400)
+    if exp > 0:
+        let k = 0
+        while k < exp bounded 400:
+            value *= 10.0
+            k += 1
+    elif exp < 0:
+        let k2 = 0
+        while k2 < (0 - exp) bounded 400:
+            value = ((value / 10.0) otherwise 0.0)
+            k2 += 1
+    return (sign * value)
+
+# 0.0 on invalid input, the compiler-helper spelling user code already knows.
+action text_to_num(t) -> num:
+    return text_parse_num(t, 0.0)
+
+action text_pow10(k) -> num:
+    let out = 1.0
+    let i = 0
+    while i < k bounded 18:
+        out *= 10.0
+        i += 1
+    return out
+
+# Fixed-precision decimal text for the values a prepared CSV carries. The
+# decimal is clamped to [0, 15] and exact halves round to even, like Python's
+# format(); -0.0 normalizes to "0.000000" rather than carrying a sign on a
+# zero.
+action text_fixed(value, decimals) -> text:
+    let d = decimals
+    if d < 0:
+        d = 0
+    elif d > 15:
+        d = 15
+    let neg = (value < 0.0)
+    let v = value
+    if neg:
+        v = (0.0 - v)
+    if v >= 1000000000000000.0:
+        # Beyond the exact range of the digit loop; ordinary concatenation is
+        # more honest than a fixed spelling that would silently lose digits.
+        return ("" + value)
+    let scale = text_pow10(d)
+    let scaled = floor((v * scale))
+    let rem = ((v * scale) - scaled)
+    if rem > 0.5:
+        scaled += 1.0
+    elif rem == 0.5:
+        let even = (floor(((scaled / 2.0) otherwise 0.0)) * 2.0)
+        if even != scaled:
+            scaled += 1.0
+    let ipart = floor(((scaled / scale) otherwise 0.0))
+    let frac = (scaled - (ipart * scale))
+    let digits = ""
+    let rest = ipart
+    if rest == 0.0:
+        digits = "0"
+    else:
+        let count = 0
+        while (rest > 0.0) and (count < 20) bounded 20:
+            let q = floor(((rest / 10.0) otherwise 0.0))
+            let digit = (rest - (q * 10.0))
+            digits = (character((48 + digit)) + digits)
+            rest = q
+            count += 1
+    if d == 0:
+        if neg and (scaled > 0.0):
+            return ("-" + digits)
+        return digits
+    let out = (digits + ".")
+    let pos = d
+    while pos > 0 bounded 15:
+        let unit = text_pow10((pos - 1))
+        let digit = floor(((frac / unit) otherwise 0.0))
+        frac -= (digit * unit)
+        out += character((48 + digit))
+        pos -= 1
+    if neg and (scaled > 0.0):
+        return ("-" + out)
+    return out
+
 # ── formatting ─────────────────────────────────────────────────────────
 #
 # Kaze has no string-formatting primitive and should not: a routine that takes its

@@ -139,7 +139,8 @@ rm -rf "$obj"
 mkdir -p "$obj"
 
 "$CC" -std=c99 "$CFLAGS" -w -I "$ROOT/dist" -c "$ROOT/dist/kaze_rt.c" -o "$obj/kaze_rt.o"
-"$AR" rcs "$ROOT/dist/lib/libkaze_rt.a" "$obj/kaze_rt.o"
+"$CC" -std=c99 "$CFLAGS" -w -I "$ROOT/dist" -c "$ROOT/dist/kaze_fs.c" -o "$obj/kaze_fs.o"
+"$AR" rcs "$ROOT/dist/lib/libkaze_rt.a" "$obj/kaze_rt.o" "$obj/kaze_fs.o"
 
 tensor_objs=()
 for f in kaze_tensor kaze_quant kaze_gguf kaze_llama kaze_tokenizer kaze_autograd \

@@ -1,0 +1,47 @@
+# lib/fs.kaze -- capability-gated filesystem access for Kaze programs.
+#
+# Every action here reaches the host filesystem, so the module declares the
+# `memory` capability. A program that imports it must add `memory` to its own
+# `needs:` line; the checker refuses the builtin otherwise with
+# E_CAP_UNDECLARED. Reads are bounded at 512 MiB, writes are atomic
+# (`<path>.tmp.<pid>` + rename), and no failure traps: ask fs_error() for the
+# human message.
+#
+#   use "std/fs"
+#   needs log, memory
+#
+#   action main() -> num:
+#       if mkdir_p("data/iris") == false:
+#           log.error(fs_error())
+#           return 1
+#       if write_file("data/iris/train.csv", "a,b\n1,2\n") == false:
+#           log.error(fs_error())
+#           return 1
+#       return 0
+
+needs memory
+# Whole-file read as text. An unreadable path returns "" and sets fs_error().
+action read_file(path: text) -> text:
+    return file_read(path)
+
+# Atomic whole-file write; returns false and sets fs_error() on failure.
+action write_file(path: text, data: text) -> bool:
+    return file_write(path, data)
+
+# Append to a file, creating it when it does not exist.
+action append_file(path: text, data: text) -> bool:
+    return file_append(path, data)
+
+action exists(path: text) -> bool:
+    return file_exists(path)
+
+# Size in bytes, or -1 when the path cannot be stat()ed.
+action size_bytes(path: text) -> num:
+    return file_size(path)
+
+# Recursive mkdir -p. An existing non-directory at the path is an error.
+action mkdir_p(path: text) -> bool:
+    return dir_ensure(path)
+
+action fs_error() -> text:
+    return file_error()
