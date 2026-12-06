@@ -59,7 +59,7 @@ if [ -f dist/kaze_safetensors.h ] && [ -f tests/phase19/test_dataset.c ]; then
 set -eu
 cd "$ROOT"
 "$CC" -std=c99 -Wall -Wextra -I dist tests/phase19/test_dataset.c \
-    dist/kaze_safetensors.c dist/kaze_dataset.c dist/kaze_image.c dist/kaze_tokenizer.c dist/kaze_gguf.c \
+    dist/kaze_safetensors.c dist/kaze_dataset.c dist/kaze_fs.c dist/kaze_image.c dist/kaze_tokenizer.c dist/kaze_gguf.c \
     dist/kaze_quant.c dist/kaze_tensor.c \
     dist/kaze_rt.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c -lm -o "$WORK/test_dataset"
 "$WORK/test_dataset"
@@ -510,7 +510,7 @@ if [ -f dist/kaze_image.h ] && [ -f tests/phase19/test_image_199.c ] && python3 
 set -eu
 cd "$ROOT"
 "$CC" -std=c99 -Wall -Wextra -Werror -I dist \
-    tests/phase19/test_image_199.c dist/kaze_image.c dist/kaze_dataset.c \
+    tests/phase19/test_image_199.c dist/kaze_image.c dist/kaze_dataset.c dist/kaze_fs.c \
     dist/kaze_tokenizer.c dist/kaze_tensor.c dist/kaze_quant.c dist/kaze_gguf.c \
     dist/kaze_rt.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c \
     -lm -o "$WORK/test_image_199"
@@ -771,7 +771,7 @@ if [ -f tests/phase19/test_targets_199.c ] && [ -f tests/phase19/test_gguf_save_
 set -eu
 cd "$ROOT"
 "$CC" -std=c99 -Wall -Wextra -Werror -I dist \
-    tests/phase19/test_targets_199.c dist/kaze_dataset.c dist/kaze_image.c \
+    tests/phase19/test_targets_199.c dist/kaze_dataset.c dist/kaze_fs.c dist/kaze_image.c \
     dist/kaze_tokenizer.c dist/kaze_tensor.c dist/kaze_quant.c dist/kaze_gguf.c \
     dist/kaze_rt.c dist/kaze_gpu.c dist/kaze_gemm_avx2.c -lm \
     -o "$WORK/test_targets_199"

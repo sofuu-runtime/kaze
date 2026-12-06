@@ -56,7 +56,7 @@ for src in "$STDLIB_DIR"/*_test.kaze; do
     if [ "$ASAN" = "1" ]; then
         if "$KAZE" emit-c "$abs_src" > "$tmp/$name.c" 2>/dev/null && \
            "$CC" -std=c99 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
-                -I dist "$tmp/$name.c" dist/kaze_rt.c -lm -o "$tmp/$name.asan" 2>"$tmp/$name.asan.cc"; then
+                -I dist "$tmp/$name.c" dist/kaze_rt.c dist/kaze_fs.c -lm -o "$tmp/$name.asan" 2>"$tmp/$name.asan.cc"; then
             # LeakSanitizer does not exist on Darwin; there ASan still checks overflows and
             # UBSan still checks undefined behaviour, and the arena has its own accounting.
             leakopt="detect_leaks=1"

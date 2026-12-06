@@ -93,7 +93,7 @@ for src in "$ROOT"/tests/native/cases/*.kaze; do
         continue
     fi
     if ! "$CC" -std=c99 -O1 -w -I "$ROOT/dist" "$TMP/$name.c" \
-            "$ROOT/dist/kaze_rt.c" -lm -o "$TMP/$name.c99" 2>"$TMP/$name.cc.err"; then
+            "$ROOT/dist/kaze_rt.c" "$ROOT/dist/kaze_fs.c" -lm -o "$TMP/$name.c99" 2>"$TMP/$name.cc.err"; then
         failed=$((failed + 1))
         printf 'FAIL        %-22s C99 build failed\n' "$name"
         continue

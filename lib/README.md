@@ -15,13 +15,13 @@ text and wire-format modules are used by both missions and ordinary programs.
 
 These modules are self-contained (`needs:` is empty). Each has a suite under
 `tests/stdlib/`; `bash scripts/stdlib-test.sh` runs every suite in that
-directory (twenty-two today) through the C path. The format-5 bytecode writer
+directory (twenty-four today) through the C path. The format-5 bytecode writer
 is a separate surface and is not claimed here.
 
 | Module | Provides | Notes |
 | :--- | :--- | :--- |
 | `lib/vector.kaze` | `vector_new/push/get/set/size`, slice, search, sort helpers | dynamic vectors over lists |
-| `lib/text.kaze` | `text_length/char_at/slice/index_of/contains/split/trim/replace` | fallible indexes always carry `otherwise` |
+| `lib/text.kaze` | `text_length/char_at/slice/index_of/contains/split/trim/replace`, `text_is_num/parse_num/to_num/fixed` | fallible indexes always carry `otherwise`; numeric helpers accept signed/scientific decimal text and format half-to-even |
 | `lib/map.kaze` | `map_new/set/get/has/delete/keys/size` | linear-probing hash map, deterministic order |
 | `lib/ring.kaze` | `ring_new/push/pop/peek/size/full` | fixed capacity, never resizes |
 | `lib/json.kaze` | `json_parse`, `json_stringify`, `JVal` accessors | strict RFC 8259, depth 64, ordered members |
@@ -55,6 +55,25 @@ private/reserved IPs (127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16,
 169.254.0.0/16, ::1) preventing SSRF and DNS rebinding attacks unless explicitly
 granted. Structured response headers are accessible via `http_header_map`. An HTTP
 error status is data (`ok` is true, `status` is 404), not a transport failure.
+
+### Filesystem and dataset preparation (Plan 23)
+
+| Module | Provides | Needs |
+| :--- | :--- | :--- |
+| `lib/fs.kaze` | `read_file`, `write_file`, `append_file`, `exists`, `size_bytes`, `mkdir_p`, `fs_error` | `memory` |
+| `lib/data.kaze` | `csv_open`, `csv_named_open`, `csv_set_scaler`, `csv_prepare_split`, `tokens_open`, `jsonl_open`, `next_batch`, `batch_x`, `batch_y` | `memory` |
+
+`write_file` stages `<path>.tmp.<pid>` and renames into place; `mkdir_p` is a
+recursive `mkdir -p` that refuses a regular file in the way. `csv_named_open`
+resolves feature columns by header name in any order, maps string labels via a
+`label_names` list (`[]` means a numeric target), rejects unknown labels, and
+can apply a train-fit scaler through `csv_set_scaler`. `csv_prepare_split`
+performs a seeded stratified or uniform split, fits mean/pstdev on the train
+split only (`sd = 0 -> 1`), normalises and writes both artifacts atomically, and
+returns `[ok, train_rows, test_rows, classes, means, stds]`. The whole path is
+pure `.kaze`; `scripts/phase23/phase23-gates.sh` covers capability enforcement,
+atomic-write hygiene, both numeric-text engines and an independent Python
+parity check of the split and statistics.
 
 ### Encodings, time, spatial maths and vector search (Phase 17)
 

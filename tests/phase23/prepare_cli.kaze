@@ -1,0 +1,41 @@
+use "std/data"
+use "std/fs"
+use "std/text"
+# tests/phase23/prepare_cli.kaze -- the parity harness entry point.
+#
+# Paths come from --arg so the Python reference can prepare the same raw file in
+# a scratch directory. The fixture is fixed here (column order, labels, header
+# and split policy) and the returned train-fit statistics are written as text so
+# parity_prep.py can compare them with an independent Python computation.
+
+needs log, memory
+# The CLI's 12-factor resolver reads an existing file when a text argument
+# spells one. The harness passes every path with a leading space and trims it
+# here so a path is never mistaken for its contents.
+action main(input_path: text, train_path: text, test_path: text, stats_path: text) -> num:
+    let in_file = text_trim(input_path)
+    let train_file = text_trim(train_path)
+    let test_file = text_trim(test_path)
+    let stats_file = text_trim(stats_path)
+    let features = ["sepal_length", "petal_width", "sepal_width", "petal_length", "const_col"]
+    let classes = ["setosa", "versicolor", "virginica"]
+    let header = ["sl", "sw", "pl", "pw", "const", "label"]
+    let res = csv_prepare_split(in_file, train_file, test_file, features, "species", classes, header, 0.25, true, true, 42)
+    if ((res)[0] otherwise false) == false:
+        log.error(dataset_prepare_error())
+        return 1
+    let means = ((res)[4] otherwise [])
+    let stds = ((res)[5] otherwise [])
+    let out = ("ok=1\ntrain=" + ((res)[1] otherwise 0) + "\ntest=" + ((res)[2] otherwise 0) + "\nclasses=" + ((res)[3] otherwise 0) + "\n")
+    let i = 0
+    while i < len(means) bounded 64:
+        out += ("mean=" + text_fixed(((means)[i] otherwise 0.0), 9) + "\n")
+        i += 1
+    i = 0
+    while i < len(stds) bounded 64:
+        out += ("sd=" + text_fixed(((stds)[i] otherwise 0.0), 9) + "\n")
+        i += 1
+    if write_file(stats_file, out) == false:
+        log.error(fs_error())
+        return 2
+    return 0

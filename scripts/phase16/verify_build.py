@@ -260,7 +260,8 @@ def main():
     dist = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "dist"))
     def build(cpath, out):
         return run(["cc", "-std=c99", "-O2", "-w", "-I", dist, cpath,
-                    os.path.join(dist, "kaze_rt.c"), "-lm", "-o", out])
+                    os.path.join(dist, "kaze_rt.c"),
+                    os.path.join(dist, "kaze_fs.c"), "-lm", "-o", out])
     raw_bin = os.path.join(outdir, name + ".raw")
     elided_bin = os.path.join(outdir, name + ".elided")
     if build(raw_path, raw_bin).returncode != 0 or build(elided_path, elided_bin).returncode != 0:
