@@ -19,6 +19,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/kaze-std-portability.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 FAIL=0
 COUNT=0
+leaks_before=$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'kaze-std-*' 2>/dev/null | wc -l | tr -d ' ')
 pass() { COUNT=$((COUNT + 1)); echo "PASS $*"; }
 fail() { COUNT=$((COUNT + 1)); FAIL=1; echo "FAIL $*"; }
 
@@ -266,8 +267,7 @@ else
 fi
 
 # The embedded fallback writes kaze-std-* temp directories; cleanup must remove
-# them.  This is a coarse check, so it only compares the count before/after.
-leaks_before=$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'kaze-std-*' 2>/dev/null | wc -l | tr -d ' ')
+# them.  Compare against the baseline captured before any kaze runs.
 leaks_after=$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'kaze-std-*' 2>/dev/null | wc -l | tr -d ' ')
 if [ "$leaks_after" -le "$leaks_before" ]; then
     pass "no kaze-std-* temp directories leaked"

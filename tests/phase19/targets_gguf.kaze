@@ -30,4 +30,17 @@ action main() -> num:
     log.info(("save ok=" + ok + " error=" + weights_error()))
     if not ok:
         failures += 1
+    let m = model_new()
+    let mw = model_param(m, "w", w)
+    let ms_ok = model_save(m, "/tmp/kaze-p19-model.safetensors")
+    if not ms_ok:
+        log.info(("model_save error=" + checkpoint_error()))
+        failures += 1
+    let m2 = model_new()
+    model_param(m2, "w", param_zeros([2, 3]))
+    let loaded = model_load(m2, "/tmp/kaze-p19-model.safetensors")
+    let w2 = ((((m2)[1] otherwise 0))[1] otherwise mw)
+    if (loaded != 1) or (tensor_get(w2, 5) != 6.0):
+        log.info(("model_load failed loaded=" + loaded + " v5=" + tensor_get(w2, 5)))
+        failures += 1
     return failures

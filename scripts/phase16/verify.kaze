@@ -49,7 +49,7 @@ action vf_terms_of(a: list) -> list:
     let out = []
     let i = 1
     while i < (length of a) bounded 1000:
-        set out to out + [vf_l(a, i)]
+        list_push(out, vf_l(a, i))
         set i to i + 1
     return out
 
@@ -73,7 +73,7 @@ action vf_merge_terms(terms: list) -> list:
     let atoms = []
     for each t in terms:
         if vf_has_atom(atoms, vf_s(t, 1)) == 0:
-            set atoms to atoms + [vf_s(t, 1)]
+            list_push(atoms, vf_s(t, 1))
     let out = []
     for each a in atoms:
         let coef = 0
@@ -81,7 +81,7 @@ action vf_merge_terms(terms: list) -> list:
             if vf_s(t, 1) == a:
                 set coef to coef + vf_n(t, 0)
         if coef != 0:
-            set out to out + [[coef, a]]
+            list_push(out, [coef, a])
     return out
 
 action vf_lin_add(a: list, b: list) -> list:
@@ -92,7 +92,7 @@ action vf_scale_terms(terms: list, k: num) -> list:
     recursion bounded 256
     let out = []
     for each t in terms:
-        set out to out + [[vf_n(t, 0) * k, vf_s(t, 1)]]
+        list_push(out, [vf_n(t, 0) * k, vf_s(t, 1)])
     return out
 
 action vf_lin_scale(a: list, k: num) -> list:
@@ -815,13 +815,14 @@ action vf_analyze_all(items: list) -> list:
     for each item in items:
         if vf_is_routine(item) == 1:
             let st = vf_analyze_item(item)
-            set out to out + [VfResult(name: item.name, obls: st.obls, loops: st.loops, bounded: st.bounded)]
+            list_push(out, VfResult(name: item.name, obls: st.obls, loops: st.loops, bounded: st.bounded))
     return out
 
 action vf_all_obls(results: list) -> list:
     let out = []
     for each r in results:
-        set out to out + r.obls
+        for each o in r.obls:
+            list_push(out, o)
     return out
 
 # ── embedded linear prover (Fourier-Motzkin over rationals) ────────────
@@ -880,16 +881,22 @@ action vf_dnf(f: list) -> list:
     return [[["unknown", [0]]]]
 
 action vf_lin_coef(a: list, atom: str) -> num:
-    for each t in vf_terms_of(a):
+    let i = 1
+    while i < (length of a) bounded 1000:
+        let t = vf_l(a, i)
         if vf_s(t, 1) == atom:
             return vf_n(t, 0)
+        set i to i + 1
     return 0
 
 action vf_lin_rest(a: list, atom: str) -> list:
     let out = vf_lin_const(vf_n(a, 0))
-    for each t in vf_terms_of(a):
+    let i = 1
+    while i < (length of a) bounded 1000:
+        let t = vf_l(a, i)
         if vf_s(t, 1) != atom:
-            set out to vf_lin_from(vf_n(out, 0), vf_terms_of(out) + [[vf_n(t, 0), vf_s(t, 1)]])
+            list_push(out, [vf_n(t, 0), vf_s(t, 1)])
+        set i to i + 1
     return out
 
 action vf_const_contradiction(cons: list) -> num:
@@ -915,9 +922,13 @@ action vf_fm(cons: list, depth: num) -> num:
     for each c in cons:
         if vf_s(c, 0) == "unknown":
             return 0 - 1
-        for each t in vf_terms_of(vf_l(c, 1)):
-            if vf_has_atom(atoms, vf_s(t, 1)) == 0:
-                set atoms to atoms + [vf_s(t, 1)]
+        let lin = vf_l(c, 1)
+        let ti = 1
+        while ti < (length of lin) bounded 1000:
+            let aname = vf_s(vf_l(lin, ti), 1)
+            if vf_has_atom(atoms, aname) == 0:
+                list_push(atoms, aname)
+            set ti to ti + 1
     if (length of atoms) == 0:
         let contra = vf_const_contradiction(cons)
         if contra == 1:
@@ -932,12 +943,12 @@ action vf_fm(cons: list, depth: num) -> num:
     for each c in cons:
         let a = vf_lin_coef(vf_l(c, 1), x)
         if a > 0:
-            set low to low + [c]
+            list_push(low, c)
         otherwise:
             if a < 0:
-                set high to high + [c]
+                list_push(high, c)
             otherwise:
-                set keep to keep + [c]
+                list_push(keep, c)
     if (length of low) > 64 or (length of high) > 64:
         return 0 - 1
     let combined = keep
@@ -952,9 +963,9 @@ action vf_fm(cons: list, depth: num) -> num:
             let comb = vf_lin_add(vf_lin_scale(rl, 0 - ah), vf_lin_scale(rh, al))
             let strict = vf_s(l, 0) == "<" or vf_s(h, 0) == "<"
             if strict:
-                set combined to combined + [["<", comb]]
+                list_push(combined, ["<", comb])
             otherwise:
-                set combined to combined + [["<=", comb]]
+                list_push(combined, ["<=", comb])
             if (length of combined) > 512:
                 return 0 - 1
     return vf_fm(combined, depth + 1)
@@ -975,11 +986,13 @@ action vf_fm(cons: list, depth: num) -> num:
 # That is the pattern behind every division proof (guard d != 0, then divide).
 
 action vf_prove(ctx: list, goal: list) -> str:
+    if vf_s(goal, 0) == "true":
+        return "proven"
     # Unknown facts are dropped (weakened to true): a proof that survives losing
     # assumptions is still sound under the real context.
     let facts = []
     for each c in ctx:
-        set facts to facts + [vf_sanitize_fact(c)]
+        list_push(facts, vf_sanitize_fact(c))
     let f = vf_and(vf_facts_formula(facts), vf_not(goal))
     let disj = vf_dnf(f)
     if (length of disj) == 0:
@@ -995,16 +1008,16 @@ action vf_prove(ctx: list, goal: list) -> str:
 action vf_apply_prover(obls: list) -> list:
     let out = []
     for each o in obls:
-        set out to out + [VfObl(kind: o.kind, line: o.line, routine: o.routine,
-                                context: o.context, goal: o.goal,
-                                status: vf_prove(o.context, o.goal))]
+        list_push(out, VfObl(kind: o.kind, line: o.line, routine: o.routine,
+                              context: o.context, goal: o.goal,
+                              status: vf_prove(o.context, o.goal)))
     return out
 
 action vf_apply_results(results: list) -> list:
     let out = []
     for each r in results:
-        set out to out + [VfResult(name: r.name, obls: vf_apply_prover(r.obls),
-                                   loops: r.loops, bounded: r.bounded)]
+        list_push(out, VfResult(name: r.name, obls: vf_apply_prover(r.obls),
+                                 loops: r.loops, bounded: r.bounded))
     return out
 
 # ── summaries, report, JSON, SMT-LIB2 ─────────────────────────────────

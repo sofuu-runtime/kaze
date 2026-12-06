@@ -5,6 +5,7 @@ class Kaze < Formula
   license "MIT"
 
   depends_on "make" => :build
+  uses_from_macos "python" => :build
 
   def install
     # Build the unified CLI (compiler, verifier, runtime and embedded stdlib in

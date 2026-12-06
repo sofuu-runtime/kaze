@@ -10418,13 +10418,15 @@ static const char kaze_std_7[] =
     "es = ((m)[0] otherwise 0)\n    let params = ((m)[1] otherwise 0)\n    let ns = []\n    let ts = "
     "[]\n    let i = 1\n    while i < len(names) bounded 4096:\n        if i < len(names):\n         "
     "   list_push(ns, ((names)[i] otherwise \"\"))\n            list_push(ts, ((params)[i] otherwise "
-    "0))\n        i += 1\n    return save_safetensors(path, ns, ts, \"kaze model\")\n\naction model_l"
-    "oad(m: list, path: text) -> num:\n    let names = ((m)[0] otherwise 0)\n    let params = ((m)[1]"
-    " otherwise 0)\n    list_clear(params)\n    list_push(params, 0)\n    let ms = ((m)[2] otherwise "
-    "0)\n    let vs = ((m)[3] otherwise 0)\n    list_clear(ms)\n    list_push(ms, 0)\n    list_clear("
-    "vs)\n    list_push(vs, 0)\n    let i = 1\n    while i < len(names) bounded 4096:\n        if i <"
-    " len(names):\n            list_push(params, load_safetensors(path, ((names)[i] otherwise \"\")))"
-    "\n        i += 1\n    return (len(params) - 1)\n";
+    "0))\n        i += 1\n    return save_safetensors(path, ns, ts, \"{\\\"format\\\":\\\"kaze\\\"}\""
+    ")\n\naction model_load(m: list, path: text) -> num:\n    let names = ((m)[0] otherwise 0)\n    l"
+    "et params = ((m)[1] otherwise 0)\n    list_clear(params)\n    list_push(params, 0)\n    let ms ="
+    " ((m)[2] otherwise 0)\n    let vs = ((m)[3] otherwise 0)\n    let had_opt = (len(ms) > 1)\n    l"
+    "ist_clear(ms)\n    list_push(ms, 0)\n    list_clear(vs)\n    list_push(vs, 0)\n    let i = 1\n  "
+    "  while i < len(names) bounded 4096:\n        if i < len(names):\n            let t = load_safet"
+    "ensors(path, ((names)[i] otherwise \"\"))\n            list_push(params, t)\n            if had_"
+    "opt:\n                let sh = tensor_shape(t)\n                list_push(ms, param_zeros(sh))\n"
+    "                list_push(vs, param_zeros(sh))\n        i += 1\n    return (len(params) - 1)\n";
 
 static const char kaze_std_8[] =
     "use \"./regs.kaze\"\n# lib/dma.kaze -- a DMA stream controller for the board's DMA1 window.\n#\n"
