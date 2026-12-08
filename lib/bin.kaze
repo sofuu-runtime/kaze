@@ -1,0 +1,136 @@
+# lib/bin.kaze -- null-safe binary and 4 KiB block I/O for Kaze programs.
+#
+# A Kaze `text` value is NUL-terminated at the C boundary, so it cannot carry a
+# file that contains 0x00. Everything below speaks in explicit lengths instead:
+# a read answers an integer *buffer handle*, never a text value. The handle
+# names a `kaze_bin_buf_t` in the runtime table (kaze_fs.h); free it with
+# bin_buf_free once the bytes have been consumed.
+#
+#   use "std/bin"
+#   needs log, memory
+#
+#   action main() -> num:
+#       let fd = bin_open("blocks.bin", 1)
+#       if fd < 0:
+#           log.error(bin_error())
+#           return 1
+#       let block = bin_pread(fd, 4096, 4096)
+#       if block == 0:
+#           log.error(bin_error())
+#           return 1
+#       let crc = bin_crc32c(block, 0, 4096)
+#       let ok = bin_pwrite(fd, 4096, block, 4096)
+#       bin_buf_free(block)
+#       bin_sync(fd)
+#       bin_close(fd)
+#       return crc
+#
+# Writes through a descriptor are positioned and exact: a short write is a
+# failure, never a silent truncation. Whole-file writes keep the Plan 23 atomic
+# contract (`<path>.tmp.<pid>` then rename).
+needs memory
+# ---- descriptors ---------------------------------------------------------
+
+# Open for positioned I/O. `writable` is 1 for O_RDWR|O_CREAT, 0 for O_RDONLY.
+# Answers the descriptor, or -1 with bin_error() set.
+action bin_open(path: text, writable: num) -> num:
+    return bin_open_fd(path, writable)
+
+action bin_close(fd: num) -> bool:
+    return bin_close_fd(fd)
+
+# Flush a writable descriptor to stable storage before a directory update.
+action bin_sync(fd: num) -> bool:
+    return bin_fsync(fd)
+
+# Ask the kernel to bypass the unified page cache for this descriptor. The
+# model's cold-zone streaming wants this; small checkpoints do not.
+action bin_nocache(fd: num, on: num) -> bool:
+    return bin_set_nocache(fd, on)
+
+# Size in bytes, or -1.
+action bin_size(path: text) -> num:
+    return bin_file_size(path)
+
+# ---- whole-file convenience ---------------------------------------------
+
+# Read the whole file into a fresh handle. Answers 0 on failure.
+action bin_read_all(path: text) -> num:
+    return bin_read_handle(path)
+
+# Atomic whole-file write from a buffer handle.
+action bin_write_all(path: text, buf: num) -> bool:
+    return bin_write_handle(path, buf)
+
+# Read-only mapping; `len` 0 maps to EOF.
+action bin_mmap(path: text, offset: num, len: num) -> num:
+    return bin_mmap_handle(path, offset, len)
+
+# ---- positioned 4 KiB blocks --------------------------------------------
+
+# Exact positioned read into a fresh handle. A short file is a failure.
+action bin_pread(fd: num, offset: num, len: num) -> num:
+    return bin_pread_handle(fd, offset, len)
+
+# Exact positioned read into an existing buffer, zero-copy on the destination
+# side. This is what a zone cache uses on a miss.
+action bin_pread_into(fd: num, offset: num, buf: num, len: num) -> bool:
+    return bin_pread_fill(fd, offset, buf, len)
+
+# Exact positioned write of `len` bytes from the start of `buf`.
+action bin_pwrite(fd: num, offset: num, buf: num, len: num) -> bool:
+    return bin_pwrite_handle(fd, offset, buf, len)
+
+# ---- explicit byte buffers ----------------------------------------------
+
+# A zero-filled buffer of `len` bytes.
+action bin_buf_new(len: num) -> num:
+    return bin_buffer_new(len)
+
+action bin_buf_free(buf: num) -> bool:
+    return bin_buffer_free(buf)
+
+action bin_buf_len(buf: num) -> num:
+    return bin_buffer_len(buf)
+
+# Byte i, 0..255; out of range answers -1.
+action bin_buf_get(buf: num, i: num) -> num:
+    return bin_buffer_get(buf, i)
+
+# Store 0..255 at byte i.
+action bin_buf_set(buf: num, i: num, v: num) -> bool:
+    return bin_buffer_set(buf, i, v)
+
+# Little-endian fixed-width accessors. The container is little-endian on every
+# host, so a checkpoint written on arm64 opens on x86_64 byte for byte.
+action bin_buf_get_u16(buf: num, off: num) -> num:
+    return bin_buffer_get_u16(buf, off)
+
+action bin_buf_set_u16(buf: num, off: num, v: num) -> bool:
+    return bin_buffer_set_u16(buf, off, v)
+
+action bin_buf_get_u32(buf: num, off: num) -> num:
+    return bin_buffer_get_u32(buf, off)
+
+action bin_buf_set_u32(buf: num, off: num, v: num) -> bool:
+    return bin_buffer_set_u32(buf, off, v)
+
+action bin_buf_get_i32(buf: num, off: num) -> num:
+    return bin_buffer_get_i32(buf, off)
+
+action bin_buf_set_i32(buf: num, off: num, v: num) -> bool:
+    return bin_buffer_set_i32(buf, off, v)
+
+# Copy `len` bytes at `offset` into a fresh handle. Refuses a range outside the
+# source; the result is independent of the source's lifetime.
+action bin_buf_slice(buf: num, offset: num, len: num) -> num:
+    return bin_buffer_slice(buf, offset, len)
+
+# CRC32C over `len` bytes starting at `offset`. The container uses one per
+# 4 KiB zone block, so a corrupted block is detected before it reaches a tick.
+action bin_crc32c(buf: num, offset: num, len: num) -> num:
+    return bin_buffer_crc32c(buf, offset, len)
+
+# Human message for the most recent failure in any of the above.
+action bin_error() -> text:
+    return bin_last_error()

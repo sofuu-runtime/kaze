@@ -409,3 +409,638 @@ bool kaze_dir_ensure_parent(const char *path)
     free(copy);
     return ok;
 }
+
+/* ------------------------------------------------------------------------- */
+/* Plan 24: length-tagged binary buffers, offset I/O, mmap and CRC32C         */
+/* ------------------------------------------------------------------------- */
+
+#include <fcntl.h>
+
+#if !defined(_WIN32)
+#include <sys/mman.h>
+#endif
+
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
+#include <arm_acle.h>
+#endif
+#if defined(__x86_64__) && defined(__SSE4_2__)
+#include <nmmintrin.h>
+#endif
+
+static kaze_bin_buf_t *fs_bin_alloc_buf(void)
+{
+    return (kaze_bin_buf_t *)calloc(1u, sizeof(kaze_bin_buf_t));
+}
+
+kaze_bin_buf_t *kaze_bin_buf_new(size_t len)
+{
+    kaze_bin_buf_t *b;
+    fs_clear_error();
+    if (len > KAZE_FILE_MAX_BYTES) {
+        fs_error("bin_buffer: %lu bytes exceeds the %lu MiB ceiling",
+                 (unsigned long)len,
+                 (unsigned long)(KAZE_FILE_MAX_BYTES / (1024u * 1024u)));
+        return NULL;
+    }
+    b = fs_bin_alloc_buf();
+    if (b == NULL) {
+        fs_error("bin_buffer: cannot allocate the handle");
+        return NULL;
+    }
+    b->data = (uint8_t *)calloc(len == 0u ? 1u : len, 1u);
+    if (b->data == NULL) {
+        free(b);
+        fs_error("bin_buffer: cannot allocate %lu bytes", (unsigned long)len);
+        return NULL;
+    }
+    b->len = len;
+    b->cap = len;
+    b->owns_data = 1;
+    return b;
+}
+
+void kaze_bin_buf_free(kaze_bin_buf_t *b)
+{
+    if (b == NULL) {
+        return;
+    }
+    if (b->mapped && b->map_base != NULL && b->map_len > 0u) {
+#if !defined(_WIN32)
+        (void)munmap(b->map_base, b->map_len);
+#endif
+    } else if (b->owns_data) {
+        free(b->data);
+    }
+    free(b);
+}
+
+kaze_bin_buf_t *kaze_bin_buf_slice(const kaze_bin_buf_t *src, size_t offset,
+                                   size_t len)
+{
+    kaze_bin_buf_t *b;
+    fs_clear_error();
+    if (src == NULL) {
+        fs_error("bin_slice: NULL buffer");
+        return NULL;
+    }
+    if (offset > src->len || len > src->len - offset) {
+        fs_error("bin_slice: [%lu, %lu) is outside a %lu byte buffer",
+                 (unsigned long)offset, (unsigned long)(offset + len),
+                 (unsigned long)src->len);
+        return NULL;
+    }
+    b = kaze_bin_buf_new(len);
+    if (b == NULL) {
+        return NULL;
+    }
+    if (len != 0u) {
+        memcpy(b->data, src->data + offset, len);
+    }
+    return b;
+}
+
+kaze_bin_buf_t *kaze_bin_read_alloc(const char *path)
+{
+    char *raw = NULL;
+    size_t len = 0;
+    kaze_bin_buf_t *b;
+    if (!kaze_file_read_alloc(path, &raw, &len)) {
+        return NULL;
+    }
+    b = fs_bin_alloc_buf();
+    if (b == NULL) {
+        free(raw);
+        fs_error("bin_read: cannot allocate the handle");
+        return NULL;
+    }
+    b->data = (uint8_t *)raw;
+    b->len = len;
+    b->cap = len;
+    b->owns_data = 1;
+    return b;
+}
+
+bool kaze_bin_write_all(const char *path, const uint8_t *data, size_t len)
+{
+    if (data == NULL && len != 0u) {
+        fs_clear_error();
+        fs_error("bin_write: NULL data with a non-zero length");
+        return false;
+    }
+    return kaze_file_write(path, (const char *)(data != NULL ? data : (const uint8_t *)""), len);
+}
+
+int kaze_bin_open_fd(const char *path, bool writable)
+{
+    int flags;
+    int fd;
+    fs_clear_error();
+    if (path == NULL || path[0] == '\0') {
+        fs_error("bin_open: empty path");
+        return -1;
+    }
+    flags = writable ? (O_RDWR | O_CREAT) : O_RDONLY;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    fd = open(path, flags, 0666);
+    if (fd < 0) {
+        fs_error("bin_open: cannot open %s: %s", path, fs_errno_text(errno));
+    }
+    return fd;
+}
+
+bool kaze_bin_close_fd(int fd)
+{
+    fs_clear_error();
+    if (fd < 0) {
+        fs_error("bin_close: invalid handle %d", fd);
+        return false;
+    }
+    if (close(fd) != 0) {
+        fs_error("bin_close: close(%d) failed: %s", fd, fs_errno_text(errno));
+        return false;
+    }
+    return true;
+}
+
+static bool fs_pread_all(int fd, int64_t offset, uint8_t *dst, size_t len,
+                         size_t *out_read)
+{
+    size_t done = 0u;
+    *out_read = 0u;
+    while (done < len) {
+#if defined(_WIN32)
+        long got;
+        if (_lseeki64(fd, (long long)(offset + (int64_t)done), SEEK_SET) < 0) {
+            return false;
+        }
+        got = (long)_read(fd, (char *)dst + done, (unsigned)(len - done));
+        if (got <= 0) {
+            break;
+        }
+        done += (size_t)got;
+#else
+        ssize_t got = pread(fd, dst + done, len - done,
+                            (off_t)(offset + (int64_t)done));
+        if (got < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (got == 0) {
+            break;
+        }
+        done += (size_t)got;
+#endif
+    }
+    *out_read = done;
+    return true;
+}
+
+kaze_bin_buf_t *kaze_bin_pread_alloc(int fd, int64_t offset, size_t len)
+{
+    kaze_bin_buf_t *b;
+    size_t got = 0u;
+    fs_clear_error();
+    if (fd < 0 || offset < 0) {
+        fs_error("bin_pread: invalid handle or offset");
+        return NULL;
+    }
+    b = kaze_bin_buf_new(len);
+    if (b == NULL) {
+        return NULL;
+    }
+    if (!fs_pread_all(fd, offset, b->data, len, &got)) {
+        fs_error("bin_pread: read at %lld failed: %s", (long long)offset,
+                 fs_errno_text(errno));
+        kaze_bin_buf_free(b);
+        return NULL;
+    }
+    if (got < len) {
+        fs_error("bin_pread: short read at %lld: %lu of %lu bytes",
+                 (long long)offset, (unsigned long)got, (unsigned long)len);
+    }
+    b->len = got;
+    return b;
+}
+
+static bool fs_pwrite_all(int fd, int64_t offset, const uint8_t *src,
+                          size_t len){
+    size_t done = 0u;
+    while (done < len) {
+#if defined(_WIN32)
+        long put;
+        if (_lseeki64(fd, (long long)(offset + (int64_t)done), SEEK_SET) < 0) {
+            return false;
+        }
+        put = (long)_write(fd, (const char *)src + done, (unsigned)(len - done));
+        if (put <= 0) {
+            return false;
+        }
+        done += (size_t)put;
+#else
+        ssize_t put = pwrite(fd, src + done, len - done,
+                             (off_t)(offset + (int64_t)done));
+        if (put < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (put == 0) {
+            return false;
+        }
+        done += (size_t)put;
+#endif
+    }
+    return true;
+}
+
+bool kaze_bin_pwrite_all(int fd, int64_t offset, const uint8_t *data,
+                         size_t len)
+{
+    fs_clear_error();
+    if (fd < 0 || offset < 0) {
+        fs_error("bin_pwrite: invalid handle or offset");
+        return false;
+    }
+    if (data == NULL && len != 0u) {
+        fs_error("bin_pwrite: NULL data with a non-zero length");
+        return false;
+    }
+    if (!fs_pwrite_all(fd, offset, data != NULL ? data : (const uint8_t *)"",
+                       len)) {
+        fs_error("bin_pwrite: write at %lld failed: %s", (long long)offset,
+                 fs_errno_text(errno));
+        return false;
+    }
+    return true;
+}
+
+kaze_bin_buf_t *kaze_bin_mmap_alloc(const char *path, int64_t offset,
+                                    size_t len)
+{
+    kaze_bin_buf_t *b;
+    fs_clear_error();
+    if (path == NULL || path[0] == '\0' || offset < 0) {
+        fs_error("bin_mmap: empty path or negative offset");
+        return NULL;
+    }
+    if (len > KAZE_FILE_MAX_BYTES) {
+        fs_error("bin_mmap: %lu bytes exceeds the mapping ceiling",
+                 (unsigned long)len);
+        return NULL;
+    }
+#if defined(_WIN32)
+    {
+        /* No portable mapping in the C99 build: return an owned copy. */
+        kaze_bin_buf_t *whole = kaze_bin_read_alloc(path);
+        if (whole == NULL) {
+            return NULL;
+        }
+        if (offset > (int64_t)whole->len ||
+            len > whole->len - (size_t)offset) {
+            fs_error("bin_mmap: range is outside %s", path);
+            kaze_bin_buf_free(whole);
+            return NULL;
+        }
+        if (len == 0u) len = whole->len - (size_t)offset;
+        b = kaze_bin_buf_slice(whole, (size_t)offset, len);
+        kaze_bin_buf_free(whole);
+        return b;
+    }
+#else
+    {
+        int fd = open(path, O_RDONLY);
+        struct stat st;
+        void *map;
+        if (fd < 0) {
+            fs_error("bin_mmap: cannot open %s: %s", path, fs_errno_text(errno));
+            return NULL;
+        }
+        if (fstat(fd, &st) != 0 || st.st_size < 0) {
+            fs_error("bin_mmap: cannot stat %s: %s", path, fs_errno_text(errno));
+            (void)close(fd);
+            return NULL;
+        }
+        if (offset > (int64_t)st.st_size ||
+            len > (size_t)((int64_t)st.st_size - offset)) {
+            fs_error("bin_mmap: [%lld, %lld) is outside %s",
+                     (long long)offset, (long long)(offset + (int64_t)len), path);
+            (void)close(fd);
+            return NULL;
+        }
+        if (len == 0u) {
+            len = (size_t)((int64_t)st.st_size - offset);
+        }
+        if (len == 0u) {
+            (void)close(fd);
+            return kaze_bin_buf_new(0u);
+        }
+        {
+            /* mmap offset must be page aligned. Map the page containing the
+             * requested offset and expose the requested window inside it;
+             * callers may ask for any byte offset. */
+            long page = sysconf(_SC_PAGESIZE);
+            size_t page_size = page > 0 ? (size_t)page : 4096u;
+            size_t delta = (size_t)((uint64_t)offset % (uint64_t)page_size);
+            size_t map_len = len + delta;
+            if (map_len < len) {
+                fs_error("bin_mmap: range overflows");
+                (void)close(fd);
+                return NULL;
+            }
+            map = mmap(NULL, map_len, PROT_READ, MAP_PRIVATE, fd,
+                       (off_t)(offset - (int64_t)delta));
+            (void)close(fd);
+            if (map == MAP_FAILED) {
+                fs_error("bin_mmap: mmap %s failed: %s", path, fs_errno_text(errno));
+                return NULL;
+            }
+            b = fs_bin_alloc_buf();
+            if (b == NULL) {
+                (void)munmap(map, map_len);
+                fs_error("bin_mmap: cannot allocate the handle");
+                return NULL;
+            }
+            b->data = (uint8_t *)map + delta;
+            b->len = len;
+            b->cap = len;
+            b->mapped = 1;
+            b->map_base = map;
+            b->map_len = map_len;
+            return b;
+        }
+    }
+#endif
+}
+
+#if defined(KAZE_CRC32C_FORCE_SOFT) || \
+    (!(defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)) && \
+     !(defined(__x86_64__) && defined(__SSE4_2__)))
+static uint32_t fs_crc32c_table[256];
+static int fs_crc32c_ready = 0;
+
+static void fs_crc32c_fill(void)
+{
+    uint32_t i;
+    for (i = 0u; i < 256u; i++) {
+        uint32_t c = i;
+        int k;
+        for (k = 0; k < 8; k++) {
+            c = (c & 1u) ? (0x82f63b78u ^ (c >> 1u)) : (c >> 1u);
+        }
+        fs_crc32c_table[i] = c;
+    }
+    fs_crc32c_ready = 1;
+}
+
+#endif
+
+uint32_t kaze_crc32c(const uint8_t *data, size_t len)
+{
+    uint32_t crc = 0xffffffffu;
+    size_t i = 0u;
+    if (data == NULL && len != 0u) {
+        return 0u;
+    }
+#if !defined(KAZE_CRC32C_FORCE_SOFT) && defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
+    while (i + 8u <= len) {
+        uint64_t word;
+        memcpy(&word, data + i, 8u);
+        crc = __crc32cd(crc, word);
+        i += 8u;
+    }
+    while (i < len) {
+        crc = __crc32cb(crc, data[i]);
+        i++;
+    }
+#elif !defined(KAZE_CRC32C_FORCE_SOFT) && defined(__x86_64__) && defined(__SSE4_2__)
+    while (i + 8u <= len) {
+        uint64_t word;
+        memcpy(&word, data + i, 8u);
+        crc = (uint32_t)_mm_crc32_u64((uint64_t)crc, word);
+        i += 8u;
+    }
+    while (i < len) {
+        crc = (uint32_t)_mm_crc32_u8(crc, data[i]);
+        i++;
+    }
+#else
+    if (!fs_crc32c_ready) {
+        fs_crc32c_fill();
+    }
+    while (i < len) {
+        crc = fs_crc32c_table[(crc ^ data[i]) & 0xffu] ^ (crc >> 8u);
+        i++;
+    }
+#endif
+    return crc ^ 0xffffffffu;
+}
+
+/* ---- Plan 24: durable writes and the handle table ---------------------- */
+
+bool kaze_bin_fsync(int fd)
+{
+    fs_clear_error();
+    if (fd < 0) {
+        fs_error("bin_sync: invalid handle %d", fd);
+        return false;
+    }
+#if defined(_WIN32)
+    if (_commit(fd) != 0) {
+        fs_error("bin_sync: _commit(%d) failed: %s", fd, fs_errno_text(errno));
+        return false;
+    }
+#else
+    if (fsync(fd) != 0) {
+        fs_error("bin_sync: fsync(%d) failed: %s", fd, fs_errno_text(errno));
+        return false;
+    }
+#endif
+    return true;
+}
+
+bool kaze_bin_set_nocache(int fd, bool on)
+{
+    fs_clear_error();
+    if (fd < 0) {
+        fs_error("bin_nocache: invalid handle %d", fd);
+        return false;
+    }
+#if defined(__APPLE__) && !defined(_WIN32)
+    if (fcntl(fd, F_NOCACHE, on ? 1 : 0) == -1) {
+        fs_error("bin_nocache: F_NOCACHE failed: %s", fs_errno_text(errno));
+        return false;
+    }
+    return true;
+#elif defined(POSIX_FADV_DONTNEED) && !defined(_WIN32)
+    if (!on) {
+        return true;
+    }
+    if (posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) != 0) {
+        fs_error("bin_nocache: posix_fadvise failed");
+        return false;
+    }
+    return true;
+#else
+    (void)on;
+    return true;
+#endif
+}
+
+static kaze_bin_buf_t *g_bin_handles[KAZE_BIN_MAX_HANDLES];
+static int64_t g_bin_handle_live = 0;
+
+int kaze_bin_handle_new(kaze_bin_buf_t *buf)
+{
+    int i;
+    fs_clear_error();
+    if (buf == NULL) {
+        fs_error("bin_handle: NULL buffer");
+        return 0;
+    }
+    for (i = 1; i < KAZE_BIN_MAX_HANDLES; ++i) {
+        if (g_bin_handles[i] == NULL) {
+            g_bin_handles[i] = buf;
+            g_bin_handle_live += 1;
+            return i;
+        }
+    }
+    fs_error("bin_handle: the handle table (%d) is full", KAZE_BIN_MAX_HANDLES);
+    return 0;
+}
+
+kaze_bin_buf_t *kaze_bin_handle_get(int handle)
+{
+    fs_clear_error();
+    if (handle <= 0 || handle >= KAZE_BIN_MAX_HANDLES ||
+        g_bin_handles[handle] == NULL) {
+        fs_error("bin_handle: %d is not a live handle", handle);
+        return NULL;
+    }
+    return g_bin_handles[handle];
+}
+
+bool kaze_bin_handle_free(int handle)
+{
+    fs_clear_error();
+    if (handle <= 0 || handle >= KAZE_BIN_MAX_HANDLES ||
+        g_bin_handles[handle] == NULL) {
+        fs_error("bin_handle: %d is not a live handle", handle);
+        return false;
+    }
+    kaze_bin_buf_free(g_bin_handles[handle]);
+    g_bin_handles[handle] = NULL;
+    g_bin_handle_live -= 1;
+    return true;
+}
+
+int64_t kaze_bin_handle_count(void)
+{
+    return g_bin_handle_live;
+}
+
+bool kaze_bin_pread_into(int fd, int64_t offset, uint8_t *dst, size_t dst_len,
+                         size_t len)
+{
+    size_t got = 0u;
+    fs_clear_error();
+    if (fd < 0 || offset < 0 || (dst == NULL && len != 0u)) {
+        fs_error("bin_pread_into: invalid descriptor, offset or destination");
+        return false;
+    }
+    if (len > dst_len) {
+        fs_error("bin_pread_into: %lu bytes do not fit in %lu",
+                 (unsigned long)len, (unsigned long)dst_len);
+        return false;
+    }
+    if (!fs_pread_all(fd, offset, dst, len, &got)) {
+        fs_error("bin_pread_into: read at %lld failed: %s", (long long)offset,
+                 fs_errno_text(errno));
+        return false;
+    }
+    if (got != len) {
+        fs_error("bin_pread_into: short read at %lld: %lu of %lu bytes",
+                 (long long)offset, (unsigned long)got, (unsigned long)len);
+        return false;
+    }
+    return true;
+}
+
+static bool fs_bin_range(const kaze_bin_buf_t *b, size_t off, size_t n)
+{
+    fs_clear_error();
+    if (b == NULL) {
+        fs_error("bin_le: NULL buffer");
+        return false;
+    }
+    if (off > b->len || n > b->len - off) {
+        fs_error("bin_le: [%lu, %lu) is outside a %lu byte buffer",
+                 (unsigned long)off, (unsigned long)(off + n),
+                 (unsigned long)b->len);
+        return false;
+    }
+    return true;
+}
+
+int64_t kaze_bin_get_u16(const kaze_bin_buf_t *b, size_t off)
+{
+    if (!fs_bin_range(b, off, 2u)) {
+        return -1;
+    }
+    return (int64_t)((uint64_t)b->data[off] |
+                     ((uint64_t)b->data[off + 1u] << 8));
+}
+
+bool kaze_bin_set_u16(kaze_bin_buf_t *b, size_t off, uint64_t value)
+{
+    if (!fs_bin_range(b, off, 2u)) {
+        return false;
+    }
+    b->data[off] = (uint8_t)(value & 0xffu);
+    b->data[off + 1u] = (uint8_t)((value >> 8) & 0xffu);
+    return true;
+}
+
+int64_t kaze_bin_get_u32(const kaze_bin_buf_t *b, size_t off)
+{
+    if (!fs_bin_range(b, off, 4u)) {
+        return -1;
+    }
+    return (int64_t)((uint64_t)b->data[off] |
+                     ((uint64_t)b->data[off + 1u] << 8) |
+                     ((uint64_t)b->data[off + 2u] << 16) |
+                     ((uint64_t)b->data[off + 3u] << 24));
+}
+
+bool kaze_bin_set_u32(kaze_bin_buf_t *b, size_t off, uint64_t value)
+{
+    if (!fs_bin_range(b, off, 4u)) {
+        return false;
+    }
+    b->data[off] = (uint8_t)(value & 0xffu);
+    b->data[off + 1u] = (uint8_t)((value >> 8) & 0xffu);
+    b->data[off + 2u] = (uint8_t)((value >> 16) & 0xffu);
+    b->data[off + 3u] = (uint8_t)((value >> 24) & 0xffu);
+    return true;
+}
+
+int64_t kaze_bin_get_i32(const kaze_bin_buf_t *b, size_t off)
+{
+    int64_t raw = kaze_bin_get_u32(b, off);
+    if (raw < 0) {
+        return raw;
+    }
+    if (raw >= 0x80000000LL) {
+        return raw - 0x100000000LL;
+    }
+    return raw;
+}
+
+bool kaze_bin_set_i32(kaze_bin_buf_t *b, size_t off, int64_t value)
+{
+    return kaze_bin_set_u32(b, off, (uint64_t)value & UINT64_C(0xffffffff));
+}

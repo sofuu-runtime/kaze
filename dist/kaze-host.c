@@ -232,6 +232,8 @@ static int do_run(int argc, char** argv, const char* self) {
     int wants_runtime = 0;
     int wants_http = 0;
     int wants_fs = 0;
+    int wants_bitfield = 0;
+    int wants_ioq = 0;
     {
         /* The prelude is large, so scan the whole file rather than a prefix. */
         FILE* probe = fopen(c_path, "r");
@@ -241,6 +243,8 @@ static int do_run(int argc, char** argv, const char* self) {
                 if (strstr(buf, "kaze_rt.h") != NULL) wants_runtime = 1;
                 if (strstr(buf, "kz_http_request") != NULL) wants_http = 1;
                 if (strstr(buf, "kaze_fs.h") != NULL) wants_fs = 1;
+                if (strstr(buf, "kaze_bitfield.h") != NULL) wants_bitfield = 1;
+                if (strstr(buf, "kaze_ioq.h") != NULL) wants_ioq = 1;
             }
             fclose(probe);
         }
@@ -250,11 +254,13 @@ static int do_run(int argc, char** argv, const char* self) {
      *    includes kaze_rt.h, so put both forms on the include path. */
     const char* cc = getenv("KAZE_CC");
     if (cc == NULL || cc[0] == 0) cc = "cc";
-    char rt_h[4200], rt_c[4200], fs_c[4200];
+    char rt_h[4200], rt_c[4200], fs_c[4200], bit_c[4200], ioq_c[4200];
     snprintf(rt_h, sizeof rt_h, "-I%s", runtime_dir);
     snprintf(rt_c, sizeof rt_c, "%s/kaze_rt.c", runtime_dir);
     snprintf(fs_c, sizeof fs_c, "%s/kaze_fs.c", runtime_dir);
-    char* build_argv[16];
+    snprintf(bit_c, sizeof bit_c, "%s/kaze_bitfield.c", runtime_dir);
+    snprintf(ioq_c, sizeof ioq_c, "%s/kaze_ioq.c", runtime_dir);
+    char* build_argv[24];
     int bn = 0;
     build_argv[bn++] = (char*)cc;
     build_argv[bn++] = "-std=c99";
@@ -264,6 +270,9 @@ static int do_run(int argc, char** argv, const char* self) {
     build_argv[bn++] = c_path;
     if (wants_runtime && access(rt_c, R_OK) == 0) build_argv[bn++] = (char*)rt_c;
     if (wants_fs && access(fs_c, R_OK) == 0) build_argv[bn++] = fs_c;
+    if (wants_bitfield && access(bit_c, R_OK) == 0) build_argv[bn++] = bit_c;
+    if (wants_ioq && access(ioq_c, R_OK) == 0) build_argv[bn++] = ioq_c;
+    if (wants_ioq) build_argv[bn++] = "-pthread";
     build_argv[bn++] = "-lm";
     if (wants_http) build_argv[bn++] = "-lcurl";
     build_argv[bn++] = "-o";
@@ -712,19 +721,24 @@ static int do_build(int argc, char** argv, const char* self) {
     }
 
     int wants_http = 0, wants_tensor = 0, wants_parallel = 0, wants_fs = 0;
+    int wants_bitfield = 0, wants_ioq = 0;
     for (int i = 0; i < nmods; i++) if (kzh_has_flag(&mods[i], "http")) wants_http = 1;
     for (int i = 0; i < nmods; i++) {
         char cpath[KZH_PATH];
         snprintf(cpath, sizeof cpath, "%s/%s.c", cache_root, mods[i].tag);
         if (kzh_file_has(cpath, "kaze_http.h")) wants_http = 1;
         if (kzh_file_has(cpath, "kaze_fs.h")) wants_fs = 1;
+        if (kzh_file_has(cpath, "kaze_bitfield.h")) wants_bitfield = 1;
+        if (kzh_file_has(cpath, "kaze_ioq.h")) wants_ioq = 1;
         if (kzh_file_has(cpath, "kaze_tensor.h")) wants_tensor = 1;
         if (kzh_file_has(cpath, "pthread.h")) wants_parallel = 1;
     }
 
-    char rt_c[KZH_PATH], fs_c[KZH_PATH];
+    char rt_c[KZH_PATH], fs_c[KZH_PATH], bit_c[KZH_PATH], ioq_c[KZH_PATH];
     snprintf(rt_c, sizeof rt_c, "%s/kaze_rt.c", rt_dir);
     snprintf(fs_c, sizeof fs_c, "%s/kaze_fs.c", rt_dir);
+    snprintf(bit_c, sizeof bit_c, "%s/kaze_bitfield.c", rt_dir);
+    snprintf(ioq_c, sizeof ioq_c, "%s/kaze_ioq.c", rt_dir);
     char** link_argv = (char**)calloc((size_t)nmods + 32, sizeof(char*));
     if (link_argv == NULL) fail("calloc");
     int ln = 0;
@@ -735,6 +749,8 @@ static int do_build(int argc, char** argv, const char* self) {
     for (int i = 0; i < nmods; i++) link_argv[ln++] = objs[i];
     if (access(rt_c, R_OK) == 0) link_argv[ln++] = rt_c;
     if (wants_fs && access(fs_c, R_OK) == 0) link_argv[ln++] = fs_c;
+    if (wants_bitfield && access(bit_c, R_OK) == 0) link_argv[ln++] = bit_c;
+    if (wants_ioq && access(ioq_c, R_OK) == 0) link_argv[ln++] = ioq_c;
     if (wants_tensor) {
         /* The same archive closure build-cli.sh ships: the tensor unit can
          * reference quantisation/GGUF helpers, so all six sources travel
@@ -752,7 +768,7 @@ static int do_build(int argc, char** argv, const char* self) {
     }
     link_argv[ln++] = "-lm";
     if (wants_http) link_argv[ln++] = "-lcurl";
-    if (wants_tensor || wants_parallel) link_argv[ln++] = "-pthread";
+    if (wants_tensor || wants_parallel || wants_ioq) link_argv[ln++] = "-pthread";
     link_argv[ln++] = "-o";
     link_argv[ln++] = out_path;
     link_argv[ln] = NULL;

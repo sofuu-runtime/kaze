@@ -167,6 +167,152 @@ action mmio_builtin(name):
 
 # The Plan 19 builtins that open a file: dataset readers, GGUF weight loaders
 # and SafeTensors checkpoints. They are the memory capability, like source_read.
+# Plan 24: generic binary I/O, packed bitplanes and async block queues. Every
+# one of them reaches a descriptor, a mapped page or a worker queue, so they are
+# all the `memory` capability. The table also gives the two other passes one
+# source of truth for names, fixed arity and result types.
+action plan24_builtin(name):
+    if (name == "bin_open_fd") or (name == "bin_close_fd") or (name == "bin_fsync"):
+        return 1
+    if (name == "bin_set_nocache") or (name == "bin_file_size") or (name == "bin_read_handle"):
+        return 1
+    if (name == "bin_write_handle") or (name == "bin_mmap_handle") or (name == "bin_pread_handle"):
+        return 1
+    if (name == "bin_pwrite_handle") or (name == "bin_buffer_new") or (name == "bin_buffer_free"):
+        return 1
+    if (name == "bin_buffer_len") or (name == "bin_buffer_get") or (name == "bin_buffer_set"):
+        return 1
+    if (name == "bin_buffer_crc32c") or (name == "bin_last_error"):
+        return 1
+    if (name == "bin_buffer_slice") or (name == "bin_pread_fill"):
+        return 1
+    if (name == "bin_buffer_get_u16") or (name == "bin_buffer_set_u16"):
+        return 1
+    if (name == "bin_buffer_get_u32") or (name == "bin_buffer_set_u32"):
+        return 1
+    if (name == "bin_buffer_get_i32") or (name == "bin_buffer_set_i32"):
+        return 1
+    if (name == "bitplane_new") or (name == "bitplane_wrap") or (name == "bitplane_free"):
+        return 1
+    if name == "bitplane_wrap_at":
+        return 1
+    if (name == "bitplane_clear") or (name == "bitplane_set") or (name == "bitplane_get"):
+        return 1
+    if (name == "bitplane_popcount") or (name == "bitplane_popcount_masked"):
+        return 1
+    if (name == "bitplane_popcount_diff") or (name == "bitplane_popcnt_dot"):
+        return 1
+    if (name == "bitplane_popcnt_diff") or (name == "bitplane_row_bytes"):
+        return 1
+    if (name == "bitplane_total_bytes") or (name == "bitplane_load") or (name == "bitplane_store"):
+        return 1
+    if (name == "bitplane_error") or (name == "ioq_queue_open") or (name == "ioq_queue_submit"):
+        return 1
+    if (name == "ioq_queue_submit_read") or (name == "ioq_queue_submit_write"):
+        return 1
+    if (name == "ioq_queue_poll") or (name == "ioq_queue_wait") or (name == "ioq_queue_close"):
+        return 1
+    if (name == "ioq_queue_ready") or (name == "ioq_queue_inflight") or (name == "ioq_queue_ok"):
+        return 1
+    if name == "ioq_queue_error":
+        return 1
+    return 0
+
+action plan24_arity(name):
+    if (name == "bin_open_fd") or (name == "bin_write_handle"):
+        return 2
+    if (name == "bin_close_fd") or (name == "bin_fsync") or (name == "bin_file_size"):
+        return 1
+    if name == "bin_buffer_len":
+        return 1
+    if (name == "bin_set_nocache") or (name == "bin_buffer_get") or (name == "bitplane_new"):
+        return 2
+    if (name == "bin_buffer_get_u16") or (name == "bin_buffer_get_u32") or (name == "bin_buffer_get_i32"):
+        return 2
+    if (name == "bin_read_handle") or (name == "bin_buffer_new") or (name == "bin_buffer_free"):
+        return 1
+    if (name == "bin_mmap_handle") or (name == "bin_pread_handle") or (name == "bin_buffer_set"):
+        return 3
+    if (name == "bin_buffer_slice") or (name == "bin_buffer_set_u16") or (name == "bin_buffer_set_u32"):
+        return 3
+    if name == "bin_buffer_set_i32":
+        return 3
+    if name == "bin_pread_fill":
+        return 4
+    if (name == "bin_pwrite_handle") or (name == "bitplane_set"):
+        return 4
+    if name == "bin_buffer_crc32c":
+        return 3
+    if (name == "bin_last_error") or (name == "bitplane_error"):
+        return 0
+    if (name == "bitplane_wrap") or (name == "bitplane_get"):
+        return 3
+    if name == "bitplane_popcount":
+        return 2
+    if (name == "bitplane_free") or (name == "bitplane_clear") or (name == "bitplane_row_bytes"):
+        return 1
+    if name == "bitplane_total_bytes":
+        return 1
+    if (name == "bitplane_load") or (name == "bitplane_store"):
+        return 2
+    if (name == "bitplane_popcount_masked") or (name == "bitplane_popcnt_diff"):
+        return 4
+    if name == "bitplane_wrap_at":
+        return 4
+    if name == "bitplane_popcount_diff":
+        return 6
+    if (name == "ioq_queue_submit") or (name == "ioq_queue_submit_read") or (name == "ioq_queue_submit_write"):
+        return 4
+    if (name == "bitplane_popcnt_dot") or (name == "ioq_queue_open"):
+        return 3
+    if (name == "ioq_queue_poll") or (name == "ioq_queue_close") or (name == "ioq_queue_error"):
+        return 1
+    if (name == "ioq_queue_ready") or (name == "ioq_queue_inflight"):
+        return 1
+    if (name == "ioq_queue_wait") or (name == "ioq_queue_ok"):
+        return 2
+    return (0 - 1)
+
+action plan24_module(name):
+    if plan24_builtin(name) == 0:
+        return 0
+    if starts_with(name, "bin_"):
+        return 1
+    if starts_with(name, "bitplane_"):
+        return 2
+    if starts_with(name, "ioq_"):
+        return 3
+    return 0
+
+action plan24_type(name):
+    if (name == "bin_last_error") or (name == "bitplane_error") or (name == "ioq_queue_error"):
+        return ["text"]
+    if (name == "bitplane_popcnt_dot") or (name == "bitplane_popcnt_diff"):
+        return ["list"]
+    if (name == "bin_open_fd") or (name == "bin_file_size") or (name == "bin_read_handle"):
+        return ["num"]
+    if (name == "bin_mmap_handle") or (name == "bin_pread_handle") or (name == "bin_buffer_new"):
+        return ["num"]
+    if (name == "bin_buffer_len") or (name == "bin_buffer_get") or (name == "bin_buffer_crc32c"):
+        return ["num"]
+    if (name == "bin_buffer_slice") or (name == "bitplane_wrap_at"):
+        return ["num"]
+    if (name == "bin_buffer_get_u16") or (name == "bin_buffer_get_u32") or (name == "bin_buffer_get_i32"):
+        return ["num"]
+    if (name == "bitplane_new") or (name == "bitplane_wrap") or (name == "bitplane_get"):
+        return ["num"]
+    if (name == "bitplane_popcount") or (name == "bitplane_popcount_masked"):
+        return ["num"]
+    if (name == "bitplane_popcount_diff") or (name == "bitplane_row_bytes"):
+        return ["num"]
+    if (name == "bitplane_total_bytes") or (name == "ioq_queue_open") or (name == "ioq_queue_submit"):
+        return ["num"]
+    if (name == "ioq_queue_submit_read") or (name == "ioq_queue_submit_write"):
+        return ["num"]
+    if (name == "ioq_queue_poll") or (name == "ioq_queue_ready") or (name == "ioq_queue_inflight"):
+        return ["num"]
+    return ["bool"]
+
 action memory_builtin(name):
     if (name == "dataset_csv_open") or (name == "dataset_tokens_open") or (name == "dataset_jsonl_open"):
         return 1
@@ -191,6 +337,9 @@ action memory_builtin(name):
     if (name == "dataset_csv_named_open") or (name == "dataset_csv_set_scaler"):
         return 1
     if (name == "dataset_prepare_csv") or (name == "csv_prepare_error"):
+        return 1
+    # Plan 24 binary I/O, bitplanes and async queues.
+    if plan24_builtin(name) == 1:
         return 1
     return 0
 
@@ -329,6 +478,10 @@ action pure_builtin(name):
     if (name == "dataset_csv_named_open") or (name == "dataset_csv_set_scaler"):
         return 1
     if (name == "dataset_prepare_csv") or (name == "csv_prepare_error"):
+        return 1
+    # Plan 24: the binary/bitplane/queue surface is a builtin family for
+    # name-reservation and inference purposes; capability is checked above.
+    if plan24_builtin(name) == 1:
         return 1
     if (name == "save_safetensors") or (name == "load_safetensors") or (name == "safetensors_error"):
         return 1
@@ -863,6 +1016,13 @@ action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
         # Plan 23 builtins have fixed arity. Checking here (not only in the
         # shape-inference pass, which is not on every call's path) keeps a
         # missing argument from reaching the C emitter as an empty expression.
+        if plan24_builtin(name) == 1:
+            let want = plan24_arity(name)
+            if len((e).children) != want:
+                out += [diag("E_KAZE_ARITY", (e).line, (name + " takes " + num_text_of(want) + " arguments"))]
+            if list_has(needs, "memory") == 0:
+                out += [diag("E_CAP_UNDECLARED", (e).line, ("'" + name + "' reads a descriptor or queue; declare 'needs: memory' at the top of the program"))]
+            return out
         if name == "file_read":
             if len((e).children) != 1:
                 out += [diag("E_KAZE_ARITY", (e).line, "file_read takes 1 argument: path")]
@@ -2180,6 +2340,11 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
     # Plan 23: file I/O, named CSV readers and the one-shot prepare engine.
     # Arity is fixed for every one of them; a missing argument would otherwise
     # reach the C emitter as an empty expression and fail at cc time.
+    if plan24_builtin(name) == 1:
+        let want24 = plan24_arity(name)
+        if len((e).children) != want24:
+            return [["?"], binds, (diags + [diag("E_KAZE_ARITY", (e).line, (name + " takes " + num_text_of(want24) + " arguments"))])]
+        return [plan24_type(name), binds, diags]
     if name == "file_read":
         if len((e).children) != 1:
             return [["text"], binds, (diags + [diag("E_KAZE_ARITY", (e).line, "file_read takes 1 argument: path")])]

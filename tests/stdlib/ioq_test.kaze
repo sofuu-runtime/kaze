@@ -1,0 +1,158 @@
+use "../../lib/bin.kaze"
+use "../../lib/ioq.kaze"
+use "../../lib/fs.kaze"
+# tests/stdlib/ioq_test.kaze -- the Plan 24 async block queue.
+#
+# A bounded worker pool must turn a descriptor into overlapped reads without
+# changing the bytes: every completed tag is verified against the synchronous
+# pread of the same range. The suite also covers a full queue (submit refuses
+# without blocking), a short read (wait fails), poll-only completion, and a
+# close with work still queued (drain, join, no leak).
+
+needs log, memory
+record Tally:
+    failures: number
+    checks: number
+
+action expect(t: Tally, label: text, ok: bool) -> Tally:
+    if ok:
+        return Tally(failures: (t).failures, checks: ((t).checks + 1))
+    log.info(("FAIL " + label))
+    return Tally(failures: ((t).failures + 1), checks: ((t).checks + 1))
+
+action block_byte(i: num) -> num:
+    return (i & 255)
+
+action main() -> num:
+    let t = Tally(failures: 0, checks: 0)
+    let dir = "/tmp/kaze_ioq_suite"
+    let path = (dir + "/blocks.bin")
+    if mkdir_p(dir) == false:
+        log.info(("cannot create " + dir))
+        return 1
+    let total = 65536
+    let src = bin_buf_new(total)
+    let i = 0
+    while i < total bounded 70000:
+        bin_buf_set(src, i, block_byte(i))
+        i += 1
+    t = expect(t, "the pattern file is written", (bin_write_all(path, src) == true))
+    t = expect(t, "the pattern file has the expected size", (bin_size(path) == total))
+    let fd = bin_open(path, 0)
+    t = expect(t, "open for reading succeeds", (fd >= 0))
+    let q = ioq_open(fd, 4, 8)
+    t = expect(t, "a queue with workers opens", (q != 0))
+    t = expect(t, "a new queue has no in-flight work", (ioq_inflight(q) == 0))
+    t = expect(t, "a new queue has nothing ready", (ioq_ready(q) == 0))
+    # Four deterministic tags, each into its own 4 KiB slot.
+    let slots = []
+    let tags = []
+    let b = 0
+    while b < 4 bounded 8:
+        let slot = bin_buf_new(4096)
+        slots += [slot]
+        let tag = ioq_submit(q, (b * 4096), 4096, slot)
+        t = expect(t, "submit answers a tag", (tag >= 0))
+        tags += [tag]
+        b += 1
+    b = 0
+    while b < 4 bounded 8:
+        let tag = ((tags)[b] otherwise (0 - 1))
+        t = expect(t, "wait succeeds", (ioq_wait(q, tag) == true))
+        let slot = ((slots)[b] otherwise 0)
+        let sync = bin_pread(fd, (b * 4096), 4096)
+        t = expect(t, "the async block matches a synchronous read", (bin_crc32c(slot, 0, 4096) == bin_crc32c(sync, 0, 4096)))
+        t = expect(t, "the first byte of the block is right", (bin_buf_get(slot, 0) == block_byte((b * 4096))))
+        t = expect(t, "the last byte of the block is right", (bin_buf_get(slot, 4095) == block_byte(((b * 4096) + 4095))))
+        bin_buf_free(sync)
+        b += 1
+    t = expect(t, "the queue is empty after every wait", (ioq_inflight(q) == 0))
+    t = expect(t, "no completed slot was left behind", (ioq_ready(q) == 0))
+    t = expect(t, "an unknown tag is refused", (ioq_wait(q, 99999) == false))
+    # A queue of depth D refuses the D+1 submit without blocking.
+    let full = ioq_open(fd, 2, 4)
+    t = expect(t, "a depth-4 queue opens", (full != 0))
+    let fill = bin_buf_new(4096)
+    let n = 0
+    while n < 4 bounded 8:
+        t = expect(t, "the queue accepts up to its depth", (ioq_submit(full, (n * 4096), 4096, fill) >= 0))
+        n += 1
+    t = expect(t, "a full queue refuses the next submit", (ioq_submit(full, 0, 4096, fill) == (0 - 1)))
+    while ioq_inflight(full) > 0 bounded 1000000:
+        let tag = ioq_poll(full)
+        if tag >= 0:
+            ioq_wait(full, tag)
+    while ioq_poll(full) >= 0 bounded 1000000:
+        n += 1
+    t = expect(t, "closing a drained queue succeeds", (ioq_close(full) == true))
+    bin_buf_free(fill)
+    # Poll-only completion: no wait is needed to make progress.
+    let polled = ioq_open(fd, 2, 4)
+    let pbuf = bin_buf_new(4096)
+    b = 0
+    while b < 4 bounded 8:
+        ioq_submit(polled, (b * 4096), 4096, pbuf)
+        b += 1
+    let got = 0
+    while got < 4 bounded 1000000:
+        let tag = ioq_poll(polled)
+        if tag >= 0:
+            got += 1
+    t = expect(t, "poll delivers every completion", (got == 4))
+    t = expect(t, "poll leaves nothing in flight", (ioq_inflight(polled) == 0))
+    ioq_close(polled)
+    bin_buf_free(pbuf)
+    # A short read is a failure, not a plausible partial block.
+    let shortq = ioq_open(fd, 1, 4)
+    let short = ioq_submit(shortq, (total - 128), 4096, ((slots)[0] otherwise 0))
+    t = expect(t, "the short read is submitted", (short >= 0))
+    t = expect(t, "the short read fails", (ioq_wait(shortq, short) == false))
+    t = expect(t, "the failure has a message", (ioq_error(shortq) != ""))
+    ioq_close(shortq)
+    # Async positioned writes: the worker copies the source before the tag
+    # completes, and the bytes land exactly where the offset says.
+    let rw = bin_open(path, 1)
+    t = expect(t, "a writable descriptor opens", (rw >= 0))
+    let wq = ioq_open(rw, 2, 4)
+    let patch = bin_buf_new(256)
+    i = 0
+    while i < 256 bounded 300:
+        bin_buf_set(patch, i, (200 + (i & 31)))
+        i += 1
+    let wtag = ioq_submit_write(wq, 512, 256, patch)
+    t = expect(t, "a write is submitted", (wtag >= 0))
+    t = expect(t, "the write completes", (ioq_wait(wq, wtag) == true))
+    let written = bin_pread(rw, 512, 256)
+    t = expect(t, "the write landed at the offset", (bin_crc32c(written, 0, 256) == bin_crc32c(patch, 0, 256)))
+    t = expect(t, "the write preserved the first byte", (bin_buf_get(written, 0) == 200))
+    bin_buf_free(written)
+    ioq_close(wq)
+    # A read-only descriptor refuses a positioned write.
+    let roq = ioq_open(fd, 1, 2)
+    let rotag = ioq_submit_write(roq, 0, 16, patch)
+    t = expect(t, "a write to a read-only descriptor is accepted or refused at submit", ((rotag >= 0) or (rotag == (0 - 1))))
+    if rotag >= 0:
+        t = expect(t, "a write to a read-only descriptor fails", (ioq_wait(roq, rotag) == false))
+        t = expect(t, "the refusal has a message", (ioq_error(roq) != ""))
+    ioq_close(roq)
+    bin_buf_free(patch)
+    t = expect(t, "the writable descriptor closes", (bin_close(rw) == true))
+    # Close with work still queued drains before joining.
+    let drain = ioq_open(fd, 2, 8)
+    b = 0
+    while b < 4 bounded 8:
+        ioq_submit(drain, (b * 4096), 4096, ((slots)[b] otherwise 0))
+        b += 1
+    t = expect(t, "close drains queued work", (ioq_close(drain) == true))
+    t = expect(t, "closing the main queue succeeds", (ioq_close(q) == true))
+    t = expect(t, "closing it twice is refused", (ioq_close(q) == false))
+    t = expect(t, "a bad descriptor cannot open a queue", (ioq_open((0 - 1), 1, 1) == 0))
+    b = 0
+    while b < 4 bounded 8:
+        bin_buf_free(((slots)[b] otherwise 0))
+        b += 1
+    bin_buf_free(src)
+    t = expect(t, "the descriptor closes", (bin_close(fd) == true))
+    if (t).failures == 0:
+        log.info(("OK ioq: " + (t).checks + " checks"))
+    return (t).failures

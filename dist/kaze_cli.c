@@ -1475,6 +1475,8 @@ typedef struct {
     int sitl;
     int metal;
     int blas;
+    int bit;
+    int ioq;
 } Features;
 
 static void detect_features_merge(const char *c, Features *f) {
@@ -1486,6 +1488,8 @@ static void detect_features_merge(const char *c, Features *f) {
         strstr(c, "kz_num_workers") != NULL) f->parallel = 1;
     if (strstr(c, "kaze_metal.h") != NULL) f->metal = 1;
     if (strstr(c, "kaze_blas.h") != NULL) f->blas = 1;
+    if (strstr(c, "kaze_bitfield.h") != NULL) f->bit = 1;
+    if (strstr(c, "kaze_ioq.h") != NULL) f->ioq = 1;
 }
 
 static void detect_features(const char *c, Features *f) {
@@ -1586,13 +1590,17 @@ static int materialize_sources(const char *src_dir, Features *f, int want_sitl) 
     };
     static const char *sitl_src[] = { "kaze_mavlink.c", NULL };
     static const char *blas_src[] = { "kaze_blas.c", NULL };
-    const char **lists[4];
+    static const char *bit_src[] = { "kaze_bitfield.c", NULL };
+    static const char *ioq_src[] = { "kaze_ioq.c", NULL };
+    const char **lists[6];
     int nlists = 0;
     int i, j;
     lists[nlists++] = rt_src;
     if (f->tensor) lists[nlists++] = tensor_src;
     if (want_sitl) lists[nlists++] = sitl_src;
     if (f->blas) lists[nlists++] = blas_src;
+    if (f->bit) lists[nlists++] = bit_src;
+    if (f->ioq) lists[nlists++] = ioq_src;
     for (i = 0; i < nlists; i++) {
         for (j = 0; lists[i][j] != NULL; j++) {
             if (embedded_write(src_dir, lists[i][j]) != 0) return -1;
@@ -1681,13 +1689,15 @@ static void push_runtime_libs(StrVec *args, const char *libdir, const char *src_
         }
         if (want_sitl) argv_push_owned(args, path_join(src_dir, "kaze_mavlink.c"));
         if (features->blas) argv_push_owned(args, path_join(src_dir, "kaze_blas.c"));
+        if (features->bit) argv_push_owned(args, path_join(src_dir, "kaze_bitfield.c"));
+        if (features->ioq) argv_push_owned(args, path_join(src_dir, "kaze_ioq.c"));
         for (i = 0; rt_src[i] != NULL; i++) {
             argv_push_owned(args, path_join(src_dir, rt_src[i]));
         }
     }
     argv_push(args, "-lm");
     if (features->http) argv_push(args, "-lcurl");
-    if (features->parallel || features->tensor) argv_push(args, "-pthread");
+    if (features->parallel || features->tensor || features->ioq) argv_push(args, "-pthread");
     if (metal_requested(features, opts)) {
         argv_push(args, "-framework");
         argv_push(args, "Metal");

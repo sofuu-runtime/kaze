@@ -1,0 +1,118 @@
+# lib/bit.kaze -- packed 1-bit matrices and the AND+POPCNT kernel.
+#
+# A bitplane is `rows` rows of `cols_bits` bits. The runtime pads every row to
+# 32 bytes so the kernel can issue 128-bit NEON loads or 64-bit POPCNT without
+# a tail branch; the padding and the bits after `cols_bits` are always zero, so
+# a whole-row popcount needs no mask.
+#
+# The two kernels the model needs are:
+#
+#   bit_popcount_masked(bp, row, mask, mask_row)
+#       popcount(row & mask). One weight plane plus one source mask is what a
+#       single excitatory or inhibitory population needs.
+#
+#   bit_popcount_diff(bp, row, pos, pos_row, neg, neg_row)
+#       popcount(row & pos) - popcount(row & neg). Two masks over the SAME
+#       weight plane gives Dale's law for free: the sign lives on the source,
+#       not in a second copy of the weights.
+#
+#   use "std/bit"
+#   needs log, memory
+#
+#   action main() -> num:
+#       let bp = bit_new(4, 256)
+#       bit_set(bp, 0, 3, 1)
+#       let fired = bit_new(1, 256)
+#       bit_set(fired, 0, 3, 1)
+#       let n = bit_popcount_masked(bp, 0, fired, 0)
+#       bit_free(bp)
+#       bit_free(fired)
+#       return n
+needs memory
+# A fresh zeroed plane. Answers 0 when the geometry is invalid or memory is
+# exhausted; ask bit_error().
+action bit_new(rows: num, cols_bits: num) -> num:
+    return bitplane_new(rows, cols_bits)
+
+# View a std/bin buffer as a plane. The buffer keeps ownership; the plane must
+# be released with bit_free before the buffer is freed. `cols_bits` must fit
+# inside the buffer, and the buffer length must be a whole number of rows.
+action bit_wrap(buf: num, rows: num, cols_bits: num) -> num:
+    return bitplane_wrap(buf, rows, cols_bits)
+
+# View a region of a std/bin buffer as a plane: `off` bytes from the start.
+# This is how a zone block's weight region is wrapped without a copy.
+action bit_wrap_at(buf: num, off: num, rows: num, cols_bits: num) -> num:
+    return bitplane_wrap_at(buf, off, rows, cols_bits)
+
+action bit_free(bp: num) -> bool:
+    return bitplane_free(bp)
+
+action bit_clear(bp: num) -> bool:
+    return bitplane_clear(bp)
+
+# Set one bit. Refuses coordinates outside the declared geometry.
+action bit_set(bp: num, row: num, col: num, v: num) -> bool:
+    return bitplane_set(bp, row, col, v)
+
+# 0 or 1; out of range answers 0.
+action bit_get(bp: num, row: num, col: num) -> num:
+    return bitplane_get(bp, row, col)
+
+# Whole-row popcount.
+action bit_popcount(bp: num, row: num) -> num:
+    return bitplane_popcount(bp, row)
+
+# popcount(row & mask row).
+action bit_popcount_masked(bp: num, row: num, mask: num, mask_row: num) -> num:
+    return bitplane_popcount_masked(bp, row, mask, mask_row)
+
+# popcount(row & pos) - popcount(row & neg), one pass over the row.
+action bit_popcount_diff(bp: num, row: num, pos: num, pos_row: num, neg: num, neg_row: num) -> num:
+    return bitplane_popcount_diff(bp, row, pos, pos_row, neg, neg_row)
+
+# Batch kernels over an explicit row list: `[popcount(mask & row) for row in
+# rows]` and `[popcount(fired & pos[row]) - popcount(fired & neg[row]) ...]`.
+# One call replaces the per-row loop, and the result order matches the ids.
+# No ensure here: the batch kernel returns one value per id, but the result is
+# produced by the opaque runtime call, so the linear verifier has no
+# length-preservation rule for it. The routines stay in the dated ensure
+# baseline rather than claiming a postcondition the verifier cannot check.
+action bit_popcount_dot(mask: num, plane: num, rows: list) -> list:
+    return bitplane_popcnt_dot(mask, plane, rows)
+
+# Same opaque-result reason as bit_popcount_dot.
+action bit_popcount_diff_rows(fired: num, pos: num, neg: num, rows: list) -> list:
+    return bitplane_popcnt_diff(fired, pos, neg, rows)
+
+# Padded bytes per row; this is the stride a container stores.
+action bit_row_bytes(bp: num) -> num:
+    return bitplane_row_bytes(bp)
+
+action bit_total_bytes(bp: num) -> num:
+    return bitplane_total_bytes(bp)
+
+# Deserialize/serialize the padded byte image from/to a std/bin buffer.
+# `bit_from_bin` views the buffer without a copy; `bit_to_bin` copies the image
+# into a buffer large enough to hold it.
+action bit_load(bp: num, buf: num) -> bool:
+    return bitplane_load(bp, buf)
+
+action bit_store(bp: num, buf: num) -> bool:
+    return bitplane_store(bp, buf)
+
+action bit_from_bin(buf: num, rows: num, cols_bits: num) -> num:
+    return bitplane_wrap(buf, rows, cols_bits)
+
+action bit_to_bin(bp: num, buf: num) -> bool:
+    return bitplane_store(bp, buf)
+
+# Plan-24 spellings for the batch kernels.
+action bit_popcnt_dot(mask: num, plane: num, rows: list) -> list:
+    return bitplane_popcnt_dot(mask, plane, rows)
+
+action bit_popcnt_diff(fired: num, pos: num, neg: num, rows: list) -> list:
+    return bitplane_popcnt_diff(fired, pos, neg, rows)
+
+action bit_error() -> text:
+    return bitplane_error()

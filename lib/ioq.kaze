@@ -1,0 +1,73 @@
+# lib/ioq.kaze -- asynchronous 4 KiB block reads and writes over one descriptor.
+#
+# The queue turns NVMe latency into overlap: submit the zones the next tick will
+# need, keep computing, and wait only for the block that is actually consumed.
+# A submit never blocks; a full queue answers -1 and the caller decides whether
+# to drop the prefetch or consume a completed tag first.
+#
+#   use "std/ioq"
+#   use "std/bin"
+#   needs log, memory
+#
+#   action main() -> num:
+#       let fd = bin_open("blocks.bin", 0)
+#       let q = ioq_open(fd, 2, 16)
+#       let slot = bin_buf_new(4096)
+#       let tag = ioq_submit(q, 4096, 4096, slot)
+#       if tag >= 0:
+#           if ioq_wait(q, tag) == false:
+#               log.error(ioq_error(q))
+#       bin_buf_free(slot)
+#       ioq_close(q)
+#       bin_close(fd)
+#       return 0
+#
+# The caller owns every destination buffer and keeps it alive until the matching
+# wait has returned. `close` drains in-flight requests and joins every worker.
+needs memory
+# Open `workers` worker threads over an already-open readable descriptor.
+# `workers` is clamped to [1, 16] and `depth` to [1, 1024].
+action ioq_open(fd: num, workers: num, depth: num) -> num:
+    return ioq_queue_open(fd, workers, depth)
+
+# Submit one positioned read into `buf`. Answers a tag >= 0, or -1 when the
+# queue is full/closed. `ioq_submit_read` is the explicit spelling.
+action ioq_submit(q: num, offset: num, len: num, buf: num) -> num:
+    return ioq_queue_submit(q, offset, len, buf)
+
+action ioq_submit_read(q: num, offset: num, len: num, buf: num) -> num:
+    return ioq_queue_submit_read(q, offset, len, buf)
+
+# Submit one positioned write of the first `len` bytes of `buf`. The worker
+# reads the source before the tag completes, so keep it stable until the
+# matching wait/poll has returned. This is how a checkpoint zone is flushed
+# without stalling the compute loop.
+action ioq_submit_write(q: num, offset: num, len: num, buf: num) -> num:
+    return ioq_queue_submit_write(q, offset, len, buf)
+
+# Consume one completed tag, or -1.
+action ioq_poll(q: num) -> num:
+    return ioq_queue_poll(q)
+
+# Block until `tag` completes. Answers false for a failed or unknown tag.
+action ioq_wait(q: num, tag: num) -> bool:
+    return ioq_queue_wait(q, tag)
+
+# True when the request named by `tag` succeeded. Meaningful before the tag is
+# consumed; after `wait` the answer is already known.
+action ioq_ok(q: num, tag: num) -> bool:
+    return ioq_queue_ok(q, tag)
+
+# Completed-but-unconsumed and in-flight slot counts, for admission control.
+action ioq_ready(q: num) -> num:
+    return ioq_queue_ready(q)
+
+action ioq_inflight(q: num) -> num:
+    return ioq_queue_inflight(q)
+
+# Drain, join and free.
+action ioq_close(q: num) -> bool:
+    return ioq_queue_close(q)
+
+action ioq_error(q: num) -> text:
+    return ioq_queue_error(q)

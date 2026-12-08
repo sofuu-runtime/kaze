@@ -1,0 +1,127 @@
+use "../../lib/bit.kaze"
+use "../../lib/bin.kaze"
+# tests/stdlib/bit_test.kaze -- the Plan 24 packed bitplane layer.
+#
+# The C gate compares NEON/POPCNT/SWAR word for word. This suite proves the
+# Kaze-visible contract: geometry, bounds-safe element access, serialization
+# through std/bin without a conversion pass, the scalar masked/difference
+# kernels, and the batch list kernels returning the same answers in order.
+
+needs log, memory
+record Tally:
+    failures: number
+    checks: number
+
+action expect(t: Tally, label: text, ok: bool) -> Tally:
+    if ok:
+        return Tally(failures: (t).failures, checks: ((t).checks + 1))
+    log.info(("FAIL " + label))
+    return Tally(failures: ((t).failures + 1), checks: ((t).checks + 1))
+
+action main() -> num:
+    let t = Tally(failures: 0, checks: 0)
+    let rows = 3
+    let cols = 100
+    let bp = bit_new(rows, cols)
+    t = expect(t, "a new plane has a handle", (bp != 0))
+    t = expect(t, "a new plane is zeroed", (bit_popcount(bp, 0) == 0))
+    t = expect(t, "row_bytes is positive", (bit_row_bytes(bp) > 0))
+    t = expect(t, "row_bytes is a whole number of words", ((bit_row_bytes(bp) & 7) == 0))
+    t = expect(t, "total_bytes is rows times row_bytes", (bit_total_bytes(bp) == (rows * bit_row_bytes(bp))))
+    t = expect(t, "set accepts an in-range bit", (bit_set(bp, 0, 5, 1) == true))
+    t = expect(t, "set accepts a second row", (bit_set(bp, 1, 5, 1) == true))
+    t = expect(t, "set accepts a high column", (bit_set(bp, 1, 70, 1) == true))
+    t = expect(t, "get reads the bit back", (bit_get(bp, 1, 70) == 1))
+    t = expect(t, "get reads an unset bit as 0", (bit_get(bp, 2, 70) == 0))
+    t = expect(t, "set refuses a negative row", (bit_set(bp, (0 - 1), 0, 1) == false))
+    t = expect(t, "set refuses a column past the width", (bit_set(bp, 0, cols, 1) == false))
+    t = expect(t, "get of a bad row answers 0", (bit_get(bp, (0 - 1), 0) == 0))
+    t = expect(t, "get of a bad column answers 0", (bit_get(bp, 0, cols) == 0))
+    t = expect(t, "row 0 has one bit", (bit_popcount(bp, 0) == 1))
+    t = expect(t, "row 1 has two bits", (bit_popcount(bp, 1) == 2))
+    # A mask plane holds two fired columns; masked popcount sees the overlap.
+    let mask = bit_new(1, cols)
+    bit_set(mask, 0, 5, 1)
+    bit_set(mask, 0, 70, 1)
+    t = expect(t, "masked popcount row 0", (bit_popcount_masked(bp, 0, mask, 0) == 1))
+    t = expect(t, "masked popcount row 1", (bit_popcount_masked(bp, 1, mask, 0) == 2))
+    t = expect(t, "masked popcount row 2", (bit_popcount_masked(bp, 2, mask, 0) == 0))
+    t = expect(t, "masked popcount refuses a bad mask row", (bit_popcount_masked(bp, 0, mask, 1) == 0))
+    # pos/neg planes over the same weight plane: row 1 has pos {5}, neg {70}.
+    let pos = bit_new(rows, cols)
+    let neg = bit_new(rows, cols)
+    bit_set(pos, 0, 5, 1)
+    bit_set(pos, 1, 5, 1)
+    bit_set(neg, 1, 70, 1)
+    t = expect(t, "difference row 0", (bit_popcount_diff(bp, 0, pos, 0, neg, 0) == 1))
+    t = expect(t, "difference row 1", (bit_popcount_diff(bp, 1, pos, 1, neg, 1) == 0))
+    t = expect(t, "difference row 2", (bit_popcount_diff(bp, 2, pos, 2, neg, 2) == 0))
+    t = expect(t, "difference refuses a bad positive row", (bit_popcount_diff(bp, 0, pos, 9, neg, 0) == 0))
+    # Batch kernels answer in the requested order.
+    let ids = [0, 1, 2]
+    let dots = bit_popcount_dot(mask, bp, ids)
+    t = expect(t, "batch dot has one value per id", (len(dots) == 3))
+    t = expect(t, "batch dot row 0 matches the scalar kernel", (((dots)[0] otherwise 0) == bit_popcount_masked(bp, 0, mask, 0)))
+    t = expect(t, "batch dot row 1 matches the scalar kernel", (((dots)[1] otherwise 0) == bit_popcount_masked(bp, 1, mask, 0)))
+    t = expect(t, "batch dot row 2 matches the scalar kernel", (((dots)[2] otherwise 0) == bit_popcount_masked(bp, 2, mask, 0)))
+    let deltas = bit_popcount_diff_rows(mask, pos, neg, ids)
+    t = expect(t, "batch diff has one value per id", (len(deltas) == 3))
+    t = expect(t, "batch diff row 0", (((deltas)[0] otherwise 0) == 1))
+    t = expect(t, "batch diff row 1", (((deltas)[1] otherwise 0) == 0))
+    t = expect(t, "batch diff row 2", (((deltas)[2] otherwise 0) == 0))
+    let empty = bit_popcount_dot(mask, bp, [])
+    t = expect(t, "an empty id list answers an empty list", (len(empty) == 0))
+    # Serialization is a byte-for-byte copy through std/bin.
+    let bytes = bit_total_bytes(bp)
+    let buf = bin_buf_new(bytes)
+    t = expect(t, "store fits the padded image", (bit_store(bp, buf) == true))
+    let loaded = bit_new(rows, cols)
+    t = expect(t, "load accepts the padded image", (bit_load(loaded, buf) == true))
+    t = expect(t, "load preserves row 1 bit 70", (bit_get(loaded, 1, 70) == 1))
+    t = expect(t, "load preserves row 0 popcount", (bit_popcount(loaded, 0) == 1))
+    t = expect(t, "load clears a bit that was not in the image", (bit_get(loaded, 2, 5) == 0))
+    let small = bin_buf_new(4)
+    t = expect(t, "store refuses a short destination", (bit_store(bp, small) == false))
+    t = expect(t, "load refuses a short source", (bit_load(loaded, small) == false))
+    # Plan-24 alias spellings share the same kernels.
+    t = expect(t, "bit_popcnt_dot matches bit_popcount_dot", (((bit_popcnt_dot(mask, bp, ids))[1] otherwise 0) == ((dots)[1] otherwise 0)))
+    t = expect(t, "bit_popcnt_diff matches bit_popcount_diff_rows", (((bit_popcnt_diff(mask, pos, neg, ids))[1] otherwise 0) == ((deltas)[1] otherwise 0)))
+    t = expect(t, "bit_from_bin wraps the image", (bit_from_bin(buf, rows, cols) != 0))
+    let from_view = bit_from_bin(buf, rows, cols)
+    t = expect(t, "bit_from_bin sees the stored bits", (bit_get(from_view, 1, 70) == 1))
+    bit_free(from_view)
+    let alias_out = bin_buf_new(bytes)
+    t = expect(t, "bit_to_bin stores the image", (bit_to_bin(bp, alias_out) == true))
+    t = expect(t, "bit_to_bin keeps the row bytes", (bin_crc32c(alias_out, 0, bytes) == bin_crc32c(buf, 0, bytes)))
+    bin_buf_free(alias_out)
+    # A buffer is a plane view; wrapping does not copy.
+    let view = bit_wrap(buf, rows, cols)
+    t = expect(t, "wrap accepts an exact image", (view != 0))
+    t = expect(t, "wrap sees the stored bits", (bit_get(view, 1, 70) == 1))
+    t = expect(t, "wrap refuses a mismatched length", (bit_wrap(small, rows, cols) == 0))
+    t = expect(t, "freeing a view succeeds", (bit_free(view) == true))
+    # A region inside a larger buffer, as a container block would store it.
+    let framed = bin_buf_new((bytes + 8))
+    let at = bit_wrap_at(framed, 8, rows, cols)
+    t = expect(t, "wrap_at accepts a byte offset", (at != 0))
+    t = expect(t, "wrap_at starts from a zeroed region", (bit_get(at, 0, 0) == 0))
+    t = expect(t, "wrap_at set succeeds", (bit_set(at, 2, 9, 1) == true))
+    t = expect(t, "wrap_at sees its own write", (bit_get(at, 2, 9) == 1))
+    t = expect(t, "wrap_at refuses an unaligned offset", (bit_wrap_at(framed, 9, rows, cols) == 0))
+    bit_free(at)
+    t = expect(t, "clear zeroes the plane", (bit_clear(bp) == true))
+    t = expect(t, "clear removes every bit", (bit_popcount(bp, 1) == 0))
+    t = expect(t, "a zero-byte plane is rejected", (bit_new(0, 10) == 0))
+    t = expect(t, "the rejection has a message", (bit_error() != ""))
+    t = expect(t, "freeing the plane succeeds", (bit_free(bp) == true))
+    t = expect(t, "freeing it twice is refused", (bit_free(bp) == false))
+    bit_free(mask)
+    bit_free(pos)
+    bit_free(neg)
+    bit_free(loaded)
+    bin_buf_free(buf)
+    bin_buf_free(small)
+    bin_buf_free(framed)
+    if (t).failures == 0:
+        log.info(("OK bit: " + (t).checks + " checks"))
+    return (t).failures

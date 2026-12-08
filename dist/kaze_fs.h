@@ -58,6 +58,90 @@ bool kaze_dir_ensure(const char *path);
 /* mkdir -p for the directory part of a file path (no separator is a no-op). */
 bool kaze_dir_ensure_parent(const char *path);
 
+/* ---- Plan 24: length-tagged binary buffers ----------------------------- *
+ *
+ * A Kaze text value is NUL-terminated for the C boundary, so a file with a
+ * 0x00 byte cannot round-trip through `file_read`. These buffers carry an
+ * explicit length and never inspect the payload as a C string.
+ *
+ * `kaze_bin_buf_new` and `kaze_bin_read_alloc` own malloc memory;
+ * `kaze_bin_mmap_alloc` owns a read-only mapping. Free every handle with
+ * `kaze_bin_buf_free`, which dispatches on the ownership flag.
+ */
+typedef struct kaze_bin_buf {
+    uint8_t *data;
+    size_t len;
+    size_t cap;
+    int owns_data;
+    int mapped;
+    void *map_base;
+    size_t map_len;
+} kaze_bin_buf_t;
+
+/* Allocate a zero-filled buffer of `len` bytes; NULL on failure. */
+kaze_bin_buf_t *kaze_bin_buf_new(size_t len);
+/* Release malloc memory or unmap a mapping. Safe on NULL. */
+void kaze_bin_buf_free(kaze_bin_buf_t *buf);
+/* Copy `len` bytes from `offset`; a short source is a hard failure. */
+kaze_bin_buf_t *kaze_bin_buf_slice(const kaze_bin_buf_t *src, size_t offset,
+                                   size_t len);
+/* Read a whole file into an owned buffer; preserves 0x00 bytes. */
+kaze_bin_buf_t *kaze_bin_read_alloc(const char *path);
+/* Atomic whole-file write with the same `<path>.tmp.<pid>` contract as
+ * kaze_file_write. */
+bool kaze_bin_write_all(const char *path, const uint8_t *data, size_t len);
+/* Open a file descriptor for offset I/O. `writable` selects O_RDWR/O_RDONLY. */
+int kaze_bin_open_fd(const char *path, bool writable);
+bool kaze_bin_close_fd(int fd);
+/* Positioned read into a fresh buffer. Reads exactly `len` bytes unless EOF
+ * arrives early, in which case the returned buffer holds the bytes read and
+ * kaze_file_error() records the short read. */
+kaze_bin_buf_t *kaze_bin_pread_alloc(int fd, int64_t offset, size_t len);
+/* Positioned write of every byte; a short write is an error, never success. */
+bool kaze_bin_pwrite_all(int fd, int64_t offset, const uint8_t *data,
+                         size_t len);
+/* Positioned read into caller storage; requires the full `len` bytes. */
+bool kaze_bin_pread_into(int fd, int64_t offset, uint8_t *dst, size_t dst_len,
+                         size_t len);
+/* Explicit little-endian fixed-width access. A get answers -1 (and records an
+ * error) when the range leaves the buffer; a set answers false. */
+int64_t kaze_bin_get_u16(const kaze_bin_buf_t *buf, size_t off);
+bool kaze_bin_set_u16(kaze_bin_buf_t *buf, size_t off, uint64_t value);
+int64_t kaze_bin_get_u32(const kaze_bin_buf_t *buf, size_t off);
+bool kaze_bin_set_u32(kaze_bin_buf_t *buf, size_t off, uint64_t value);
+int64_t kaze_bin_get_i32(const kaze_bin_buf_t *buf, size_t off);
+bool kaze_bin_set_i32(kaze_bin_buf_t *buf, size_t off, int64_t value);
+/* Read-only mapping of `len` bytes at `offset`; `len == 0` maps to EOF. */
+kaze_bin_buf_t *kaze_bin_mmap_alloc(const char *path, int64_t offset,
+                                    size_t len);
+/* CRC32C (Castagnoli), bit-exact on every backend. */
+uint32_t kaze_crc32c(const uint8_t *data, size_t len);
+/* Flush a writable descriptor to stable storage. */
+bool kaze_bin_fsync(int fd);
+/* Ask the kernel not to keep this descriptor's pages in the unified cache
+ * (F_NOCACHE on macOS, posix_fadvise(DONTNEED) elsewhere). A no-op where the
+ * platform has neither. */
+bool kaze_bin_set_nocache(int fd, bool on);
+
+/* ---- Plan 24: stable numeric handles for Kaze values ------------------- *
+ *
+ * A `.kaze` program cannot hold a pointer, so `std/bin` speaks integers. The
+ * table is a process-wide fixed array: 4096 slots, handles from 1 upward, no
+ * allocation on the hot path. A handle is opaque; freeing it twice is a clean
+ * false, not a double free.
+ */
+#define KAZE_BIN_MAX_HANDLES 4096
+
+/* Register `buf` and answer a handle >= 1, or 0 when the table is full. The
+ * table owns the buffer from then on; do not free it directly. */
+int kaze_bin_handle_new(kaze_bin_buf_t *buf);
+/* Borrow the buffer, or NULL for an unknown/freed handle. */
+kaze_bin_buf_t *kaze_bin_handle_get(int handle);
+/* Free the buffer and retire the handle. */
+bool kaze_bin_handle_free(int handle);
+/* Live handles, for leak assertions in the test harness. */
+int64_t kaze_bin_handle_count(void);
+
 /* Message for the most recent failure; "" when the last call succeeded. */
 const char *kaze_file_error(void);
 

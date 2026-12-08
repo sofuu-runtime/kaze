@@ -15,7 +15,7 @@ text and wire-format modules are used by both missions and ordinary programs.
 
 These modules are self-contained (`needs:` is empty). Each has a suite under
 `tests/stdlib/`; `bash scripts/stdlib-test.sh` runs every suite in that
-directory (twenty-four today) through the C path. The format-5 bytecode writer
+directory (twenty-seven today) through the C path. The format-5 bytecode writer
 is a separate surface and is not claimed here.
 
 | Module | Provides | Notes |
@@ -74,6 +74,47 @@ returns `[ok, train_rows, test_rows, classes, means, stds]`. The whole path is
 pure `.kaze`; `scripts/phase23/phase23-gates.sh` covers capability enforcement,
 atomic-write hygiene, both numeric-text engines and an independent Python
 parity check of the split and statistics.
+
+### Binary I/O, bitplanes and the async block queue (Plan 24)
+
+| Module | Provides | Needs |
+| :--- | :--- | :--- |
+| `lib/bin.kaze` | `bin_buf_new/free/len/get/set/slice`, `bin_read_all`, `bin_write_all`, `bin_open/write/close`, `bin_pread/pread_into/pwrite`, `bin_mmap`, `bin_crc32c`, `bin_sync`, `bin_error` | `memory` |
+| `lib/bit.kaze` | `bit_new/free/wrap/wrap_at/clear`, `bit_get/set/popcount`, `bit_popcount_masked/diff`, `bit_popcount_dot/diff_rows`, `bit_store/load`, `bit_error` | `memory` |
+| `lib/ioq.kaze` | `ioq_open`, `ioq_submit/poll/wait/ok/ready/inflight`, `ioq_close`, `ioq_error` | `memory` |
+
+`lib/bin.kaze` keeps bytes in a NUL-safe buffer handle, never in a Kaze text
+value, so a 0x00 byte survives a write/read round trip and a 4 KiB model block
+costs one allocation. `bin_write_all` stages `<path>.tmp.<pid>` and renames into
+place. `bin_pread` and `bin_pwrite` require the exact length; a short transfer is
+an error, never a plausible partial block. `bin_mmap` maps a page-aligned window
+and exposes the requested byte range, so an unaligned offset works and the
+returned handle frees the mapping. `bin_crc32c` is the Castagnoli polynomial
+with a hardware path (ARMv8 CRC instructions, SSE4.2) and a bit-exact C99 table
+fallback; `"123456789"` is `0xe3069283`.
+
+`lib/bit.kaze` packs a `rows x cols` 1-bit matrix into 32-byte-aligned rows, so
+a whole-row popcount needs no tail branch. The two kernels are
+`popcount(row & mask)` and `popcount(row & pos) - popcount(row & neg)`; the
+batch forms run the same kernel over a list of row ids and return a Kaze list.
+The runtime uses NEON, AVX2/POPCNT or a bit-exact SWAR fallback, selected at
+compile time; `KAZE_BP_FORCE_SWAR=1` pins the portable path, which
+`scripts/phase24/phase24-gates.sh` compares against the native build for an
+exact 0 diff. A bitplane can be a view over a `std/bin` buffer (`bit_wrap`,
+`bit_wrap_at`) without a copy.
+
+`lib/ioq.kaze` is a bounded pthread block queue around exact `pread`: submit
+never blocks, `ioq_poll` reports a completed tag, `ioq_wait` blocks until a
+given tag finishes, and `ioq_close` drains already-queued work before joining
+the workers. A short read fails the tag instead of returning a torn block.
+
+The three suites are `tests/stdlib/bin_test.kaze`, `bit_test.kaze` and
+`ioq_test.kaze`. `scripts/phase24/phase24-gates.sh` adds a C parity harness
+(201,606 checks, native vs SWAR), an ASan/UBSan pass over every suite and the
+harnesses, a TSan stress of the queue (48 blocks x 10 rounds, every completion
+compared with the synchronous read), the `needs: memory` and fixed-arity
+checks, and a lone-binary run that resolves all three `std/` modules with no
+`dist/` or checkout.
 
 ### Encodings, time, spatial maths and vector search (Phase 17)
 

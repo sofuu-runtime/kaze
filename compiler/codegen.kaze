@@ -2220,6 +2220,111 @@ action emit_c_call(node: AstNode):
         return ("kz_bool(kaze_dir_ensure(kz_text_cstr(" + nth_arg(args, 0) + ")))")
     if name == "file_error":
         return "kz_str(kaze_file_error())"
+    # Plan 24: binary buffers, bitplanes and the async block queue.
+    if name == "bin_open_fd":
+        return ("kz_bin_open_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "bin_close_fd":
+        return ("kz_bool(kaze_bin_close_fd((int)kz_bin_i64(" + nth_arg(args, 0) + ")))")
+    if name == "bin_fsync":
+        return ("kz_bool(kaze_bin_fsync((int)kz_bin_i64(" + nth_arg(args, 0) + ")))")
+    if name == "bin_set_nocache":
+        return ("kz_bool(kaze_bin_set_nocache((int)kz_bin_i64(" + nth_arg(args, 0) + "), kz_bin_i64(" + nth_arg(args, 1) + ") != 0))")
+    if name == "bin_file_size":
+        return ("kz_bin_file_size_value(" + nth_arg(args, 0) + ")")
+    if name == "bin_read_handle":
+        return ("kz_bin_read_value(" + nth_arg(args, 0) + ")")
+    if name == "bin_write_handle":
+        return ("kz_bin_write_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "bin_mmap_handle":
+        return ("kz_bin_mmap_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ")")
+    if name == "bin_pread_handle":
+        return ("kz_bin_pread_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ")")
+    if name == "bin_pwrite_handle":
+        return ("kz_bin_pwrite_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ", " + nth_arg(args, 3) + ")")
+    if name == "bin_buffer_new":
+        return ("kz_bin_buffer_new_value(" + nth_arg(args, 0) + ")")
+    if name == "bin_buffer_free":
+        return ("kz_bin_buffer_free_value(" + nth_arg(args, 0) + ")")
+    if name == "bin_buffer_len":
+        return ("kz_bin_buffer_len_value(" + nth_arg(args, 0) + ")")
+    if name == "bin_buffer_get":
+        return ("kz_bin_buffer_get_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "bin_buffer_set":
+        return ("kz_bin_buffer_set_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ")")
+    if name == "bin_buffer_crc32c":
+        return ("kz_bin_buffer_crc_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ")")
+    if name == "bin_buffer_slice":
+        return ("kz_bin_buffer_slice_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ")")
+    if name == "bin_pread_fill":
+        return ("kz_bin_pread_fill_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ", " + nth_arg(args, 3) + ")")
+    if name == "bin_buffer_get_u16":
+        return ("kz_bin_get_u16_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "bin_buffer_set_u16":
+        return ("kz_bin_set_u16_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ")")
+    if name == "bin_buffer_get_u32":
+        return ("kz_bin_get_u32_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "bin_buffer_set_u32":
+        return ("kz_bin_set_u32_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ")")
+    if name == "bin_buffer_get_i32":
+        return ("kz_bin_get_i32_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "bin_buffer_set_i32":
+        return ("kz_bin_set_i32_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ")")
+    if name == "bin_last_error":
+        return "kz_str(kaze_file_error())"
+    if name == "bitplane_new":
+        return ("kz_bitplane_new_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "bitplane_wrap":
+        return ("kz_bitplane_wrap_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ")")
+    if name == "bitplane_wrap_at":
+        return ("kz_bitplane_wrap_at_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ", " + nth_arg(args, 3) + ")")
+    if name == "bitplane_free":
+        return ("kz_bitplane_free_value(" + nth_arg(args, 0) + ")")
+    if name == "bitplane_clear":
+        return ("kz_bitplane_clear_value(" + nth_arg(args, 0) + ")")
+    if name == "bitplane_set":
+        return ("kz_bitplane_set_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ", " + nth_arg(args, 3) + ")")
+    if name == "bitplane_get":
+        return ("kz_bitplane_get_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ")")
+    if name == "bitplane_popcount":
+        return ("kz_bitplane_popcount_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "bitplane_popcount_masked":
+        return ("kz_bitplane_masked_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ", " + nth_arg(args, 3) + ")")
+    if name == "bitplane_popcount_diff":
+        return ("kz_bitplane_diff_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ", " + nth_arg(args, 3) + ", " + nth_arg(args, 4) + ", " + nth_arg(args, 5) + ")")
+    if name == "bitplane_row_bytes":
+        return ("kz_bitplane_row_bytes_value(" + nth_arg(args, 0) + ")")
+    if name == "bitplane_total_bytes":
+        return ("kz_bitplane_total_bytes_value(" + nth_arg(args, 0) + ")")
+    if name == "bitplane_load":
+        return ("kz_bitplane_load_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "bitplane_store":
+        return ("kz_bitplane_store_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "bitplane_error":
+        return "kz_str(kaze_bitfield_error())"
+    if name == "bitplane_popcnt_dot":
+        return ("kz_bitplane_dot_list_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ")")
+    if name == "bitplane_popcnt_diff":
+        return ("kz_bitplane_diff_list_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ", " + nth_arg(args, 3) + ")")
+    if name == "ioq_queue_open":
+        return ("kz_ioq_open_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ")")
+    if (name == "ioq_queue_submit") or (name == "ioq_queue_submit_read"):
+        return ("kz_ioq_submit_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ", " + nth_arg(args, 3) + ")")
+    if name == "ioq_queue_submit_write":
+        return ("kz_ioq_submit_write_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ", " + nth_arg(args, 3) + ")")
+    if name == "ioq_queue_poll":
+        return ("kz_ioq_poll_value(" + nth_arg(args, 0) + ")")
+    if name == "ioq_queue_ready":
+        return ("kz_ioq_ready_value(" + nth_arg(args, 0) + ")")
+    if name == "ioq_queue_inflight":
+        return ("kz_ioq_inflight_value(" + nth_arg(args, 0) + ")")
+    if name == "ioq_queue_ok":
+        return ("kz_ioq_ok_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "ioq_queue_wait":
+        return ("kz_ioq_wait_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "ioq_queue_close":
+        return ("kz_ioq_close_value(" + nth_arg(args, 0) + ")")
+    if name == "ioq_queue_error":
+        return ("kz_str(kaze_ioq_error(kz_ioq_unwrap(" + nth_arg(args, 0) + ")))")
     if name == "dataset_csv_named_open":
         return ("kz_dataset_named_open_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ", " + nth_arg(args, 3) + ", " + nth_arg(args, 4) + ")")
     if name == "dataset_csv_set_scaler":
@@ -3687,6 +3792,22 @@ action program_uses_file(items) -> num:
             return 1
     return 0
 
+action tree_has_plan24_call(n: AstNode, module) -> num:
+    recursion bounded 256
+    if ((n).kind == "CALL") and (plan24_module((n).name) == module):
+        return 1
+    for c in (n).children:
+        if tree_has_plan24_call(c, module) == 1:
+            return 1
+    return 0
+
+action program_uses_plan24(items, module) -> num:
+    recursion bounded 64
+    for item in items:
+        if tree_has_plan24_call(item, module) == 1:
+            return 1
+    return 0
+
 action tree_has_parallel_call(n: AstNode) -> num:
     recursion bounded 256
     if (n).kind == "PARALLEL_FOR":
@@ -3856,6 +3977,354 @@ action get_c_fs_header():
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static KzValue kz_file_append_value(KzValue path, KzValue data) {\n"
     h += "    return kz_bool(kaze_file_append(kz_text_cstr(path), kz_text_cstr(data), kz_text_bytes(data)));\n"
+    h += "}\n"
+    return h
+
+action get_c_bin_header():
+    let h = ""
+    h += "#include \"kaze_fs.h\"\n"
+    h += "\n/* --- Plan 24 binary buffer and offset I/O bridge --- */\n"
+    h += "KZ_MAYBE_UNUSED static int64_t kz_bin_i64(KzValue v) {\n"
+    h += "    double d = (v.kind == KZ_VAL_NUM) ? v.as.number : 0.0;\n"
+    h += "    if (d != d) return 0;\n"
+    h += "    if (d >= 9223372036854775807.0) return (int64_t)9223372036854775807LL;\n"
+    h += "    if (d <= -9223372036854775807.0) return (int64_t)(-9223372036854775807LL - 1);\n"
+    h += "    return (int64_t)d;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static size_t kz_bin_size(KzValue v) {\n"
+    h += "    int64_t n = kz_bin_i64(v);\n"
+    h += "    return n > 0 ? (size_t)n : (size_t)0;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_register(kaze_bin_buf_t *b) {\n"
+    h += "    int h;\n"
+    h += "    if (b == NULL) return kz_num(0);\n"
+    h += "    h = kaze_bin_handle_new(b);\n"
+    h += "    if (h == 0) { kaze_bin_buf_free(b); return kz_num(0); }\n"
+    h += "    return kz_num((double)h);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static kaze_bin_buf_t *kz_bin_unwrap(KzValue v) {\n"
+    h += "    return kaze_bin_handle_get((int)kz_bin_i64(v));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_open_value(KzValue p, KzValue w) {\n"
+    h += "    return kz_num((double)kaze_bin_open_fd(kz_text_cstr(p), kz_bin_i64(w) != 0));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_read_value(KzValue p) {\n"
+    h += "    return kz_bin_register(kaze_bin_read_alloc(kz_text_cstr(p)));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_write_value(KzValue p, KzValue bv) {\n"
+    h += "    kaze_bin_buf_t *b = kz_bin_unwrap(bv);\n"
+    h += "    if (b == NULL) return kz_bool(0);\n"
+    h += "    return kz_bool(kaze_bin_write_all(kz_text_cstr(p), b->data, b->len));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_mmap_value(KzValue p, KzValue ov, KzValue lv) {\n"
+    h += "    int64_t off = kz_bin_i64(ov);\n"
+    h += "    if (off < 0) return kz_num(0);\n"
+    h += "    return kz_bin_register(kaze_bin_mmap_alloc(kz_text_cstr(p), off, kz_bin_size(lv)));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_pread_value(KzValue fdv, KzValue ov, KzValue lv) {\n"
+    h += "    int64_t off = kz_bin_i64(ov);\n"
+    h += "    size_t want = kz_bin_size(lv);\n"
+    h += "    kaze_bin_buf_t *b;\n"
+    h += "    if (off < 0) return kz_num(0);\n"
+    h += "    b = kaze_bin_pread_alloc((int)kz_bin_i64(fdv), off, want);\n"
+    h += "    if (b == NULL) return kz_num(0);\n"
+    h += "    if (b->len != want) { kaze_bin_buf_free(b); return kz_num(0); }\n"
+    h += "    return kz_bin_register(b);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_pwrite_value(KzValue fdv, KzValue ov, KzValue bv, KzValue lv) {\n"
+    h += "    kaze_bin_buf_t *b = kz_bin_unwrap(bv);\n"
+    h += "    int64_t off = kz_bin_i64(ov);\n"
+    h += "    int64_t len = kz_bin_i64(lv);\n"
+    h += "    if (b == NULL || off < 0 || len < 0 || (uint64_t)len > (uint64_t)b->len) return kz_bool(0);\n"
+    h += "    return kz_bool(kaze_bin_pwrite_all((int)kz_bin_i64(fdv), off, b->data, (size_t)len));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_buffer_new_value(KzValue lv) {\n"
+    h += "    return kz_bin_register(kaze_bin_buf_new(kz_bin_size(lv)));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_buffer_free_value(KzValue bv) {\n"
+    h += "    return kz_bool(kaze_bin_handle_free((int)kz_bin_i64(bv)));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_buffer_len_value(KzValue bv) {\n"
+    h += "    kaze_bin_buf_t *b = kz_bin_unwrap(bv);\n"
+    h += "    return kz_num(b != NULL ? (double)b->len : 0.0);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_buffer_get_value(KzValue bv, KzValue iv) {\n"
+    h += "    kaze_bin_buf_t *b = kz_bin_unwrap(bv);\n"
+    h += "    int64_t i = kz_bin_i64(iv);\n"
+    h += "    if (b == NULL || i < 0 || (uint64_t)i >= (uint64_t)b->len) return kz_num(-1);\n"
+    h += "    return kz_num((double)b->data[i]);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_buffer_set_value(KzValue bv, KzValue iv, KzValue vv) {\n"
+    h += "    kaze_bin_buf_t *b = kz_bin_unwrap(bv);\n"
+    h += "    int64_t i = kz_bin_i64(iv);\n"
+    h += "    int64_t v = kz_bin_i64(vv);\n"
+    h += "    if (b == NULL || i < 0 || (uint64_t)i >= (uint64_t)b->len) return kz_bool(0);\n"
+    h += "    if (v < 0 || v > 255) return kz_bool(0);\n"
+    h += "    b->data[i] = (uint8_t)v;\n"
+    h += "    return kz_bool(1);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_pread_fill_value(KzValue fdv, KzValue ov, KzValue bv, KzValue lv) {\n"
+    h += "    kaze_bin_buf_t *b = kz_bin_unwrap(bv);\n"
+    h += "    int64_t off = kz_bin_i64(ov), len = kz_bin_i64(lv);\n"
+    h += "    if (b == NULL || off < 0 || len < 0 || (uint64_t)len > (uint64_t)b->len) return kz_bool(0);\n"
+    h += "    return kz_bool(kaze_bin_pread_into((int)kz_bin_i64(fdv), off, b->data, b->len, (size_t)len));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_get_u16_value(KzValue bv, KzValue ov) {\n"
+    h += "    kaze_bin_buf_t *b = kz_bin_unwrap(bv);\n"
+    h += "    int64_t off = kz_bin_i64(ov);\n"
+    h += "    if (b == NULL || off < 0) return kz_num(-1);\n"
+    h += "    return kz_num((double)kaze_bin_get_u16(b, (size_t)off));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_set_u16_value(KzValue bv, KzValue ov, KzValue vv) {\n"
+    h += "    kaze_bin_buf_t *b = kz_bin_unwrap(bv);\n"
+    h += "    int64_t off = kz_bin_i64(ov), v = kz_bin_i64(vv);\n"
+    h += "    if (b == NULL || off < 0 || v < 0 || v > 65535) return kz_bool(0);\n"
+    h += "    return kz_bool(kaze_bin_set_u16(b, (size_t)off, (uint64_t)v));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_get_u32_value(KzValue bv, KzValue ov) {\n"
+    h += "    kaze_bin_buf_t *b = kz_bin_unwrap(bv);\n"
+    h += "    int64_t off = kz_bin_i64(ov);\n"
+    h += "    if (b == NULL || off < 0) return kz_num(-1);\n"
+    h += "    return kz_num((double)kaze_bin_get_u32(b, (size_t)off));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_set_u32_value(KzValue bv, KzValue ov, KzValue vv) {\n"
+    h += "    kaze_bin_buf_t *b = kz_bin_unwrap(bv);\n"
+    h += "    int64_t off = kz_bin_i64(ov), v = kz_bin_i64(vv);\n"
+    h += "    if (b == NULL || off < 0 || v < 0 || v > 4294967295LL) return kz_bool(0);\n"
+    h += "    return kz_bool(kaze_bin_set_u32(b, (size_t)off, (uint64_t)v));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_get_i32_value(KzValue bv, KzValue ov) {\n"
+    h += "    kaze_bin_buf_t *b = kz_bin_unwrap(bv);\n"
+    h += "    int64_t off = kz_bin_i64(ov);\n"
+    h += "    if (b == NULL || off < 0) return kz_num(-1);\n"
+    h += "    return kz_num((double)kaze_bin_get_i32(b, (size_t)off));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_set_i32_value(KzValue bv, KzValue ov, KzValue vv) {\n"
+    h += "    kaze_bin_buf_t *b = kz_bin_unwrap(bv);\n"
+    h += "    int64_t off = kz_bin_i64(ov), v = kz_bin_i64(vv);\n"
+    h += "    if (b == NULL || off < 0 || v < -2147483648LL || v > 2147483647LL) return kz_bool(0);\n"
+    h += "    return kz_bool(kaze_bin_set_i32(b, (size_t)off, v));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_buffer_slice_value(KzValue bv, KzValue ov, KzValue lv) {\n"
+    h += "    kaze_bin_buf_t *b = kz_bin_unwrap(bv);\n"
+    h += "    int64_t off = kz_bin_i64(ov);\n"
+    h += "    int64_t len = kz_bin_i64(lv);\n"
+    h += "    if (b == NULL || off < 0 || len < 0 || (uint64_t)off > (uint64_t)b->len || (uint64_t)len > (uint64_t)b->len - (uint64_t)off) return kz_num(0);\n"
+    h += "    return kz_bin_register(kaze_bin_buf_slice(b, (size_t)off, (size_t)len));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_buffer_crc_value(KzValue bv, KzValue ov, KzValue lv) {\n"
+    h += "    kaze_bin_buf_t *b = kz_bin_unwrap(bv);\n"
+    h += "    uint64_t off = (uint64_t)kz_bin_i64(ov);\n"
+    h += "    uint64_t len = (uint64_t)kz_bin_i64(lv);\n"
+    h += "    if (b == NULL || kz_bin_i64(ov) < 0 || kz_bin_i64(lv) < 0) return kz_num(0);\n"
+    h += "    if (off > (uint64_t)b->len || len > (uint64_t)b->len - off) return kz_num(0);\n"
+    h += "    return kz_num((double)kaze_crc32c(b->data + off, (size_t)len));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bin_file_size_value(KzValue p) {\n"
+    h += "    return kz_num((double)kaze_file_size(kz_text_cstr(p)));\n"
+    h += "}\n"
+    return h
+
+action get_c_bit_header():
+    let h = ""
+    h += "#include \"kaze_bitfield.h\"\n"
+    h += "#include \"kaze_fs.h\"\n"
+    h += "\n/* --- Plan 24 bitplane bridge --- */\n"
+    h += "KZ_MAYBE_UNUSED static int64_t kz_bit_i64(KzValue v) {\n"
+    h += "    double d = (v.kind == KZ_VAL_NUM) ? v.as.number : 0.0;\n"
+    h += "    if (d != d) return 0;\n"
+    h += "    if (d >= 9223372036854775807.0) return (int64_t)9223372036854775807LL;\n"
+    h += "    if (d <= -9223372036854775807.0) return (int64_t)(-9223372036854775807LL - 1);\n"
+    h += "    return (int64_t)d;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static kaze_bitplane_t *kz_bit_unwrap(KzValue v) {\n"
+    h += "    return kaze_bp_handle_get((int)kz_bit_i64(v));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bit_register(kaze_bitplane_t *bp) {\n"
+    h += "    int h;\n"
+    h += "    if (bp == NULL) return kz_num(0);\n"
+    h += "    h = kaze_bp_handle_new(bp);\n"
+    h += "    if (h == 0) { kaze_bp_free(bp); return kz_num(0); }\n"
+    h += "    return kz_num((double)h);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bitplane_new_value(KzValue rv, KzValue cv) {\n"
+    h += "    return kz_bit_register(kaze_bp_new(kz_bit_i64(rv), kz_bit_i64(cv)));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bitplane_wrap_value(KzValue bv, KzValue rv, KzValue cv) {\n"
+    h += "    kaze_bin_buf_t *b = kaze_bin_handle_get((int)kz_bit_i64(bv));\n"
+    h += "    int64_t rows = kz_bit_i64(rv);\n"
+    h += "    int64_t cols = kz_bit_i64(cv);\n"
+    h += "    int64_t need = kaze_bp_bytes_for(rows, cols);\n"
+    h += "    if (b == NULL || need <= 0 || (int64_t)b->len != need) return kz_num(0);\n"
+    h += "    if (((uintptr_t)b->data & 7u) != 0) return kz_num(0);\n"
+    h += "    return kz_bit_register(kaze_bp_wrap(rows, cols, need / (rows * 8), (uint64_t *)(void *)b->data));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bitplane_wrap_at_value(KzValue bv, KzValue ov, KzValue rv, KzValue cv) {\n"
+    h += "    kaze_bin_buf_t *b = kaze_bin_handle_get((int)kz_bit_i64(bv));\n"
+    h += "    int64_t off = kz_bit_i64(ov), rows = kz_bit_i64(rv), cols = kz_bit_i64(cv);\n"
+    h += "    int64_t need = kaze_bp_bytes_for(rows, cols);\n"
+    h += "    if (b == NULL || off < 0 || need <= 0 || (uint64_t)off > (uint64_t)b->len || (uint64_t)need > (uint64_t)b->len - (uint64_t)off) return kz_num(0);\n"
+    h += "    if (((uintptr_t)(b->data + off) & 7u) != 0) return kz_num(0);\n"
+    h += "    return kz_bit_register(kaze_bp_wrap(rows, cols, need / (rows * 8), (uint64_t *)(void *)(b->data + off)));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bitplane_free_value(KzValue bv) {\n"
+    h += "    return kz_bool(kaze_bp_handle_free((int)kz_bit_i64(bv)));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bitplane_clear_value(KzValue bv) {\n"
+    h += "    kaze_bitplane_t *bp = kz_bit_unwrap(bv);\n"
+    h += "    if (bp == NULL) return kz_bool(0);\n"
+    h += "    kaze_bp_clear(bp);\n"
+    h += "    return kz_bool(1);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bitplane_set_value(KzValue bv, KzValue rv, KzValue cv, KzValue vv) {\n"
+    h += "    kaze_bitplane_t *bp = kz_bit_unwrap(bv);\n"
+    h += "    return kz_bool(kaze_bp_set(bp, kz_bit_i64(rv), kz_bit_i64(cv), (int)kz_bit_i64(vv)));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bitplane_get_value(KzValue bv, KzValue rv, KzValue cv) {\n"
+    h += "    return kz_num((double)kaze_bp_get(kz_bit_unwrap(bv), kz_bit_i64(rv), kz_bit_i64(cv)));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bitplane_popcount_value(KzValue bv, KzValue rv) {\n"
+    h += "    return kz_num((double)kaze_bp_popcount_row(kz_bit_unwrap(bv), kz_bit_i64(rv)));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bitplane_masked_value(KzValue bv, KzValue rv, KzValue mv, KzValue mrv) {\n"
+    h += "    kaze_bitplane_t *bp = kz_bit_unwrap(bv);\n"
+    h += "    kaze_bitplane_t *m = kz_bit_unwrap(mv);\n"
+    h += "    int64_t row = kz_bit_i64(rv), mrow = kz_bit_i64(mrv);\n"
+    h += "    if (bp == NULL || m == NULL || m->words == NULL || mrow < 0 || mrow >= m->rows) return kz_num(0);\n"
+    h += "    return kz_num((double)kaze_bp_popcount_masked(bp, row, m->words + (size_t)mrow * (size_t)m->stride_u64, m->stride_u64));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bitplane_diff_value(KzValue bv, KzValue rv, KzValue pv, KzValue prv, KzValue nv, KzValue nrv) {\n"
+    h += "    kaze_bitplane_t *bp = kz_bit_unwrap(bv);\n"
+    h += "    kaze_bitplane_t *p = kz_bit_unwrap(pv);\n"
+    h += "    kaze_bitplane_t *n = kz_bit_unwrap(nv);\n"
+    h += "    int64_t row = kz_bit_i64(rv), prow = kz_bit_i64(prv), nrow = kz_bit_i64(nrv);\n"
+    h += "    if (bp == NULL || p == NULL || n == NULL || p->words == NULL || n->words == NULL) return kz_num(0);\n"
+    h += "    if (prow < 0 || prow >= p->rows || nrow < 0 || nrow >= n->rows) return kz_num(0);\n"
+    h += "    return kz_num((double)kaze_bp_popcount_diff(bp, row, p->words + (size_t)prow * (size_t)p->stride_u64, n->words + (size_t)nrow * (size_t)n->stride_u64, p->stride_u64));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bitplane_row_bytes_value(KzValue bv) {\n"
+    h += "    return kz_num((double)kaze_bp_row_bytes(kz_bit_unwrap(bv)));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bitplane_total_bytes_value(KzValue bv) {\n"
+    h += "    return kz_num((double)kaze_bp_total_bytes(kz_bit_unwrap(bv)));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bitplane_load_value(KzValue bv, KzValue fv) {\n"
+    h += "    kaze_bitplane_t *bp = kz_bit_unwrap(bv);\n"
+    h += "    kaze_bin_buf_t *b = kaze_bin_handle_get((int)kz_bit_i64(fv));\n"
+    h += "    if (bp == NULL || b == NULL) return kz_bool(0);\n"
+    h += "    return kz_bool(kaze_bp_load(bp, b->data, b->len));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bitplane_store_value(KzValue bv, KzValue fv) {\n"
+    h += "    kaze_bitplane_t *bp = kz_bit_unwrap(bv);\n"
+    h += "    kaze_bin_buf_t *b = kaze_bin_handle_get((int)kz_bit_i64(fv));\n"
+    h += "    if (bp == NULL || b == NULL) return kz_bool(0);\n"
+    h += "    return kz_bool(kaze_bp_store(bp, b->data, b->len));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bitplane_dot_list_value(KzValue mv, KzValue pv, KzValue rv) {\n"
+    h += "    kaze_bitplane_t *m = kz_bit_unwrap(mv);\n"
+    h += "    kaze_bitplane_t *p = kz_bit_unwrap(pv);\n"
+    h += "    size_t n = (rv.kind == KZ_VAL_LIST && rv.as.list != NULL) ? rv.as.list->len : 0;\n"
+    h += "    KzValue out = kz_list_new_at(\"bitplane_popcnt_dot\", n);\n"
+    h += "    size_t i;\n"
+    h += "    int32_t *ids;\n"
+    h += "    uint32_t *vals;\n"
+    h += "    if (n == 0) return out;\n"
+    h += "    if (m == NULL || p == NULL || n > 2147483647u) {\n"
+    h += "        for (i = 0; i < n; i++) out.as.list->items[i] = kz_num(0);\n"
+    h += "        out.as.list->len = n;\n"
+    h += "        return out;\n"
+    h += "    }\n"
+    h += "    ids = (int32_t *)kz_alloc(n * sizeof(int32_t));\n"
+    h += "    vals = (uint32_t *)kz_alloc(n * sizeof(uint32_t));\n"
+    h += "    for (i = 0; i < n; i++) ids[i] = (int32_t)kz_bit_i64(rv.as.list->items[i]);\n"
+    h += "    kaze_bitplane_popcnt_dot(m, p, ids, (int32_t)n, vals);\n"
+    h += "    for (i = 0; i < n; i++) out.as.list->items[i] = kz_num((double)vals[i]);\n"
+    h += "    out.as.list->len = n;\n"
+    h += "    return out;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bitplane_diff_list_value(KzValue fv, KzValue pv, KzValue nv, KzValue rv) {\n"
+    h += "    kaze_bitplane_t *f = kz_bit_unwrap(fv);\n"
+    h += "    kaze_bitplane_t *p = kz_bit_unwrap(pv);\n"
+    h += "    kaze_bitplane_t *n = kz_bit_unwrap(nv);\n"
+    h += "    size_t count = (rv.kind == KZ_VAL_LIST && rv.as.list != NULL) ? rv.as.list->len : 0;\n"
+    h += "    KzValue out = kz_list_new_at(\"bitplane_popcnt_diff\", count);\n"
+    h += "    size_t i;\n"
+    h += "    int32_t *ids;\n"
+    h += "    int64_t *vals;\n"
+    h += "    if (count == 0) return out;\n"
+    h += "    if (f == NULL || p == NULL || n == NULL || count > 2147483647u) {\n"
+    h += "        for (i = 0; i < count; i++) out.as.list->items[i] = kz_num(0);\n"
+    h += "        out.as.list->len = count;\n"
+    h += "        return out;\n"
+    h += "    }\n"
+    h += "    ids = (int32_t *)kz_alloc(count * sizeof(int32_t));\n"
+    h += "    vals = (int64_t *)kz_alloc(count * sizeof(int64_t));\n"
+    h += "    for (i = 0; i < count; i++) ids[i] = (int32_t)kz_bit_i64(rv.as.list->items[i]);\n"
+    h += "    kaze_bitplane_popcnt_diff(f, p, n, ids, (int32_t)count, vals);\n"
+    h += "    for (i = 0; i < count; i++) out.as.list->items[i] = kz_num((double)vals[i]);\n"
+    h += "    out.as.list->len = count;\n"
+    h += "    return out;\n"
+    h += "}\n"
+    return h
+
+action get_c_ioq_header():
+    let h = ""
+    h += "#include \"kaze_ioq.h\"\n"
+    h += "#include \"kaze_fs.h\"\n"
+    h += "\n/* --- Plan 24 async block queue bridge --- */\n"
+    h += "KZ_MAYBE_UNUSED static int64_t kz_ioq_i64(KzValue v) {\n"
+    h += "    double d = (v.kind == KZ_VAL_NUM) ? v.as.number : 0.0;\n"
+    h += "    if (d != d) return 0;\n"
+    h += "    if (d >= 9223372036854775807.0) return (int64_t)9223372036854775807LL;\n"
+    h += "    if (d <= -9223372036854775807.0) return (int64_t)(-9223372036854775807LL - 1);\n"
+    h += "    return (int64_t)d;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static kaze_ioq_t *kz_ioq_unwrap(KzValue v) {\n"
+    h += "    return kaze_ioq_handle_get((int)kz_ioq_i64(v));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_ioq_open_value(KzValue fdv, KzValue wv, KzValue dv) {\n"
+    h += "    kaze_ioq_t *q = kaze_ioq_open((int)kz_ioq_i64(fdv), (int)kz_ioq_i64(wv), (int)kz_ioq_i64(dv));\n"
+    h += "    int h;\n"
+    h += "    if (q == NULL) return kz_num(0);\n"
+    h += "    h = kaze_ioq_handle_new(q);\n"
+    h += "    if (h == 0) { (void)kaze_ioq_close(q); return kz_num(0); }\n"
+    h += "    return kz_num((double)h);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_ioq_submit_value(KzValue qv, KzValue ov, KzValue lv, KzValue bv) {\n"
+    h += "    kaze_ioq_t *q = kz_ioq_unwrap(qv);\n"
+    h += "    kaze_bin_buf_t *b = kaze_bin_handle_get((int)kz_ioq_i64(bv));\n"
+    h += "    int64_t off = kz_ioq_i64(ov), len = kz_ioq_i64(lv);\n"
+    h += "    if (q == NULL || b == NULL || off < 0 || len <= 0 || (uint64_t)len > (uint64_t)b->len) return kz_num(-1);\n"
+    h += "    return kz_num((double)kaze_ioq_submit(q, off, (size_t)len, b->data));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_ioq_submit_write_value(KzValue qv, KzValue ov, KzValue lv, KzValue bv) {\n"
+    h += "    kaze_ioq_t *q = kz_ioq_unwrap(qv);\n"
+    h += "    kaze_bin_buf_t *b = kaze_bin_handle_get((int)kz_ioq_i64(bv));\n"
+    h += "    int64_t off = kz_ioq_i64(ov), len = kz_ioq_i64(lv);\n"
+    h += "    if (q == NULL || b == NULL || off < 0 || len <= 0 || (uint64_t)len > (uint64_t)b->len) return kz_num(-1);\n"
+    h += "    return kz_num((double)kaze_ioq_submit_write(q, off, (size_t)len, b->data));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_ioq_poll_value(KzValue qv) {\n"
+    h += "    return kz_num((double)kaze_ioq_poll(kz_ioq_unwrap(qv)));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_ioq_wait_value(KzValue qv, KzValue tv) {\n"
+    h += "    return kz_bool(kaze_ioq_wait(kz_ioq_unwrap(qv), (int)kz_ioq_i64(tv)));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_ioq_ready_value(KzValue qv) {\n"
+    h += "    return kz_num((double)kaze_ioq_ready(kz_ioq_unwrap(qv)));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_ioq_inflight_value(KzValue qv) {\n"
+    h += "    return kz_num((double)kaze_ioq_inflight(kz_ioq_unwrap(qv)));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_ioq_ok_value(KzValue qv, KzValue tv) {\n"
+    h += "    return kz_bool(kaze_ioq_ok(kz_ioq_unwrap(qv), (int)kz_ioq_i64(tv)));\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_ioq_close_value(KzValue qv) {\n"
+    h += "    int h = (int)kz_ioq_i64(qv);\n"
+    h += "    kaze_ioq_t *q = kaze_ioq_handle_get(h);\n"
+    h += "    if (q == NULL) return kz_bool(0);\n"
+    h += "    (void)kaze_ioq_handle_free(h);\n"
+    h += "    return kz_bool(kaze_ioq_close(q));\n"
     h += "}\n"
     return h
 
@@ -5086,6 +5555,12 @@ action emit_c_program_impl(prog_in: AstNode, extras: list, want_main: num, share
         out += "\n#include \"kaze_http.h\"\n"
     if program_uses_file(items) == 1:
         out += ("\n" + get_c_fs_header())
+    if program_uses_plan24(items, 1) == 1:
+        out += ("\n" + get_c_bin_header())
+    if program_uses_plan24(items, 2) == 1:
+        out += ("\n" + get_c_bit_header())
+    if program_uses_plan24(items, 3) == 1:
+        out += ("\n" + get_c_ioq_header())
     if program_uses_parallel(items) == 1:
         out = (out + "\n" + get_c_parallel_header())
     # 1. Forward declarations. Imported public symbols are declared first so a

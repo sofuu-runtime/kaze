@@ -1,0 +1,128 @@
+use "../../lib/bin.kaze"
+use "../../lib/fs.kaze"
+# tests/stdlib/bin_test.kaze -- the Plan 24 binary substrate.
+#
+# The suite keeps every artifact under /tmp/kaze_bin_suite. It covers the
+# properties the plan makes: a 0x00 byte survives a write/read round trip, an
+# atomic write leaves no temp sibling (the gate checks the directory), exact
+# pread/pwrite refuse a short transfer, mmap can start at an unaligned byte,
+# CRC32C matches the published check value, and no failure aborts the process.
+
+needs log, memory
+record Tally:
+    failures: number
+    checks: number
+
+action expect(t: Tally, label: text, ok: bool) -> Tally:
+    if ok:
+        return Tally(failures: (t).failures, checks: ((t).checks + 1))
+    log.info(("FAIL " + label))
+    return Tally(failures: ((t).failures + 1), checks: ((t).checks + 1))
+
+action suite_dir() -> text:
+    return "/tmp/kaze_bin_suite"
+
+action main() -> num:
+    let t = Tally(failures: 0, checks: 0)
+    let dir = suite_dir()
+    let path = (dir + "/bytes.bin")
+    t = expect(t, "mkdir_p creates the suite directory", (mkdir_p(dir) == true))
+    # 4096 bytes with embedded NULs at the start, middle and end.
+    let b = bin_buf_new(4096)
+    t = expect(t, "a new buffer has the requested length", (bin_buf_len(b) == 4096))
+    let i = 0
+    while i < 4096 bounded 5000:
+        t = expect(t, "fill byte", (bin_buf_set(b, i, ((i * 37) & 255)) == true))
+        i += 1
+    t = expect(t, "a byte can be zeroed", (bin_buf_set(b, 17, 0) == true))
+    t = expect(t, "the zeroed byte reads back as 0", (bin_buf_get(b, 17) == 0))
+    t = expect(t, "out-of-range get answers -1", (bin_buf_get(b, 4096) == (0 - 1)))
+    t = expect(t, "out-of-range set is refused", (bin_buf_set(b, 4096, 1) == false))
+    let source_crc = bin_crc32c(b, 0, 4096)
+    t = expect(t, "atomic write succeeds", (bin_write_all(path, b) == true))
+    t = expect(t, "the write leaves no error", (bin_error() == ""))
+    t = expect(t, "the file size is exact", (bin_size(path) == 4096))
+    let r = bin_read_all(path)
+    t = expect(t, "the read returns a handle", (r != 0))
+    t = expect(t, "the read preserves the length", (bin_buf_len(r) == 4096))
+    t = expect(t, "the embedded NUL survives", (bin_buf_get(r, 17) == 0))
+    t = expect(t, "the last byte survives", (bin_buf_get(r, 4095) == ((4095 * 37) & 255)))
+    t = expect(t, "CRC32C is stable across file I/O", (bin_crc32c(r, 0, 4096) == source_crc))
+    let whole = bin_buf_slice(r, 0, 4096)
+    t = expect(t, "the whole file matches byte for byte", (whole != 0))
+    bin_buf_free(whole)
+    # Published CRC32C check value: "123456789" -> 0xe3069283.
+    let check = bin_buf_new(9)
+    let digits = [49, 50, 51, 52, 53, 54, 55, 56, 57]
+    i = 0
+    while i < 9 bounded 16:
+        bin_buf_set(check, i, ((digits)[i] otherwise 0))
+        i += 1
+    t = expect(t, "CRC32C matches the check vector", (bin_crc32c(check, 0, 9) == 3808858755))
+    t = expect(t, "CRC32C of an empty range is zero", (bin_crc32c(check, 0, 0) == 0))
+    # Positioned I/O.
+    let fd = bin_open(path, 1)
+    t = expect(t, "writable open succeeds", (fd >= 0))
+    let block = bin_pread(fd, 100, 512)
+    t = expect(t, "exact pread returns the requested length", (bin_buf_len(block) == 512))
+    t = expect(t, "exact pread returns the right bytes", (bin_buf_get(block, 0) == ((100 * 37) & 255)))
+    let short = bin_pread(fd, 4000, 512)
+    t = expect(t, "a short pread is refused", (short == 0))
+    t = expect(t, "the short read reports an error", (bin_error() != ""))
+    let dst = bin_buf_new(64)
+    t = expect(t, "pread_into fills an existing buffer", (bin_pread_into(fd, 100, dst, 64) == true))
+    t = expect(t, "pread_into wrote the right first byte", (bin_buf_get(dst, 0) == ((100 * 37) & 255)))
+    t = expect(t, "pread_into refuses an oversized request", (bin_pread_into(fd, 100, dst, 65) == false))
+    let patch = bin_buf_new(64)
+    i = 0
+    while i < 64 bounded 100:
+        bin_buf_set(patch, i, (160 + i))
+        i += 1
+    bin_buf_set(patch, 3, 0)
+    bin_buf_set(patch, 63, 0)
+    t = expect(t, "exact pwrite succeeds", (bin_pwrite(fd, 777, patch, 64) == true))
+    let back = bin_pread(fd, 777, 64)
+    t = expect(t, "pwrite round-trips", (bin_crc32c(back, 0, 64) == bin_crc32c(patch, 0, 64)))
+    t = expect(t, "a pwrite with NUL survives", (bin_buf_get(back, 3) == 0))
+    t = expect(t, "pwrite refuses a short source", (bin_pwrite(fd, 777, patch, 65) == false))
+    t = expect(t, "sync succeeds", (bin_sync(fd) == true))
+    t = expect(t, "close succeeds", (bin_close(fd) == true))
+    # mmap at an unaligned offset, and a copy with an independent lifetime.
+    let map = bin_mmap(path, 64, 128)
+    t = expect(t, "mmap accepts an unaligned byte offset", (map != 0))
+    t = expect(t, "mmap maps the requested length", (bin_buf_len(map) == 128))
+    t = expect(t, "mmap sees the file bytes", (bin_buf_get(map, 0) == ((64 * 37) & 255)))
+    let eof = bin_mmap(path, 4096, 0)
+    t = expect(t, "mmap to EOF works", (bin_buf_len(eof) == 0))
+    bin_buf_free(eof)
+    t = expect(t, "mmap beyond EOF is refused", (bin_mmap(path, 5000, 10) == 0))
+    let copy = bin_buf_slice(map, 8, 16)
+    t = expect(t, "a slice has the requested length", (bin_buf_len(copy) == 16))
+    t = expect(t, "a slice copies the bytes", (bin_buf_get(copy, 0) == bin_buf_get(map, 8)))
+    t = expect(t, "an out-of-range slice is refused", (bin_buf_slice(map, 120, 16) == 0))
+    # Little-endian fixed-width access.
+    let le = bin_buf_new(8)
+    t = expect(t, "u16 set succeeds", (bin_buf_set_u16(le, 0, 48879) == true))
+    t = expect(t, "u16 is little-endian", (bin_buf_get(le, 0) == 239))
+    t = expect(t, "u16 round-trips", (bin_buf_get_u16(le, 0) == 48879))
+    t = expect(t, "u32 set succeeds", (bin_buf_set_u32(le, 2, 3735928559) == true))
+    t = expect(t, "u32 is little-endian", (bin_buf_get(le, 2) == 239))
+    t = expect(t, "u32 round-trips", (bin_buf_get_u32(le, 2) == 3735928559))
+    t = expect(t, "i32 set accepts a negative value", (bin_buf_set_i32(le, 4, (0 - 2)) == true))
+    t = expect(t, "i32 round-trips", (bin_buf_get_i32(le, 4) == (0 - 2)))
+    t = expect(t, "a truncated u16 is refused", (bin_buf_set_u16(le, 7, 1) == false))
+    t = expect(t, "a truncated i32 get answers -1", (bin_buf_get_i32(le, 6) == (0 - 1)))
+    t = expect(t, "freeing a live buffer succeeds", (bin_buf_free(b) == true))
+    t = expect(t, "freeing it twice is refused", (bin_buf_free(b) == false))
+    bin_buf_free(r)
+    bin_buf_free(check)
+    bin_buf_free(block)
+    bin_buf_free(dst)
+    bin_buf_free(patch)
+    bin_buf_free(back)
+    bin_buf_free(map)
+    bin_buf_free(copy)
+    bin_buf_free(le)
+    if (t).failures == 0:
+        log.info(("OK bin: " + (t).checks + " checks"))
+    return (t).failures

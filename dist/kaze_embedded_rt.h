@@ -791,9 +791,54 @@ static const char kaze_emb_2[] =
     "ta, size_t len);\nbool kaze_file_exists(const char *path);\n/* Size in bytes, or -1 on failure. "
     "*/\nint64_t kaze_file_size(const char *path);\n/* Recursive mkdir -p. */\nbool kaze_dir_ensure(c"
     "onst char *path);\n/* mkdir -p for the directory part of a file path (no separator is a no-op). "
-    "*/\nbool kaze_dir_ensure_parent(const char *path);\n\n/* Message for the most recent failure; \""
-    "\" when the last call succeeded. */\nconst char *kaze_file_error(void);\n\n#ifdef __cplusplus\n}"
-    "\n#endif\n\n#endif /* KAZE_FS_H */\n";
+    "*/\nbool kaze_dir_ensure_parent(const char *path);\n\n/* ---- Plan 24: length-tagged binary buff"
+    "ers ----------------------------- *\n *\n * A Kaze text value is NUL-terminated for the C bounda"
+    "ry, so a file with a\n * 0x00 byte cannot round-trip through `file_read`. These buffers carry an"
+    "\n * explicit length and never inspect the payload as a C string.\n *\n * `kaze_bin_buf_new` and"
+    " `kaze_bin_read_alloc` own malloc memory;\n * `kaze_bin_mmap_alloc` owns a read-only mapping. Fr"
+    "ee every handle with\n * `kaze_bin_buf_free`, which dispatches on the ownership flag.\n */\ntype"
+    "def struct kaze_bin_buf {\n    uint8_t *data;\n    size_t len;\n    size_t cap;\n    int owns_da"
+    "ta;\n    int mapped;\n    void *map_base;\n    size_t map_len;\n} kaze_bin_buf_t;\n\n/* Allocate"
+    " a zero-filled buffer of `len` bytes; NULL on failure. */\nkaze_bin_buf_t *kaze_bin_buf_new(size"
+    "_t len);\n/* Release malloc memory or unmap a mapping. Safe on NULL. */\nvoid kaze_bin_buf_free("
+    "kaze_bin_buf_t *buf);\n/* Copy `len` bytes from `offset`; a short source is a hard failure. */\n"
+    "kaze_bin_buf_t *kaze_bin_buf_slice(const kaze_bin_buf_t *src, size_t offset,\n                  "
+    "                 size_t len);\n/* Read a whole file into an owned buffer; preserves 0x00 bytes. "
+    "*/\nkaze_bin_buf_t *kaze_bin_read_alloc(const char *path);\n/* Atomic whole-file write with the "
+    "same `<path>.tmp.<pid>` contract as\n * kaze_file_write. */\nbool kaze_bin_write_all(const char "
+    "*path, const uint8_t *data, size_t len);\n/* Open a file descriptor for offset I/O. `writable` s"
+    "elects O_RDWR/O_RDONLY. */\nint kaze_bin_open_fd(const char *path, bool writable);\nbool kaze_bi"
+    "n_close_fd(int fd);\n/* Positioned read into a fresh buffer. Reads exactly `len` bytes unless EO"
+    "F\n * arrives early, in which case the returned buffer holds the bytes read and\n * kaze_file_er"
+    "ror() records the short read. */\nkaze_bin_buf_t *kaze_bin_pread_alloc(int fd, int64_t offset, s"
+    "ize_t len);\n/* Positioned write of every byte; a short write is an error, never success. */\nbo"
+    "ol kaze_bin_pwrite_all(int fd, int64_t offset, const uint8_t *data,\n                         si"
+    "ze_t len);\n/* Positioned read into caller storage; requires the full `len` bytes. */\nbool kaze"
+    "_bin_pread_into(int fd, int64_t offset, uint8_t *dst, size_t dst_len,\n                         "
+    "size_t len);\n/* Explicit little-endian fixed-width access. A get answers -1 (and records an\n *"
+    " error) when the range leaves the buffer; a set answers false. */\nint64_t kaze_bin_get_u16(cons"
+    "t kaze_bin_buf_t *buf, size_t off);\nbool kaze_bin_set_u16(kaze_bin_buf_t *buf, size_t off, uint"
+    "64_t value);\nint64_t kaze_bin_get_u32(const kaze_bin_buf_t *buf, size_t off);\nbool kaze_bin_se"
+    "t_u32(kaze_bin_buf_t *buf, size_t off, uint64_t value);\nint64_t kaze_bin_get_i32(const kaze_bin"
+    "_buf_t *buf, size_t off);\nbool kaze_bin_set_i32(kaze_bin_buf_t *buf, size_t off, int64_t value)"
+    ";\n/* Read-only mapping of `len` bytes at `offset`; `len == 0` maps to EOF. */\nkaze_bin_buf_t *"
+    "kaze_bin_mmap_alloc(const char *path, int64_t offset,\n                                    size_"
+    "t len);\n/* CRC32C (Castagnoli), bit-exact on every backend. */\nuint32_t kaze_crc32c(const uint"
+    "8_t *data, size_t len);\n/* Flush a writable descriptor to stable storage. */\nbool kaze_bin_fsy"
+    "nc(int fd);\n/* Ask the kernel not to keep this descriptor's pages in the unified cache\n * (F_N"
+    "OCACHE on macOS, posix_fadvise(DONTNEED) elsewhere). A no-op where the\n * platform has neither."
+    " */\nbool kaze_bin_set_nocache(int fd, bool on);\n\n/* ---- Plan 24: stable numeric handles for "
+    "Kaze values ------------------- *\n *\n * A `.kaze` program cannot hold a pointer, so `std/bin` "
+    "speaks integers. The\n * table is a process-wide fixed array: 4096 slots, handles from 1 upward,"
+    " no\n * allocation on the hot path. A handle is opaque; freeing it twice is a clean\n * false, n"
+    "ot a double free.\n */\n#define KAZE_BIN_MAX_HANDLES 4096\n\n/* Register `buf` and answer a hand"
+    "le >= 1, or 0 when the table is full. The\n * table owns the buffer from then on; do not free it"
+    " directly. */\nint kaze_bin_handle_new(kaze_bin_buf_t *buf);\n/* Borrow the buffer, or NULL for "
+    "an unknown/freed handle. */\nkaze_bin_buf_t *kaze_bin_handle_get(int handle);\n/* Free the buffe"
+    "r and retire the handle. */\nbool kaze_bin_handle_free(int handle);\n/* Live handles, for leak a"
+    "ssertions in the test harness. */\nint64_t kaze_bin_handle_count(void);\n\n/* Message for the mo"
+    "st recent failure; \"\" when the last call succeeded. */\nconst char *kaze_file_error(void);\n\n"
+    "#ifdef __cplusplus\n}\n#endif\n\n#endif /* KAZE_FS_H */\n";
 
 static const char kaze_emb_3[] =
     "/* kaze_fs.c \342\200\224 see kaze_fs.h for the contract. POSIX/C99 only, no traps. */\n#include"
@@ -907,9 +952,667 @@ static const char kaze_emb_3[] =
     "   }\n    strcpy(copy, path);\n    slash = strrchr(copy, '/');\n    if (slash == NULL) {\n      "
     "  free(copy);\n        return true;\n    }\n    if (slash == copy) {\n        slash[1] = '\\0'; "
     "/* \"/name\": the root always exists */\n    } else {\n        *slash = '\\0';\n    }\n    ok = "
-    "kaze_dir_ensure(copy);\n    free(copy);\n    return ok;\n}\n";
+    "kaze_dir_ensure(copy);\n    free(copy);\n    return ok;\n}\n\n/* -------------------------------"
+    "------------------------------------------ */\n/* Plan 24: length-tagged binary buffers, offset "
+    "I/O, mmap and CRC32C         */\n/* ------------------------------------------------------------"
+    "------------- */\n\n#include <fcntl.h>\n\n#if !defined(_WIN32)\n#include <sys/mman.h>\n#endif\n\n"
+    "#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)\n#include <arm_acle.h>\n#endif\n#if def"
+    "ined(__x86_64__) && defined(__SSE4_2__)\n#include <nmmintrin.h>\n#endif\n\nstatic kaze_bin_buf_t"
+    " *fs_bin_alloc_buf(void)\n{\n    return (kaze_bin_buf_t *)calloc(1u, sizeof(kaze_bin_buf_t));\n}"
+    "\n\nkaze_bin_buf_t *kaze_bin_buf_new(size_t len)\n{\n    kaze_bin_buf_t *b;\n    fs_clear_error("
+    ");\n    if (len > KAZE_FILE_MAX_BYTES) {\n        fs_error(\"bin_buffer: %lu bytes exceeds the %"
+    "lu MiB ceiling\",\n                 (unsigned long)len,\n                 (unsigned long)(KAZE_F"
+    "ILE_MAX_BYTES / (1024u * 1024u)));\n        return NULL;\n    }\n    b = fs_bin_alloc_buf();\n  "
+    "  if (b == NULL) {\n        fs_error(\"bin_buffer: cannot allocate the handle\");\n        retur"
+    "n NULL;\n    }\n    b->data = (uint8_t *)calloc(len == 0u ? 1u : len, 1u);\n    if (b->data == N"
+    "ULL) {\n        free(b);\n        fs_error(\"bin_buffer: cannot allocate %lu bytes\", (unsigned "
+    "long)len);\n        return NULL;\n    }\n    b->len = len;\n    b->cap = len;\n    b->owns_data "
+    "= 1;\n    return b;\n}\n\nvoid kaze_bin_buf_free(kaze_bin_buf_t *b)\n{\n    if (b == NULL) {\n  "
+    "      return;\n    }\n    if (b->mapped && b->map_base != NULL && b->map_len > 0u) {\n#if !defin"
+    "ed(_WIN32)\n        (void)munmap(b->map_base, b->map_len);\n#endif\n    } else if (b->owns_data)"
+    " {\n        free(b->data);\n    }\n    free(b);\n}\n\nkaze_bin_buf_t *kaze_bin_buf_slice(const k"
+    "aze_bin_buf_t *src, size_t offset,\n                                   size_t len)\n{\n    kaze_"
+    "bin_buf_t *b;\n    fs_clear_error();\n    if (src == NULL) {\n        fs_error(\"bin_slice: NULL"
+    " buffer\");\n        return NULL;\n    }\n    if (offset > src->len || len > src->len - offset) "
+    "{\n        fs_error(\"bin_slice: [%lu, %lu) is outside a %lu byte buffer\",\n                 (u"
+    "nsigned long)offset, (unsigned long)(offset + len),\n                 (unsigned long)src->len);\n"
+    "        return NULL;\n    }\n    b = kaze_bin_buf_new(len);\n    if (b == NULL) {\n        retur"
+    "n NULL;\n    }\n    if (len != 0u) {\n        memcpy(b->data, src->data + offset, len);\n    }\n"
+    "    return b;\n}\n\nkaze_bin_buf_t *kaze_bin_read_alloc(const char *path)\n{\n    char *raw = NU"
+    "LL;\n    size_t len = 0;\n    kaze_bin_buf_t *b;\n    if (!kaze_file_read_alloc(path, &raw, &len"
+    ")) {\n        return NULL;\n    }\n    b = fs_bin_alloc_buf();\n    if (b == NULL) {\n        fr"
+    "ee(raw);\n        fs_error(\"bin_read: cannot allocate the handle\");\n        return NULL;\n   "
+    " }\n    b->data = (uint8_t *)raw;\n    b->len = len;\n    b->cap = len;\n    b->owns_data = 1;\n"
+    "    return b;\n}\n\nbool kaze_bin_write_all(const char *path, const uint8_t *data, size_t len)\n"
+    "{\n    if (data == NULL && len != 0u) {\n        fs_clear_error();\n        fs_error(\"bin_write"
+    ": NULL data with a non-zero length\");\n        return false;\n    }\n    return kaze_file_write"
+    "(path, (const char *)(data != NULL ? data : (const uint8_t *)\"\"), len);\n}\n\nint kaze_bin_ope"
+    "n_fd(const char *path, bool writable)\n{\n    int flags;\n    int fd;\n    fs_clear_error();\n  "
+    "  if (path == NULL || path[0] == '\\0') {\n        fs_error(\"bin_open: empty path\");\n        "
+    "return -1;\n    }\n    flags = writable ? (O_RDWR | O_CREAT) : O_RDONLY;\n#ifdef O_CLOEXEC\n    "
+    "flags |= O_CLOEXEC;\n#endif\n    fd = open(path, flags, 0666);\n    if (fd < 0) {\n        fs_er"
+    "ror(\"bin_open: cannot open %s: %s\", path, fs_errno_text(errno));\n    }\n    return fd;\n}\n\n"
+    "bool kaze_bin_close_fd(int fd)\n{\n    fs_clear_error();\n    if (fd < 0) {\n        fs_error(\""
+    "bin_close: invalid handle %d\", fd);\n        return false;\n    }\n    if (close(fd) != 0) {\n "
+    "       fs_error(\"bin_close: close(%d) failed: %s\", fd, fs_errno_text(errno));\n        return "
+    "false;\n    }\n    return true;\n}\n\nstatic bool fs_pread_all(int fd, int64_t offset, uint8_t *"
+    "dst, size_t len,\n                         size_t *out_read)\n{\n    size_t done = 0u;\n    *out"
+    "_read = 0u;\n    while (done < len) {\n#if defined(_WIN32)\n        long got;\n        if (_lsee"
+    "ki64(fd, (long long)(offset + (int64_t)done), SEEK_SET) < 0) {\n            return false;\n     "
+    "   }\n        got = (long)_read(fd, (char *)dst + done, (unsigned)(len - done));\n        if (go"
+    "t <= 0) {\n            break;\n        }\n        done += (size_t)got;\n#else\n        ssize_t g"
+    "ot = pread(fd, dst + done, len - done,\n                            (off_t)(offset + (int64_t)do"
+    "ne));\n        if (got < 0) {\n            if (errno == EINTR) {\n                continue;\n   "
+    "         }\n            return false;\n        }\n        if (got == 0) {\n            break;\n "
+    "       }\n        done += (size_t)got;\n#endif\n    }\n    *out_read = done;\n    return true;\n"
+    "}\n\nkaze_bin_buf_t *kaze_bin_pread_alloc(int fd, int64_t offset, size_t len)\n{\n    kaze_bin_b"
+    "uf_t *b;\n    size_t got = 0u;\n    fs_clear_error();\n    if (fd < 0 || offset < 0) {\n        "
+    "fs_error(\"bin_pread: invalid handle or offset\");\n        return NULL;\n    }\n    b = kaze_bi"
+    "n_buf_new(len);\n    if (b == NULL) {\n        return NULL;\n    }\n    if (!fs_pread_all(fd, of"
+    "fset, b->data, len, &got)) {\n        fs_error(\"bin_pread: read at %lld failed: %s\", (long lon"
+    "g)offset,\n                 fs_errno_text(errno));\n        kaze_bin_buf_free(b);\n        retur"
+    "n NULL;\n    }\n    if (got < len) {\n        fs_error(\"bin_pread: short read at %lld: %lu of %"
+    "lu bytes\",\n                 (long long)offset, (unsigned long)got, (unsigned long)len);\n    }"
+    "\n    b->len = got;\n    return b;\n}\n\nstatic bool fs_pwrite_all(int fd, int64_t offset, const"
+    " uint8_t *src,\n                          size_t len){\n    size_t done = 0u;\n    while (done <"
+    " len) {\n#if defined(_WIN32)\n        long put;\n        if (_lseeki64(fd, (long long)(offset + "
+    "(int64_t)done), SEEK_SET) < 0) {\n            return false;\n        }\n        put = (long)_wri"
+    "te(fd, (const char *)src + done, (unsigned)(len - done));\n        if (put <= 0) {\n            "
+    "return false;\n        }\n        done += (size_t)put;\n#else\n        ssize_t put = pwrite(fd, "
+    "src + done, len - done,\n                             (off_t)(offset + (int64_t)done));\n       "
+    " if (put < 0) {\n            if (errno == EINTR) {\n                continue;\n            }\n  "
+    "          return false;\n        }\n        if (put == 0) {\n            return false;\n        "
+    "}\n        done += (size_t)put;\n#endif\n    }\n    return true;\n}\n\nbool kaze_bin_pwrite_all("
+    "int fd, int64_t offset, const uint8_t *data,\n                         size_t len)\n{\n    fs_cl"
+    "ear_error();\n    if (fd < 0 || offset < 0) {\n        fs_error(\"bin_pwrite: invalid handle or "
+    "offset\");\n        return false;\n    }\n    if (data == NULL && len != 0u) {\n        fs_error"
+    "(\"bin_pwrite: NULL data with a non-zero length\");\n        return false;\n    }\n    if (!fs_p"
+    "write_all(fd, offset, data != NULL ? data : (const uint8_t *)\"\",\n                       len))"
+    " {\n        fs_error(\"bin_pwrite: write at %lld failed: %s\", (long long)offset,\n             "
+    "    fs_errno_text(errno));\n        return false;\n    }\n    return true;\n}\n\nkaze_bin_buf_t "
+    "*kaze_bin_mmap_alloc(const char *path, int64_t offset,\n                                    size"
+    "_t len)\n{\n    kaze_bin_buf_t *b;\n    fs_clear_error();\n    if (path == NULL || path[0] == '\\"
+    "0' || offset < 0) {\n        fs_error(\"bin_mmap: empty path or negative offset\");\n        ret"
+    "urn NULL;\n    }\n    if (len > KAZE_FILE_MAX_BYTES) {\n        fs_error(\"bin_mmap: %lu bytes e"
+    "xceeds the mapping ceiling\",\n                 (unsigned long)len);\n        return NULL;\n    "
+    "}\n#if defined(_WIN32)\n    {\n        /* No portable mapping in the C99 build: return an owned "
+    "copy. */\n        kaze_bin_buf_t *whole = kaze_bin_read_alloc(path);\n        if (whole == NULL)"
+    " {\n            return NULL;\n        }\n        if (offset > (int64_t)whole->len ||\n          "
+    "  len > whole->len - (size_t)offset) {\n            fs_error(\"bin_mmap: range is outside %s\", "
+    "path);\n            kaze_bin_buf_free(whole);\n            return NULL;\n        }\n        if ("
+    "len == 0u) len = whole->len - (size_t)offset;\n        b = kaze_bin_buf_slice(whole, (size_t)off"
+    "set, len);\n        kaze_bin_buf_free(whole);\n        return b;\n    }\n#else\n    {\n        i"
+    "nt fd = open(path, O_RDONLY);\n        struct stat st;\n        void *map;\n        if (fd < 0) "
+    "{\n            fs_error(\"bin_mmap: cannot open %s: %s\", path, fs_errno_text(errno));\n        "
+    "    return NULL;\n        }\n        if (fstat(fd, &st) != 0 || st.st_size < 0) {\n            f"
+    "s_error(\"bin_mmap: cannot stat %s: %s\", path, fs_errno_text(errno));\n            (void)close("
+    "fd);\n            return NULL;\n        }\n        if (offset > (int64_t)st.st_size ||\n        "
+    "    len > (size_t)((int64_t)st.st_size - offset)) {\n            fs_error(\"bin_mmap: [%lld, %ll"
+    "d) is outside %s\",\n                     (long long)offset, (long long)(offset + (int64_t)len),"
+    " path);\n            (void)close(fd);\n            return NULL;\n        }\n        if (len == 0"
+    "u) {\n            len = (size_t)((int64_t)st.st_size - offset);\n        }\n        if (len == 0"
+    "u) {\n            (void)close(fd);\n            return kaze_bin_buf_new(0u);\n        }\n       "
+    " {\n            /* mmap offset must be page aligned. Map the page containing the\n             *"
+    " requested offset and expose the requested window inside it;\n             * callers may ask for"
+    " any byte offset. */\n            long page = sysconf(_SC_PAGESIZE);\n            size_t page_si"
+    "ze = page > 0 ? (size_t)page : 4096u;\n            size_t delta = (size_t)((uint64_t)offset % (u"
+    "int64_t)page_size);\n            size_t map_len = len + delta;\n            if (map_len < len) {"
+    "\n                fs_error(\"bin_mmap: range overflows\");\n                (void)close(fd);\n  "
+    "              return NULL;\n            }\n            map = mmap(NULL, map_len, PROT_READ, MAP_"
+    "PRIVATE, fd,\n                       (off_t)(offset - (int64_t)delta));\n            (void)close"
+    "(fd);\n            if (map == MAP_FAILED) {\n                fs_error(\"bin_mmap: mmap %s failed"
+    ": %s\", path, fs_errno_text(errno));\n                return NULL;\n            }\n            b"
+    " = fs_bin_alloc_buf();\n            if (b == NULL) {\n                (void)munmap(map, map_len)"
+    ";\n                fs_error(\"bin_mmap: cannot allocate the handle\");\n                return N"
+    "ULL;\n            }\n            b->data = (uint8_t *)map + delta;\n            b->len = len;\n "
+    "           b->cap = len;\n            b->mapped = 1;\n            b->map_base = map;\n          "
+    "  b->map_len = map_len;\n            return b;\n        }\n    }\n#endif\n}\n\n#if defined(KAZE_"
+    "CRC32C_FORCE_SOFT) || \\\n    (!(defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)) && \\\n  "
+    "   !(defined(__x86_64__) && defined(__SSE4_2__)))\nstatic uint32_t fs_crc32c_table[256];\nstatic"
+    " int fs_crc32c_ready = 0;\n\nstatic void fs_crc32c_fill(void)\n{\n    uint32_t i;\n    for (i = "
+    "0u; i < 256u; i++) {\n        uint32_t c = i;\n        int k;\n        for (k = 0; k < 8; k++) {"
+    "\n            c = (c & 1u) ? (0x82f63b78u ^ (c >> 1u)) : (c >> 1u);\n        }\n        fs_crc32"
+    "c_table[i] = c;\n    }\n    fs_crc32c_ready = 1;\n}\n\n#endif\n\nuint32_t kaze_crc32c(const uint"
+    "8_t *data, size_t len)\n{\n    uint32_t crc = 0xffffffffu;\n    size_t i = 0u;\n    if (data == "
+    "NULL && len != 0u) {\n        return 0u;\n    }\n#if !defined(KAZE_CRC32C_FORCE_SOFT) && defined"
+    "(__aarch64__) && defined(__ARM_FEATURE_CRC32)\n    while (i + 8u <= len) {\n        uint64_t wor"
+    "d;\n        memcpy(&word, data + i, 8u);\n        crc = __crc32cd(crc, word);\n        i += 8u;\n"
+    "    }\n    while (i < len) {\n        crc = __crc32cb(crc, data[i]);\n        i++;\n    }\n#elif"
+    " !defined(KAZE_CRC32C_FORCE_SOFT) && defined(__x86_64__) && defined(__SSE4_2__)\n    while (i + "
+    "8u <= len) {\n        uint64_t word;\n        memcpy(&word, data + i, 8u);\n        crc = (uint3"
+    "2_t)_mm_crc32_u64((uint64_t)crc, word);\n        i += 8u;\n    }\n    while (i < len) {\n       "
+    " crc = (uint32_t)_mm_crc32_u8(crc, data[i]);\n        i++;\n    }\n#else\n    if (!fs_crc32c_rea"
+    "dy) {\n        fs_crc32c_fill();\n    }\n    while (i < len) {\n        crc = fs_crc32c_table[(c"
+    "rc ^ data[i]) & 0xffu] ^ (crc >> 8u);\n        i++;\n    }\n#endif\n    return crc ^ 0xffffffffu"
+    ";\n}\n\n/* ---- Plan 24: durable writes and the handle table ---------------------- */\n\nbool k"
+    "aze_bin_fsync(int fd)\n{\n    fs_clear_error();\n    if (fd < 0) {\n        fs_error(\"bin_sync:"
+    " invalid handle %d\", fd);\n        return false;\n    }\n#if defined(_WIN32)\n    if (_commit(f"
+    "d) != 0) {\n        fs_error(\"bin_sync: _commit(%d) failed: %s\", fd, fs_errno_text(errno));\n "
+    "       return false;\n    }\n#else\n    if (fsync(fd) != 0) {\n        fs_error(\"bin_sync: fsyn"
+    "c(%d) failed: %s\", fd, fs_errno_text(errno));\n        return false;\n    }\n#endif\n    return"
+    " true;\n}\n\nbool kaze_bin_set_nocache(int fd, bool on)\n{\n    fs_clear_error();\n    if (fd < "
+    "0) {\n        fs_error(\"bin_nocache: invalid handle %d\", fd);\n        return false;\n    }\n#"
+    "if defined(__APPLE__) && !defined(_WIN32)\n    if (fcntl(fd, F_NOCACHE, on ? 1 : 0) == -1) {\n  "
+    "      fs_error(\"bin_nocache: F_NOCACHE failed: %s\", fs_errno_text(errno));\n        return fal"
+    "se;\n    }\n    return true;\n#elif defined(POSIX_FADV_DONTNEED) && !defined(_WIN32)\n    if (!o"
+    "n) {\n        return true;\n    }\n    if (posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) != 0) {\n"
+    "        fs_error(\"bin_nocache: posix_fadvise failed\");\n        return false;\n    }\n    retu"
+    "rn true;\n#else\n    (void)on;\n    return true;\n#endif\n}\n\nstatic kaze_bin_buf_t *g_bin_hand"
+    "les[KAZE_BIN_MAX_HANDLES];\nstatic int64_t g_bin_handle_live = 0;\n\nint kaze_bin_handle_new(kaz"
+    "e_bin_buf_t *buf)\n{\n    int i;\n    fs_clear_error();\n    if (buf == NULL) {\n        fs_erro"
+    "r(\"bin_handle: NULL buffer\");\n        return 0;\n    }\n    for (i = 1; i < KAZE_BIN_MAX_HAND"
+    "LES; ++i) {\n        if (g_bin_handles[i] == NULL) {\n            g_bin_handles[i] = buf;\n     "
+    "       g_bin_handle_live += 1;\n            return i;\n        }\n    }\n    fs_error(\"bin_hand"
+    "le: the handle table (%d) is full\", KAZE_BIN_MAX_HANDLES);\n    return 0;\n}\n\nkaze_bin_buf_t "
+    "*kaze_bin_handle_get(int handle)\n{\n    fs_clear_error();\n    if (handle <= 0 || handle >= KAZ"
+    "E_BIN_MAX_HANDLES ||\n        g_bin_handles[handle] == NULL) {\n        fs_error(\"bin_handle: %"
+    "d is not a live handle\", handle);\n        return NULL;\n    }\n    return g_bin_handles[handle"
+    "];\n}\n\nbool kaze_bin_handle_free(int handle)\n{\n    fs_clear_error();\n    if (handle <= 0 ||"
+    " handle >= KAZE_BIN_MAX_HANDLES ||\n        g_bin_handles[handle] == NULL) {\n        fs_error(\""
+    "bin_handle: %d is not a live handle\", handle);\n        return false;\n    }\n    kaze_bin_buf_"
+    "free(g_bin_handles[handle]);\n    g_bin_handles[handle] = NULL;\n    g_bin_handle_live -= 1;\n  "
+    "  return true;\n}\n\nint64_t kaze_bin_handle_count(void)\n{\n    return g_bin_handle_live;\n}\n\n"
+    "bool kaze_bin_pread_into(int fd, int64_t offset, uint8_t *dst, size_t dst_len,\n                "
+    "         size_t len)\n{\n    size_t got = 0u;\n    fs_clear_error();\n    if (fd < 0 || offset <"
+    " 0 || (dst == NULL && len != 0u)) {\n        fs_error(\"bin_pread_into: invalid descriptor, offs"
+    "et or destination\");\n        return false;\n    }\n    if (len > dst_len) {\n        fs_error("
+    "\"bin_pread_into: %lu bytes do not fit in %lu\",\n                 (unsigned long)len, (unsigned"
+    " long)dst_len);\n        return false;\n    }\n    if (!fs_pread_all(fd, offset, dst, len, &got)"
+    ") {\n        fs_error(\"bin_pread_into: read at %lld failed: %s\", (long long)offset,\n         "
+    "        fs_errno_text(errno));\n        return false;\n    }\n    if (got != len) {\n        fs_"
+    "error(\"bin_pread_into: short read at %lld: %lu of %lu bytes\",\n                 (long long)off"
+    "set, (unsigned long)got, (unsigned long)len);\n        return false;\n    }\n    return true;\n}"
+    "\n\nstatic bool fs_bin_range(const kaze_bin_buf_t *b, size_t off, size_t n)\n{\n    fs_clear_err"
+    "or();\n    if (b == NULL) {\n        fs_error(\"bin_le: NULL buffer\");\n        return false;\n"
+    "    }\n    if (off > b->len || n > b->len - off) {\n        fs_error(\"bin_le: [%lu, %lu) is out"
+    "side a %lu byte buffer\",\n                 (unsigned long)off, (unsigned long)(off + n),\n     "
+    "            (unsigned long)b->len);\n        return false;\n    }\n    return true;\n}\n\nint64_"
+    "t kaze_bin_get_u16(const kaze_bin_buf_t *b, size_t off)\n{\n    if (!fs_bin_range(b, off, 2u)) {"
+    "\n        return -1;\n    }\n    return (int64_t)((uint64_t)b->data[off] |\n                    "
+    " ((uint64_t)b->data[off + 1u] << 8));\n}\n\nbool kaze_bin_set_u16(kaze_bin_buf_t *b, size_t off,"
+    " uint64_t value)\n{\n    if (!fs_bin_range(b, off, 2u)) {\n        return false;\n    }\n    b->"
+    "data[off] = (uint8_t)(value & 0xffu);\n    b->data[off + 1u] = (uint8_t)((value >> 8) & 0xffu);\n"
+    "    return true;\n}\n\nint64_t kaze_bin_get_u32(const kaze_bin_buf_t *b, size_t off)\n{\n    if "
+    "(!fs_bin_range(b, off, 4u)) {\n        return -1;\n    }\n    return (int64_t)((uint64_t)b->data"
+    "[off] |\n                     ((uint64_t)b->data[off + 1u] << 8) |\n                     ((uint6"
+    "4_t)b->data[off + 2u] << 16) |\n                     ((uint64_t)b->data[off + 3u] << 24));\n}\n\n"
+    "bool kaze_bin_set_u32(kaze_bin_buf_t *b, size_t off, uint64_t value)\n{\n    if (!fs_bin_range(b"
+    ", off, 4u)) {\n        return false;\n    }\n    b->data[off] = (uint8_t)(value & 0xffu);\n    b"
+    "->data[off + 1u] = (uint8_t)((value >> 8) & 0xffu);\n    b->data[off + 2u] = (uint8_t)((value >>"
+    " 16) & 0xffu);\n    b->data[off + 3u] = (uint8_t)((value >> 24) & 0xffu);\n    return true;\n}\n"
+    "\nint64_t kaze_bin_get_i32(const kaze_bin_buf_t *b, size_t off)\n{\n    int64_t raw = kaze_bin_g"
+    "et_u32(b, off);\n    if (raw < 0) {\n        return raw;\n    }\n    if (raw >= 0x80000000LL) {\n"
+    "        return raw - 0x100000000LL;\n    }\n    return raw;\n}\n\nbool kaze_bin_set_i32(kaze_bin"
+    "_buf_t *b, size_t off, int64_t value)\n{\n    return kaze_bin_set_u32(b, off, (uint64_t)value & "
+    "UINT64_C(0xffffffff));\n}\n";
 
 static const char kaze_emb_4[] =
+    "/* kaze_bitfield.h \342\200\224 generic uint64_t bitplane buffers and AND+POPCNT kernels.\n *\n "
+    "* Plan 24 (`docs/kaze-plan/24-BINARY-IO-MMAP-AND-BITPLANE-KERNEL.md`), workstream\n * 2. This un"
+    "it is domain-agnostic: it knows rows, columns of bits, a padded\n * stride, and 64-bit words. It"
+    " knows nothing about any model, container or\n * application name. It is the hardware layer behi"
+    "nd `std/bit`.\n *\n * Design contract:\n *   - A bitplane is `rows` rows of `cols_bits` bits. Ea"
+    "ch row occupies\n *     `stride_u64` words; the padding words and the bits after `cols_bits` in\n"
+    " *     the last word are always zero, so a whole-row popcount needs no mask.\n *   - `kaze_bp_se"
+    "t` / `kaze_bp_load` maintain that invariant. A caller that\n *     writes words directly (a mapp"
+    "ed container) must call\n *     `kaze_bp_mask_tail` once after the load.\n *   - Out-of-range re"
+    "ads answer 0 and out-of-range writes are refused; there\n *     is no undefined behaviour and no"
+    " trap.\n *   - The SIMD, the compiler builtin and the C99 SWAR paths are bit-exact by\n *     co"
+    "nstruction: all three count the same `a & b` bits, only the loop shape\n *     differs. That is "
+    "what makes the arm64 == x86_64 == CI parity gate real.\n *\n * The structure may own its words ("
+    "`owns_words != 0`) or view memory owned by\n * someone else (a `std/bin` buffer or an mmap). Fre"
+    "eing a view never frees the\n * viewed memory.\n */\n#ifndef KAZE_BITFIELD_H\n#define KAZE_BITFI"
+    "ELD_H\n\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n#ifdef __cplusplus\ne"
+    "xtern \"C\" {\n#endif\n\n/* NVMe, the OS page size and the container format all agree on this. *"
+    "/\n#define KAZE_BITFIELD_BLOCK_BYTES 4096\n\ntypedef struct kaze_bitplane {\n    int64_t rows;  "
+    "      /* logical rows                                        */\n    int64_t cols_bits;   /* log"
+    "ical bits per row                                */\n    int64_t stride_u64;  /* words per row, "
+    "including SIMD/4 KiB padding          */\n    uint64_t *words;     /* rows * stride_u64 words   "
+    "                           */\n    int owns_words;      /* 1 when this handle allocated `words` "
+    "                */\n    int words_aligned;   /* 1 when `words` came from the 4 KiB allocator    "
+    "    */\n} kaze_bitplane_t;\n\n/* Allocate a zeroed plane with a stride padded for 256-bit loads "
+    "and, when the\n * plane is large enough, for 4 KiB block alignment. NULL on failure. */\nkaze_bi"
+    "tplane_t *kaze_bp_new(int64_t rows, int64_t cols_bits);\n\n/* View caller-owned words. `stride_u"
+    "64` may be wider than the logical width.\n * The view does not own the memory. `kaze_bp_mask_tai"
+    "l` is applied. */\nkaze_bitplane_t *kaze_bp_wrap(int64_t rows, int64_t cols_bits, int64_t stride"
+    "_u64,\n                              uint64_t *words);\n\n/* Release the plane; a view leaves `w"
+    "ords` untouched. Safe on NULL. */\nvoid kaze_bp_free(kaze_bitplane_t *bp);\n\n/* Zero every logi"
+    "cal bit (padding is already zero; this keeps it so). */\nvoid kaze_bp_clear(kaze_bitplane_t *bp)"
+    ";\n\n/* Zero the bits at and after `cols_bits` in the last word of every row. Call\n * once afte"
+    "r mapping or reading a plane whose tail bytes came from a file. */\nvoid kaze_bp_mask_tail(kaze_"
+    "bitplane_t *bp);\n\n/* Geometry. `kaze_bp_row_bytes` is the padded bytes per row, which is the\n"
+    " * value a container stores: it is always a multiple of 8. */\nint64_t kaze_bp_stride_u64(const "
+    "kaze_bitplane_t *bp);\nint64_t kaze_bp_row_bytes(const kaze_bitplane_t *bp);\nint64_t kaze_bp_to"
+    "tal_bytes(const kaze_bitplane_t *bp);\n\n/* Element access. Set refuses out-of-range coordinates"
+    "; get answers 0. */\nbool kaze_bp_set(kaze_bitplane_t *bp, int64_t row, int64_t col, int bit);\n"
+    "int kaze_bp_get(const kaze_bitplane_t *bp, int64_t row, int64_t col);\n\n/* Popcount of one row."
+    " */\nint64_t kaze_bp_popcount_row(const kaze_bitplane_t *bp, int64_t row);\n\n/* Popcount of `ro"
+    "w & mask`, where `mask` is one row of `mask_stride` words.\n * This is the primitive a masked E/"
+    "I split needs: one weight plane, two masks. */\nint64_t kaze_bp_popcount_masked(const kaze_bitpl"
+    "ane_t *bp, int64_t row,\n                                const uint64_t *mask, int64_t mask_stri"
+    "de);\n\n/* `popcount(row & pos) - popcount(row & neg)` in one pass. */\nint64_t kaze_bp_popcount"
+    "_diff(const kaze_bitplane_t *bp, int64_t row,\n                              const uint64_t *pos"
+    ", const uint64_t *neg,\n                              int64_t mask_stride);\n\n/* Batch kernels "
+    "over an explicit candidate set. `mask` is one row of weights\n * (row 0); `plane` supplies one r"
+    "ow per id. `out` has `n` entries and is\n * written in order, so the caller can compare backends"
+    " element by element. */\nvoid kaze_bitplane_popcnt_dot(const kaze_bitplane_t *mask,\n           "
+    "                   const kaze_bitplane_t *plane,\n                              const int32_t *r"
+    "ow_ids, int32_t n,\n                              uint32_t *out);\n/* `fired` is one row (row 0)"
+    "; `pos`/`neg` supply one row per id. */\nvoid kaze_bitplane_popcnt_diff(const kaze_bitplane_t *f"
+    "ired,\n                               const kaze_bitplane_t *pos,\n                             "
+    "  const kaze_bitplane_t *neg,\n                               const int32_t *row_ids, int32_t n,"
+    "\n                               int64_t *out);\n\n/* Raw word kernels, used directly by the emi"
+    "tted Kaze runtime. The SWAR form\n * is always available so the parity gate can compare it with "
+    "the native path\n * in the same process; define KAZE_BP_FORCE_SWAR to compile the whole unit on\n"
+    " * the portable path. */\nint64_t kaze_popcount64(uint64_t x);\nint64_t kaze_popcount64_swar(uin"
+    "t64_t x);\nint64_t kaze_popcount_and(const uint64_t *a, const uint64_t *b, int64_t nwords);\nint"
+    "64_t kaze_popcount_diff_words(const uint64_t *a, const uint64_t *pos,\n                         "
+    "        const uint64_t *neg, int64_t nwords);\n\n/* Padded byte image size for a geometry, or -1"
+    " when it overflows. */\nint64_t kaze_bp_bytes_for(int64_t rows, int64_t cols_bits);\n\n/* Serial"
+    "ize/deserialize the padded byte image. `len` must be at least\n * kaze_bp_total_bytes; a short b"
+    "uffer is a refused, not a partial copy. */\nbool kaze_bp_store(const kaze_bitplane_t *bp, uint8_"
+    "t *dst, size_t len);\nbool kaze_bp_load(kaze_bitplane_t *bp, const uint8_t *src, size_t len);\n\n"
+    "/* A stable, human message for the last failure in this unit. */\nconst char *kaze_bitfield_erro"
+    "r(void);\n\n/* ---- opaque numeric handles -------------------------------------------- *\n *\n "
+    "* The emitted Kaze program carries an integer, never a pointer. The table is\n * process-wide an"
+    "d fixed-size; a stale or double-freed handle answers NULL /\n * false instead of touching freed "
+    "memory.\n */\n#define KAZE_BP_MAX_HANDLES 4096\n\nint kaze_bp_handle_new(kaze_bitplane_t *bp);\n"
+    "kaze_bitplane_t *kaze_bp_handle_get(int handle);\nbool kaze_bp_handle_free(int handle);\nint64_t"
+    " kaze_bp_handle_count(void);\n\n#ifdef __cplusplus\n}\n#endif\n\n#endif /* KAZE_BITFIELD_H */\n";
+
+static const char kaze_emb_5[] =
+    "/* kaze_bitfield.c \342\200\224 see kaze_bitfield.h for the contract. C99, no traps. */\n#includ"
+    "e \"kaze_bitfield.h\"\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\n#if def"
+    "ined(__aarch64__) && defined(__ARM_NEON) && !defined(KAZE_BP_FORCE_SWAR)\n#include <arm_neon.h>\n"
+    "#define KZ_BP_NEON 1\n#else\n#define KZ_BP_NEON 0\n#endif\n\n#define KZ_BP_ERROR_CAP 256\n\nstat"
+    "ic char g_bp_error[KZ_BP_ERROR_CAP];\n\nstatic void bp_clear_error(void)\n{\n    g_bp_error[0] ="
+    " '\\0';\n}\n\nstatic void bp_error(const char *msg)\n{\n    (void)snprintf(g_bp_error, sizeof g_"
+    "bp_error, \"%s\", msg);\n}\n\nconst char *kaze_bitfield_error(void)\n{\n    return g_bp_error;\n"
+    "}\n\n/* ---- word kernels ------------------------------------------------------- */\n\n/* Porta"
+    "ble SWAR popcount: no table, no builtin, deterministic on every target. */\nint64_t kaze_popcoun"
+    "t64_swar(uint64_t x)\n{\n    x = x - ((x >> 1) & UINT64_C(0x5555555555555555));\n    x = (x & UI"
+    "NT64_C(0x3333333333333333)) +\n        ((x >> 2) & UINT64_C(0x3333333333333333));\n    x = (x + "
+    "(x >> 4)) & UINT64_C(0x0F0F0F0F0F0F0F0F);\n    return (int64_t)((x * UINT64_C(0x0101010101010101"
+    ")) >> 56);\n}\n\nint64_t kaze_popcount64(uint64_t x)\n{\n#if defined(KAZE_BP_FORCE_SWAR)\n    re"
+    "turn kaze_popcount64_swar(x);\n#elif defined(__GNUC__) || defined(__clang__)\n    return (int64_"
+    "t)__builtin_popcountll(x);\n#else\n    return kaze_popcount64_swar(x);\n#endif\n}\n\n#if KZ_BP_N"
+    "EON\n/* 16 bytes per iteration. The u16 accumulator can hold 8191 words of 8 bits\n * before it "
+    "saturates, so it is folded into the scalar result every 2048\n * words; that keeps the kernel co"
+    "rrect for any width, not only zone rows. */\nstatic int64_t bp_and_neon(const uint64_t *a, const"
+    " uint64_t *b, int64_t n)\n{\n    uint16x8_t acc = vdupq_n_u16(0);\n    int64_t total = 0;\n    i"
+    "nt64_t i = 0;\n    int64_t since_fold = 0;\n\n    for (; i + 2 <= n; i += 2) {\n        uint8x16"
+    "_t va = vld1q_u8((const uint8_t *)(a + i));\n        uint8x16_t vb = vld1q_u8((const uint8_t *)("
+    "b + i));\n        uint8x16_t bits = vcntq_u8(vandq_u8(va, vb));\n        acc = vpadalq_u8(acc, b"
+    "its);\n        since_fold += 2;\n        if (since_fold >= 2048) {\n            total += (int64_"
+    "t)vaddvq_u16(acc);\n            acc = vdupq_n_u16(0);\n            since_fold = 0;\n        }\n "
+    "   }\n    total += (int64_t)vaddvq_u16(acc);\n    for (; i < n; ++i) {\n        total += kaze_po"
+    "pcount64(a[i] & b[i]);\n    }\n    return total;\n}\n\nstatic void bp_diff_neon(const uint64_t *"
+    "a, const uint64_t *p, const uint64_t *n,\n                         int64_t words, int64_t *out_p"
+    "os, int64_t *out_neg)\n{\n    uint16x8_t accp = vdupq_n_u16(0);\n    uint16x8_t accn = vdupq_n_u"
+    "16(0);\n    int64_t pos = 0;\n    int64_t neg = 0;\n    int64_t i = 0;\n    int64_t since_fold ="
+    " 0;\n\n    for (; i + 2 <= words; i += 2) {\n        uint8x16_t v = vld1q_u8((const uint8_t *)(a"
+    " + i));\n        uint8x16_t vp = vld1q_u8((const uint8_t *)(p + i));\n        uint8x16_t vn = vl"
+    "d1q_u8((const uint8_t *)(n + i));\n        accp = vpadalq_u8(accp, vcntq_u8(vandq_u8(v, vp)));\n"
+    "        accn = vpadalq_u8(accn, vcntq_u8(vandq_u8(v, vn)));\n        since_fold += 2;\n        i"
+    "f (since_fold >= 2048) {\n            pos += (int64_t)vaddvq_u16(accp);\n            neg += (int"
+    "64_t)vaddvq_u16(accn);\n            accp = vdupq_n_u16(0);\n            accn = vdupq_n_u16(0);\n"
+    "            since_fold = 0;\n        }\n    }\n    pos += (int64_t)vaddvq_u16(accp);\n    neg +="
+    " (int64_t)vaddvq_u16(accn);\n    for (; i < words; ++i) {\n        pos += kaze_popcount64(a[i] &"
+    " p[i]);\n        neg += kaze_popcount64(a[i] & n[i]);\n    }\n    *out_pos = pos;\n    *out_neg "
+    "= neg;\n}\n#endif /* KZ_BP_NEON */\n\nint64_t kaze_popcount_and(const uint64_t *a, const uint64_"
+    "t *b, int64_t nwords)\n{\n    if (nwords <= 0) {\n        return 0;\n    }\n#if KZ_BP_NEON\n    "
+    "return bp_and_neon(a, b, nwords);\n#else\n    int64_t total = 0;\n    int64_t i = 0;\n    /* Fou"
+    "r independent accumulators let the compiler schedule POPCNT back to\n     * back on x86_64; the "
+    "result is identical to the one-at-a-time form. */\n    for (; i + 4 <= nwords; i += 4) {\n      "
+    "  total += kaze_popcount64(a[i] & b[i]);\n        total += kaze_popcount64(a[i + 1] & b[i + 1]);"
+    "\n        total += kaze_popcount64(a[i + 2] & b[i + 2]);\n        total += kaze_popcount64(a[i +"
+    " 3] & b[i + 3]);\n    }\n    for (; i < nwords; ++i) {\n        total += kaze_popcount64(a[i] & "
+    "b[i]);\n    }\n    return total;\n#endif\n}\n\nint64_t kaze_popcount_diff_words(const uint64_t *"
+    "a, const uint64_t *pos,\n                                 const uint64_t *neg, int64_t nwords)\n"
+    "{\n    if (nwords <= 0) {\n        return 0;\n    }\n#if KZ_BP_NEON\n    {\n        int64_t ptot"
+    "al = 0;\n        int64_t ntotal = 0;\n        bp_diff_neon(a, pos, neg, nwords, &ptotal, &ntotal"
+    ");\n        return ptotal - ntotal;\n    }\n#else\n    int64_t ptotal = 0;\n    int64_t ntotal ="
+    " 0;\n    int64_t i = 0;\n    for (; i + 4 <= nwords; i += 4) {\n        ptotal += kaze_popcount6"
+    "4(a[i] & pos[i]);\n        ntotal += kaze_popcount64(a[i] & neg[i]);\n        ptotal += kaze_pop"
+    "count64(a[i + 1] & pos[i + 1]);\n        ntotal += kaze_popcount64(a[i + 1] & neg[i + 1]);\n    "
+    "    ptotal += kaze_popcount64(a[i + 2] & pos[i + 2]);\n        ntotal += kaze_popcount64(a[i + 2"
+    "] & neg[i + 2]);\n        ptotal += kaze_popcount64(a[i + 3] & pos[i + 3]);\n        ntotal += k"
+    "aze_popcount64(a[i + 3] & neg[i + 3]);\n    }\n    for (; i < nwords; ++i) {\n        ptotal += "
+    "kaze_popcount64(a[i] & pos[i]);\n        ntotal += kaze_popcount64(a[i] & neg[i]);\n    }\n    r"
+    "eturn ptotal - ntotal;\n#endif\n}\n\n/* ---- geometry ------------------------------------------"
+    "----------------- */\n\n/* One row is padded to 32 bytes (four words): that is the widest single"
+    " load\n * the kernels issue and it keeps every row 16-byte aligned for NEON. */\nstatic int64_t "
+    "bp_stride_for(int64_t cols_bits)\n{\n    int64_t words;\n\n    if (cols_bits <= 0) {\n        re"
+    "turn 0;\n    }\n    words = (cols_bits + 63) / 64;\n    words = (words + 3) & ~(int64_t)3;\n    "
+    "return words;\n}\n\nint64_t kaze_bp_stride_u64(const kaze_bitplane_t *bp)\n{\n    return bp != N"
+    "ULL ? bp->stride_u64 : 0;\n}\n\nint64_t kaze_bp_row_bytes(const kaze_bitplane_t *bp)\n{\n    ret"
+    "urn bp != NULL ? bp->stride_u64 * 8 : 0;\n}\n\nint64_t kaze_bp_total_bytes(const kaze_bitplane_t"
+    " *bp)\n{\n    return bp != NULL ? bp->rows * bp->stride_u64 * 8 : 0;\n}\n\nint64_t kaze_bp_bytes"
+    "_for(int64_t rows, int64_t cols_bits)\n{\n    int64_t stride;\n\n    if (rows <= 0 || cols_bits "
+    "<= 0) {\n        return -1;\n    }\n    stride = bp_stride_for(cols_bits);\n    if (stride <= 0 "
+    "|| rows > (INT64_MAX / (stride * 8))) {\n        return -1;\n    }\n    return rows * stride * 8"
+    ";\n}\n\nstatic uint64_t *bp_alloc_words(int64_t words, int *used_aligned)\n{\n    size_t bytes;\n"
+    "    void *p = NULL;\n\n    *used_aligned = 0;\n    if (words <= 0) {\n        return NULL;\n    "
+    "}\n    bytes = (size_t)words * sizeof(uint64_t);\n\n    /* A container row block that is already"
+    " 4 KiB-sized gets 4 KiB alignment,\n     * which is what O_DIRECT and mmap-backed streaming want"
+    ". Small zones stay\n     * on the ordinary heap: rounding a 128-byte row up to 4 KiB would waste"
+    "\n     * 32x the memory the format exists to save. */\n    if (bytes >= KAZE_BITFIELD_BLOCK_BYTE"
+    "S) {\n        size_t rounded = ((bytes + KAZE_BITFIELD_BLOCK_BYTES - 1u) /\n                    "
+    "      KAZE_BITFIELD_BLOCK_BYTES) *\n                         KAZE_BITFIELD_BLOCK_BYTES;\n#if def"
+    "ined(_WIN32)\n        p = _aligned_malloc(rounded, KAZE_BITFIELD_BLOCK_BYTES);\n#else\n        i"
+    "f (posix_memalign(&p, KAZE_BITFIELD_BLOCK_BYTES, rounded) != 0) {\n            p = NULL;\n      "
+    "  }\n#endif\n        if (p != NULL) {\n            memset(p, 0, rounded);\n            *used_ali"
+    "gned = 1;\n            return (uint64_t *)p;\n        }\n    }\n    p = calloc((size_t)words, si"
+    "zeof(uint64_t));\n    return (uint64_t *)p;\n}\n\nstatic void bp_release_words(uint64_t *words, "
+    "int aligned)\n{\n    if (words == NULL) {\n        return;\n    }\n#if defined(_WIN32)\n    if ("
+    "aligned) {\n        _aligned_free(words);\n        return;\n    }\n#endif\n    (void)aligned;\n "
+    "   free(words);\n}\n\nkaze_bitplane_t *kaze_bp_new(int64_t rows, int64_t cols_bits)\n{\n    kaze"
+    "_bitplane_t *bp;\n    int64_t stride;\n    int aligned = 0;\n\n    bp_clear_error();\n    if (ro"
+    "ws <= 0 || cols_bits <= 0) {\n        bp_error(\"bitplane: rows and cols_bits must be positive\""
+    ");\n        return NULL;\n    }\n    stride = bp_stride_for(cols_bits);\n    if (stride <= 0 || "
+    "rows > (INT64_MAX / stride)) {\n        bp_error(\"bitplane: geometry overflows\");\n        ret"
+    "urn NULL;\n    }\n    bp = (kaze_bitplane_t *)calloc(1, sizeof *bp);\n    if (bp == NULL) {\n   "
+    "     bp_error(\"bitplane: cannot allocate the header\");\n        return NULL;\n    }\n    bp->r"
+    "ows = rows;\n    bp->cols_bits = cols_bits;\n    bp->stride_u64 = stride;\n    bp->words = bp_al"
+    "loc_words(rows * stride, &aligned);\n    if (bp->words == NULL) {\n        free(bp);\n        bp"
+    "_error(\"bitplane: cannot allocate the words\");\n        return NULL;\n    }\n    bp->owns_word"
+    "s = 1;\n    bp->words_aligned = aligned;\n    return bp;\n}\n\nkaze_bitplane_t *kaze_bp_wrap(int"
+    "64_t rows, int64_t cols_bits, int64_t stride_u64,\n                              uint64_t *words"
+    ")\n{\n    kaze_bitplane_t *bp;\n    int64_t minimum;\n\n    bp_clear_error();\n    if (rows <= 0"
+    " || cols_bits <= 0 || words == NULL) {\n        bp_error(\"bitplane: wrap needs rows, cols_bits "
+    "and words\");\n        return NULL;\n    }\n    minimum = bp_stride_for(cols_bits);\n    if (str"
+    "ide_u64 < minimum) {\n        bp_error(\"bitplane: stride is narrower than the logical width\");"
+    "\n        return NULL;\n    }\n    bp = (kaze_bitplane_t *)calloc(1, sizeof *bp);\n    if (bp =="
+    " NULL) {\n        bp_error(\"bitplane: cannot allocate the header\");\n        return NULL;\n   "
+    " }\n    bp->rows = rows;\n    bp->cols_bits = cols_bits;\n    bp->stride_u64 = stride_u64;\n    "
+    "bp->words = words;\n    bp->owns_words = 0;\n    kaze_bp_mask_tail(bp);\n    return bp;\n}\n\nvo"
+    "id kaze_bp_free(kaze_bitplane_t *bp)\n{\n    if (bp == NULL) {\n        return;\n    }\n    if ("
+    "bp->owns_words) {\n        bp_release_words(bp->words, bp->words_aligned);\n    }\n    free(bp);"
+    "\n}\n\nvoid kaze_bp_clear(kaze_bitplane_t *bp)\n{\n    if (bp == NULL || bp->words == NULL) {\n "
+    "       return;\n    }\n    memset(bp->words, 0, (size_t)(bp->rows * bp->stride_u64 * 8));\n}\n\n"
+    "void kaze_bp_mask_tail(kaze_bitplane_t *bp)\n{\n    int64_t tail;\n    int64_t r;\n\n    if (bp "
+    "== NULL || bp->words == NULL) {\n        return;\n    }\n    tail = bp->cols_bits & 63;\n    if "
+    "(tail == 0) {\n        return;\n    }\n    {\n        uint64_t keep = (UINT64_C(1) << tail) - 1u"
+    ";\n        int64_t last_word = (bp->cols_bits - 1) / 64;\n        for (r = 0; r < bp->rows; ++r)"
+    " {\n            bp->words[r * bp->stride_u64 + last_word] &= keep;\n        }\n    }\n}\n\n/* --"
+    "-- element access ----------------------------------------------------- */\n\nbool kaze_bp_set(k"
+    "aze_bitplane_t *bp, int64_t row, int64_t col, int bit)\n{\n    int64_t word;\n    uint64_t mask;"
+    "\n\n    if (bp == NULL || bp->words == NULL) {\n        bp_error(\"bitplane: unset handle\");\n "
+    "       return false;\n    }\n    if (row < 0 || row >= bp->rows || col < 0 || col >= bp->cols_bi"
+    "ts) {\n        bp_error(\"bitplane: coordinate out of range\");\n        return false;\n    }\n "
+    "   word = col >> 6;\n    mask = UINT64_C(1) << (col & 63);\n    if (bit) {\n        bp->words[ro"
+    "w * bp->stride_u64 + word] |= mask;\n    } else {\n        bp->words[row * bp->stride_u64 + word"
+    "] &= ~mask;\n    }\n    return true;\n}\n\nint kaze_bp_get(const kaze_bitplane_t *bp, int64_t ro"
+    "w, int64_t col)\n{\n    if (bp == NULL || bp->words == NULL) {\n        return 0;\n    }\n    if"
+    " (row < 0 || row >= bp->rows || col < 0 || col >= bp->cols_bits) {\n        return 0;\n    }\n  "
+    "  return (int)((bp->words[row * bp->stride_u64 + (col >> 6)] >>\n                  (col & 63)) &"
+    " 1u);\n}\n\nint64_t kaze_bp_popcount_row(const kaze_bitplane_t *bp, int64_t row)\n{\n    int64_t"
+    " used_words;\n\n    if (bp == NULL || bp->words == NULL || row < 0 || row >= bp->rows) {\n      "
+    "  return 0;\n    }\n    used_words = (bp->cols_bits + 63) / 64;\n    return kaze_popcount_and(bp"
+    "->words + row * bp->stride_u64,\n                             bp->words + row * bp->stride_u64, "
+    "used_words);\n}\n\nint64_t kaze_bp_popcount_masked(const kaze_bitplane_t *bp, int64_t row,\n    "
+    "                            const uint64_t *mask, int64_t mask_stride)\n{\n    int64_t used_word"
+    "s;\n\n    if (bp == NULL || bp->words == NULL || mask == NULL || row < 0 ||\n        row >= bp->"
+    "rows || mask_stride <= 0) {\n        return 0;\n    }\n    used_words = (bp->cols_bits + 63) / 6"
+    "4;\n    if (mask_stride < used_words) {\n        return 0;\n    }\n    return kaze_popcount_and("
+    "bp->words + row * bp->stride_u64, mask, used_words);\n}\n\nint64_t kaze_bp_popcount_diff(const k"
+    "aze_bitplane_t *bp, int64_t row,\n                              const uint64_t *pos, const uint6"
+    "4_t *neg,\n                              int64_t mask_stride)\n{\n    int64_t used_words;\n\n   "
+    " if (bp == NULL || bp->words == NULL || pos == NULL || neg == NULL ||\n        row < 0 || row >="
+    " bp->rows || mask_stride <= 0) {\n        return 0;\n    }\n    used_words = (bp->cols_bits + 63"
+    ") / 64;\n    if (mask_stride < used_words) {\n        return 0;\n    }\n    return kaze_popcount"
+    "_diff_words(bp->words + row * bp->stride_u64, pos, neg,\n                                    use"
+    "d_words);\n}\n\n/* ---- serialization ------------------------------------------------------ */\n"
+    "\nbool kaze_bp_store(const kaze_bitplane_t *bp, uint8_t *dst, size_t len)\n{\n    size_t need;\n"
+    "\n    bp_clear_error();\n    if (bp == NULL || bp->words == NULL || dst == NULL) {\n        bp_e"
+    "rror(\"bitplane: store needs a plane and a destination\");\n        return false;\n    }\n    ne"
+    "ed = (size_t)kaze_bp_total_bytes(bp);\n    if (len < need) {\n        bp_error(\"bitplane: desti"
+    "nation is shorter than the plane\");\n        return false;\n    }\n    memcpy(dst, bp->words, n"
+    "eed);\n    return true;\n}\n\nbool kaze_bp_load(kaze_bitplane_t *bp, const uint8_t *src, size_t "
+    "len)\n{\n    size_t need;\n\n    bp_clear_error();\n    if (bp == NULL || bp->words == NULL || s"
+    "rc == NULL) {\n        bp_error(\"bitplane: load needs a plane and a source\");\n        return "
+    "false;\n    }\n    need = (size_t)kaze_bp_total_bytes(bp);\n    if (len < need) {\n        bp_er"
+    "ror(\"bitplane: source is shorter than the plane\");\n        return false;\n    }\n    memcpy(b"
+    "p->words, src, need);\n    kaze_bp_mask_tail(bp);\n    return true;\n}\n\n/* ---- opaque numeric"
+    " handles -------------------------------------------- */\n\nstatic kaze_bitplane_t *g_bp_handles"
+    "[KAZE_BP_MAX_HANDLES];\nstatic int64_t g_bp_handle_live = 0;\n\nint kaze_bp_handle_new(kaze_bitp"
+    "lane_t *bp)\n{\n    int i;\n\n    if (bp == NULL) {\n        bp_error(\"bitplane: cannot registe"
+    "r a NULL plane\");\n        return 0;\n    }\n    for (i = 1; i < KAZE_BP_MAX_HANDLES; ++i) {\n "
+    "       if (g_bp_handles[i] == NULL) {\n            g_bp_handles[i] = bp;\n            g_bp_handl"
+    "e_live += 1;\n            return i;\n        }\n    }\n    bp_error(\"bitplane: the handle table"
+    " is full\");\n    return 0;\n}\n\nkaze_bitplane_t *kaze_bp_handle_get(int handle)\n{\n    if (ha"
+    "ndle <= 0 || handle >= KAZE_BP_MAX_HANDLES ||\n        g_bp_handles[handle] == NULL) {\n        "
+    "bp_error(\"bitplane: handle is not live\");\n        return NULL;\n    }\n    return g_bp_handle"
+    "s[handle];\n}\n\nbool kaze_bp_handle_free(int handle)\n{\n    if (handle <= 0 || handle >= KAZE_"
+    "BP_MAX_HANDLES ||\n        g_bp_handles[handle] == NULL) {\n        bp_error(\"bitplane: handle "
+    "is not live\");\n        return false;\n    }\n    kaze_bp_free(g_bp_handles[handle]);\n    g_bp"
+    "_handles[handle] = NULL;\n    g_bp_handle_live -= 1;\n    return true;\n}\n\nint64_t kaze_bp_han"
+    "dle_count(void)\n{\n    return g_bp_handle_live;\n}\n\n/* ---- batch kernels over explicit row i"
+    "ds --------------------------------- */\n\nvoid kaze_bitplane_popcnt_dot(const kaze_bitplane_t *"
+    "mask,\n                              const kaze_bitplane_t *plane,\n                            "
+    "  const int32_t *row_ids, int32_t n,\n                              uint32_t *out)\n{\n    int32"
+    "_t i;\n    int64_t stride;\n    int64_t used;\n\n    if (out == NULL || n <= 0) {\n        retur"
+    "n;\n    }\n    if (mask == NULL || plane == NULL || row_ids == NULL || mask->words == NULL ||\n "
+    "       plane->words == NULL) {\n        for (i = 0; i < n; ++i) out[i] = 0u;\n        return;\n "
+    "   }\n    stride = mask->stride_u64 < plane->stride_u64 ? mask->stride_u64\n                    "
+    "                              : plane->stride_u64;\n    used = mask->cols_bits < plane->cols_bit"
+    "s ? mask->cols_bits\n                                              : plane->cols_bits;\n    used"
+    " = (used + 63) / 64;\n    if (stride > used) stride = used;\n    for (i = 0; i < n; ++i) {\n    "
+    "    int64_t r = row_ids[i];\n        if (r < 0 || r >= plane->rows) {\n            out[i] = 0u;\n"
+    "            continue;\n        }\n        out[i] = (uint32_t)kaze_popcount_and(\n            pla"
+    "ne->words + (size_t)r * (size_t)plane->stride_u64,\n            mask->words, stride);\n    }\n}\n"
+    "\nvoid kaze_bitplane_popcnt_diff(const kaze_bitplane_t *fired,\n                               c"
+    "onst kaze_bitplane_t *pos,\n                               const kaze_bitplane_t *neg,\n        "
+    "                       const int32_t *row_ids, int32_t n,\n                               int64_"
+    "t *out)\n{\n    int32_t i;\n    int64_t used;\n\n    if (out == NULL || n <= 0) {\n        retur"
+    "n;\n    }\n    if (fired == NULL || pos == NULL || neg == NULL || row_ids == NULL ||\n        fi"
+    "red->words == NULL || pos->words == NULL || neg->words == NULL) {\n        for (i = 0; i < n; ++"
+    "i) out[i] = 0;\n        return;\n    }\n    /* The row offset uses each plane's own stride; only"
+    " the number of words\n     * actually compared is shared. Reducing the offset stride to `used` w"
+    "ould\n     * read row 0's padding as row 1. */\n    used = fired->cols_bits;\n    if (pos->cols_"
+    "bits < used) used = pos->cols_bits;\n    if (neg->cols_bits < used) used = neg->cols_bits;\n    "
+    "used = (used + 63) / 64;\n    if (fired->stride_u64 < used) used = fired->stride_u64;\n    if (p"
+    "os->stride_u64 < used) used = pos->stride_u64;\n    if (neg->stride_u64 < used) used = neg->stri"
+    "de_u64;\n    for (i = 0; i < n; ++i) {\n        int64_t r = row_ids[i];\n        if (r < 0 || r "
+    ">= pos->rows || r >= neg->rows) {\n            out[i] = 0;\n            continue;\n        }\n  "
+    "      out[i] = kaze_popcount_diff_words(\n            fired->words, pos->words + (size_t)r * (si"
+    "ze_t)pos->stride_u64,\n            neg->words + (size_t)r * (size_t)neg->stride_u64, used);\n   "
+    " }\n}\n";
+
+static const char kaze_emb_6[] =
+    "/* kaze_ioq.h \342\200\224 fixed-slot asynchronous 4 KiB block I/O queue (Plan 24, ws 3).\n *\n "
+    "* A bounded pool of POSIX workers turns NVMe latency into overlap instead of a\n * stall: the ca"
+    "ller submits `(offset, len, destination)` and keeps computing;\n * a later `kaze_ioq_wait` block"
+    "s only for the block it actually needs. The\n * unit is domain-agnostic and knows nothing about "
+    "the container that uses it.\n *\n * Contract:\n *   - the caller owns every destination/source b"
+    "uffer and keeps it alive\n *     until the matching wait/poll has returned;\n *   - `submit` nev"
+    "er blocks: a full queue answers -1 and the caller decides;\n *   - `poll` consumes one completed"
+    " tag or answers -1;\n *   - `wait` consumes the named tag and is safe to call after `poll` has\n"
+    " *     already consumed it (it answers false);\n *   - `close` drains in-flight requests, joins "
+    "every worker and frees the\n *     queue; no request is left half-written.\n *\n * On a platform"
+    " without pthreads the queue refuses to open and the caller\n * falls back to synchronous `std/bi"
+    "n` positioned reads.\n */\n#ifndef KAZE_IOQ_H\n#define KAZE_IOQ_H\n\n#include <stdbool.h>\n#incl"
+    "ude <stddef.h>\n#include <stdint.h>\n\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n#define KAZ"
+    "E_IOQ_BLOCK_BYTES 4096\n#define KAZE_IOQ_MAX_WORKERS 16\n#define KAZE_IOQ_MAX_DEPTH 1024\n\ntype"
+    "def struct kaze_ioq kaze_ioq_t;\n\n/* Open a queue over an already-open, readable descriptor. `w"
+    "orkers` is clamped\n * to [1, KAZE_IOQ_MAX_WORKERS] and `depth` to [1, KAZE_IOQ_MAX_DEPTH]. */\n"
+    "kaze_ioq_t *kaze_ioq_open(int fd, int workers, int depth);\n\n/* Submit one positioned read into"
+    " `dst`. Answers a non-negative tag, or -1. */\nint kaze_ioq_submit(kaze_ioq_t *q, int64_t offset"
+    ", size_t len, void *dst);\nint kaze_ioq_submit_read(kaze_ioq_t *q, int64_t offset, size_t len, v"
+    "oid *dst);\n\n/* Submit one positioned write from `src`. The source bytes are copied by the\n * "
+    "worker before the tag completes; the caller may reuse the buffer after the\n * matching wait/pol"
+    "l, but not before. */\nint kaze_ioq_submit_write(kaze_ioq_t *q, int64_t offset, size_t len,\n   "
+    "                       const void *src);\n\n/* Consume one completed tag, or -1 when none is rea"
+    "dy. */\nint kaze_ioq_poll(kaze_ioq_t *q);\n\n/* Block until `tag` completes. Answers false for a"
+    "n unknown/consumed tag,\n * a failed read, or a closed queue. */\nbool kaze_ioq_wait(kaze_ioq_t "
+    "*q, int tag);\n\n/* True when the request named by `tag` succeeded; meaningful after wait. */\nb"
+    "ool kaze_ioq_ok(const kaze_ioq_t *q, int tag);\n\n/* Drain, join and free. Safe on NULL. */\nboo"
+    "l kaze_ioq_close(kaze_ioq_t *q);\n\n/* Number of completed-but-unconsumed slots. */\nint64_t kaz"
+    "e_ioq_ready(const kaze_ioq_t *q);\n\n/* Number of slots currently in flight (queued + running). "
+    "*/\nint64_t kaze_ioq_inflight(const kaze_ioq_t *q);\n\n/* Last failure message, \"\" when the la"
+    "st call succeeded. */\nconst char *kaze_ioq_error(const kaze_ioq_t *q);\n\n/* ---- opaque numeri"
+    "c handles -------------------------------------------- *\n *\n * A `.kaze` program holds an inte"
+    "ger. The table is process-wide and fixed;\n * closing frees the queue and retires the handle, an"
+    "d any stale handle then\n * resolves to NULL rather than a freed pointer.\n */\n#define KAZE_IOQ"
+    "_MAX_HANDLES 1024\n\nint kaze_ioq_handle_new(kaze_ioq_t *q);\nkaze_ioq_t *kaze_ioq_handle_get(in"
+    "t handle);\nbool kaze_ioq_handle_free(int handle);\nint64_t kaze_ioq_handle_count(void);\n\n#ifd"
+    "ef __cplusplus\n}\n#endif\n\n#endif /* KAZE_IOQ_H */\n";
+
+static const char kaze_emb_7[] =
+    "/* kaze_ioq.c \342\200\224 see kaze_ioq.h for the contract. POSIX/pthreads, no traps. */\n#inclu"
+    "de \"kaze_ioq.h\"\n\n#include <errno.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <stri"
+    "ng.h>\n\n#if defined(_WIN32)\n#define KZ_IOQ_POSIX 0\n#else\n#define KZ_IOQ_POSIX 1\n#include <p"
+    "thread.h>\n#include <unistd.h>\n#endif\n\n#define KZ_IOQ_ERROR_CAP 256\n\nenum {\n    KZ_IOQ_FRE"
+    "E = 0,\n    KZ_IOQ_QUEUED = 1,\n    KZ_IOQ_RUNNING = 2,\n    KZ_IOQ_DONE = 3\n};\n\ntypedef stru"
+    "ct {\n    int64_t offset;\n    size_t len;\n    uint8_t *dst;      /* read destination, or write"
+    " source */\n    int tag;\n    int state;\n    int is_write;\n    size_t got;\n    int err;\n} kz"
+    "_ioq_slot_t;\n\nstruct kaze_ioq {\n    int fd;\n    int workers;\n    int depth;\n    kz_ioq_slo"
+    "t_t *slots;\n    int next_tag;\n    int64_t ready;\n    int64_t inflight;\n    int running;\n   "
+    " char error[KZ_IOQ_ERROR_CAP];\n#if KZ_IOQ_POSIX\n    pthread_mutex_t mu;\n    pthread_cond_t wo"
+    "rk_cv;\n    pthread_cond_t done_cv;\n    pthread_t *threads;\n#endif\n};\n\nstatic void ioq_erro"
+    "r(kaze_ioq_t *q, const char *msg)\n{\n    if (q == NULL) {\n        return;\n    }\n    (void)sn"
+    "printf(q->error, sizeof q->error, \"%s\", msg);\n}\n\nconst char *kaze_ioq_error(const kaze_ioq_"
+    "t *q)\n{\n    return q != NULL ? q->error : \"ioq: null queue\";\n}\n\n#if KZ_IOQ_POSIX\nint64_t"
+    " kaze_ioq_ready(const kaze_ioq_t *q)\n{\n    int64_t n;\n    if (q == NULL) {\n        return 0;"
+    "\n    }\n    pthread_mutex_lock((pthread_mutex_t *)&q->mu);\n    n = q->ready;\n    pthread_mute"
+    "x_unlock((pthread_mutex_t *)&q->mu);\n    return n;\n}\n\nint64_t kaze_ioq_inflight(const kaze_i"
+    "oq_t *q)\n{\n    int64_t n;\n    if (q == NULL) {\n        return 0;\n    }\n    pthread_mutex_l"
+    "ock((pthread_mutex_t *)&q->mu);\n    n = q->inflight;\n    pthread_mutex_unlock((pthread_mutex_t"
+    " *)&q->mu);\n    return n;\n}\n#else\nint64_t kaze_ioq_ready(const kaze_ioq_t *q)\n{\n    return"
+    " q != NULL ? q->ready : 0;\n}\n\nint64_t kaze_ioq_inflight(const kaze_ioq_t *q)\n{\n    return q"
+    " != NULL ? q->inflight : 0;\n}\n#endif\n\n#if KZ_IOQ_POSIX\n\n/* Reads exactly `len` bytes unles"
+    "s the file ends first. A short read is a\n * recorded error, never silent success: a partially l"
+    "oaded zone would produce\n * plausible-but-wrong predictions, which is worse than refusing. */\n"
+    "static int ioq_pread_full(int fd, int64_t off, uint8_t *dst, size_t len,\n                      "
+    "    size_t *out_got)\n{\n    size_t done = 0;\n\n    *out_got = 0;\n    while (done < len) {\n  "
+    "      ssize_t n;\n        do {\n            n = pread(fd, dst + done, len - done, (off_t)(off + "
+    "(int64_t)done));\n        } while (n < 0 && errno == EINTR);\n        if (n < 0) {\n            "
+    "return errno != 0 ? errno : EIO;\n        }\n        if (n == 0) {\n            *out_got = done;"
+    "\n            return EIO;\n        }\n        done += (size_t)n;\n    }\n    *out_got = done;\n "
+    "   return 0;\n}\n\n/* Writes exactly `len` bytes. A short write is a recorded error: a truncated"
+    "\n * checkpoint that reported success would reopen as a corrupt model. */\nstatic int ioq_pwrite"
+    "_full(int fd, int64_t off, const uint8_t *src, size_t len,\n                           size_t *o"
+    "ut_got)\n{\n    size_t done = 0;\n\n    *out_got = 0;\n    while (done < len) {\n        ssize_t"
+    " n;\n        do {\n            n = pwrite(fd, src + done, len - done, (off_t)(off + (int64_t)don"
+    "e));\n        } while (n < 0 && errno == EINTR);\n        if (n <= 0) {\n            return n < "
+    "0 ? (errno != 0 ? errno : EIO) : EIO;\n        }\n        done += (size_t)n;\n    }\n    *out_go"
+    "t = done;\n    return 0;\n}\n\nstatic int ioq_find_queued(kaze_ioq_t *q)\n{\n    int i;\n    for"
+    " (i = 0; i < q->depth; ++i) {\n        if (q->slots[i].state == KZ_IOQ_QUEUED) {\n            re"
+    "turn i;\n        }\n    }\n    return -1;\n}\n\nstatic int ioq_find_tag(const kaze_ioq_t *q, int"
+    " tag)\n{\n    int i;\n    for (i = 0; i < q->depth; ++i) {\n        if (q->slots[i].state != KZ_"
+    "IOQ_FREE && q->slots[i].tag == tag) {\n            return i;\n        }\n    }\n    return -1;\n"
+    "}\n\nstatic void *ioq_worker(void *arg)\n{\n    kaze_ioq_t *q = (kaze_ioq_t *)arg;\n\n    for (;"
+    ";) {\n        int idx;\n        int64_t off;\n        size_t len;\n        uint8_t *dst;\n      "
+    "  int is_write;\n        size_t got = 0;\n        int err;\n\n        pthread_mutex_lock(&q->mu)"
+    ";\n        /* On close the queue stops accepting submissions but still drains\n         * everyt"
+    "hing already queued: join only returns after every submitted\n         * block has been read or "
+    "has failed, so no caller-visible work is\n         * silently dropped. */\n        for (;;) {\n "
+    "           idx = ioq_find_queued(q);\n            if (idx >= 0) {\n                break;\n     "
+    "       }\n            if (q->running == 0) {\n                pthread_mutex_unlock(&q->mu);\n   "
+    "             return NULL;\n            }\n            pthread_cond_wait(&q->work_cv, &q->mu);\n "
+    "       }\n        q->slots[idx].state = KZ_IOQ_RUNNING;\n        off = q->slots[idx].offset;\n  "
+    "      len = q->slots[idx].len;\n        dst = q->slots[idx].dst;\n        is_write = q->slots[id"
+    "x].is_write;\n        pthread_mutex_unlock(&q->mu);\n\n        if (is_write) {\n            err "
+    "= ioq_pwrite_full(q->fd, off, dst, len, &got);\n        } else {\n            err = ioq_pread_fu"
+    "ll(q->fd, off, dst, len, &got);\n        }\n\n        pthread_mutex_lock(&q->mu);\n        q->sl"
+    "ots[idx].got = got;\n        q->slots[idx].err = err;\n        q->slots[idx].state = KZ_IOQ_DONE"
+    ";\n        q->ready += 1;\n        q->inflight -= 1;\n        if (err != 0) {\n            ioq_e"
+    "rror(q, is_write ? \"ioq: positioned write failed\"\n                                  : \"ioq: "
+    "positioned read failed\");\n        }\n        pthread_cond_broadcast(&q->done_cv);\n        pth"
+    "read_mutex_unlock(&q->mu);\n    }\n    return NULL;\n}\n\nkaze_ioq_t *kaze_ioq_open(int fd, int "
+    "workers, int depth)\n{\n    kaze_ioq_t *q;\n    int i;\n\n    if (fd < 0) {\n        return NULL"
+    ";\n    }\n    if (workers < 1) {\n        workers = 1;\n    }\n    if (workers > KAZE_IOQ_MAX_WO"
+    "RKERS) {\n        workers = KAZE_IOQ_MAX_WORKERS;\n    }\n    if (depth < 1) {\n        depth = "
+    "1;\n    }\n    if (depth > KAZE_IOQ_MAX_DEPTH) {\n        depth = KAZE_IOQ_MAX_DEPTH;\n    }\n  "
+    "  q = (kaze_ioq_t *)calloc(1, sizeof *q);\n    if (q == NULL) {\n        return NULL;\n    }\n  "
+    "  q->fd = fd;\n    q->workers = workers;\n    q->depth = depth;\n    q->next_tag = 1;\n    q->ru"
+    "nning = 1;\n    q->slots = (kz_ioq_slot_t *)calloc((size_t)depth, sizeof *q->slots);\n    q->thr"
+    "eads = (pthread_t *)calloc((size_t)workers, sizeof *q->threads);\n    if (q->slots == NULL || q-"
+    ">threads == NULL) {\n        free(q->slots);\n        free(q->threads);\n        free(q);\n     "
+    "   return NULL;\n    }\n    if (pthread_mutex_init(&q->mu, NULL) != 0) {\n        free(q->slots)"
+    ";\n        free(q->threads);\n        free(q);\n        return NULL;\n    }\n    if (pthread_con"
+    "d_init(&q->work_cv, NULL) != 0) {\n        pthread_mutex_destroy(&q->mu);\n        free(q->slots"
+    ");\n        free(q->threads);\n        free(q);\n        return NULL;\n    }\n    if (pthread_co"
+    "nd_init(&q->done_cv, NULL) != 0) {\n        pthread_cond_destroy(&q->work_cv);\n        pthread_"
+    "mutex_destroy(&q->mu);\n        free(q->slots);\n        free(q->threads);\n        free(q);\n  "
+    "      return NULL;\n    }\n    for (i = 0; i < workers; ++i) {\n        if (pthread_create(&q->t"
+    "hreads[i], NULL, ioq_worker, q) != 0) {\n            /* Roll back the threads that did start; a "
+    "half-open queue is a\n             * failure, not a degraded success. */\n            int j;\n  "
+    "          pthread_mutex_lock(&q->mu);\n            q->running = 0;\n            pthread_cond_bro"
+    "adcast(&q->work_cv);\n            pthread_mutex_unlock(&q->mu);\n            for (j = 0; j < i; "
+    "++j) {\n                pthread_join(q->threads[j], NULL);\n            }\n            pthread_c"
+    "ond_destroy(&q->done_cv);\n            pthread_cond_destroy(&q->work_cv);\n            pthread_m"
+    "utex_destroy(&q->mu);\n            free(q->slots);\n            free(q->threads);\n            f"
+    "ree(q);\n            return NULL;\n        }\n    }\n    return q;\n}\n\nstatic int ioq_submit_c"
+    "ommon(kaze_ioq_t *q, int64_t offset, size_t len,\n                             void *buf, int is"
+    "_write)\n{\n    int i;\n    int tag;\n\n    if (q == NULL || buf == NULL || len == 0 || offset <"
+    " 0) {\n        return -1;\n    }\n    pthread_mutex_lock(&q->mu);\n    if (q->running == 0) {\n "
+    "       pthread_mutex_unlock(&q->mu);\n        ioq_error(q, \"ioq: queue is closed\");\n        r"
+    "eturn -1;\n    }\n    for (i = 0; i < q->depth; ++i) {\n        if (q->slots[i].state == KZ_IOQ_"
+    "FREE) {\n            break;\n        }\n    }\n    if (i == q->depth) {\n        pthread_mutex_u"
+    "nlock(&q->mu);\n        return -1;\n    }\n    tag = q->next_tag++;\n    if (q->next_tag <= 0) {"
+    "\n        q->next_tag = 1;\n    }\n    q->slots[i].offset = offset;\n    q->slots[i].len = len;\n"
+    "    q->slots[i].dst = (uint8_t *)buf;\n    q->slots[i].tag = tag;\n    q->slots[i].is_write = is"
+    "_write;\n    q->slots[i].state = KZ_IOQ_QUEUED;\n    q->slots[i].got = 0;\n    q->slots[i].err ="
+    " 0;\n    q->inflight += 1;\n    q->error[0] = '\\0';\n    pthread_cond_signal(&q->work_cv);\n   "
+    " pthread_mutex_unlock(&q->mu);\n    return tag;\n}\n\nint kaze_ioq_submit(kaze_ioq_t *q, int64_t"
+    " offset, size_t len, void *dst)\n{\n    return ioq_submit_common(q, offset, len, dst, 0);\n}\n\n"
+    "int kaze_ioq_submit_read(kaze_ioq_t *q, int64_t offset, size_t len, void *dst)\n{\n    return io"
+    "q_submit_common(q, offset, len, dst, 0);\n}\n\nint kaze_ioq_submit_write(kaze_ioq_t *q, int64_t "
+    "offset, size_t len,\n                          const void *src)\n{\n    return ioq_submit_common"
+    "(q, offset, len, (void *)(uintptr_t)src, 1);\n}\n\nint kaze_ioq_poll(kaze_ioq_t *q)\n{\n    int "
+    "i;\n    int tag;\n\n    if (q == NULL) {\n        return -1;\n    }\n    pthread_mutex_lock(&q->"
+    "mu);\n    for (i = 0; i < q->depth; ++i) {\n        if (q->slots[i].state == KZ_IOQ_DONE) {\n   "
+    "         tag = q->slots[i].tag;\n            q->slots[i].state = KZ_IOQ_FREE;\n            q->re"
+    "ady -= 1;\n            pthread_mutex_unlock(&q->mu);\n            return tag;\n        }\n    }\n"
+    "    pthread_mutex_unlock(&q->mu);\n    return -1;\n}\n\nbool kaze_ioq_wait(kaze_ioq_t *q, int ta"
+    "g)\n{\n    int idx;\n    bool ok = false;\n\n    if (q == NULL) {\n        return false;\n    }\n"
+    "    pthread_mutex_lock(&q->mu);\n    for (;;) {\n        idx = ioq_find_tag(q, tag);\n        if"
+    " (idx < 0) {\n            pthread_mutex_unlock(&q->mu);\n            return false;\n        }\n "
+    "       if (q->slots[idx].state == KZ_IOQ_DONE) {\n            ok = (q->slots[idx].err == 0) && ("
+    "q->slots[idx].got == q->slots[idx].len);\n            if (!ok) {\n                ioq_error(q, q"
+    "->slots[idx].is_write\n                                 ? \"ioq: short or failed write\"\n      "
+    "                           : \"ioq: short or failed read\");\n            }\n            q->slot"
+    "s[idx].state = KZ_IOQ_FREE;\n            q->ready -= 1;\n            pthread_mutex_unlock(&q->mu"
+    ");\n            return ok;\n        }\n        pthread_cond_wait(&q->done_cv, &q->mu);\n        "
+    "if (q->running == 0) {\n            pthread_mutex_unlock(&q->mu);\n            return false;\n  "
+    "      }\n    }\n}\n\nbool kaze_ioq_ok(const kaze_ioq_t *q, int tag)\n{\n    int idx;\n    bool o"
+    "k = false;\n\n    if (q == NULL) {\n        return false;\n    }\n    /* The tag may already hav"
+    "e been consumed by wait(); in that case the\n     * caller is asking about a request that succee"
+    "ded (wait returns false on\n     * failure), so an unknown tag is not an error here. */\n    pth"
+    "read_mutex_lock((pthread_mutex_t *)&q->mu);\n    idx = ioq_find_tag(q, tag);\n    if (idx >= 0) "
+    "{\n        ok = (q->slots[idx].err == 0) && (q->slots[idx].got == q->slots[idx].len);\n    }\n  "
+    "  pthread_mutex_unlock((pthread_mutex_t *)&q->mu);\n    return ok;\n}\n\nbool kaze_ioq_close(kaz"
+    "e_ioq_t *q)\n{\n    int i;\n\n    if (q == NULL) {\n        return true;\n    }\n    pthread_mut"
+    "ex_lock(&q->mu);\n    q->running = 0;\n    pthread_cond_broadcast(&q->work_cv);\n    pthread_con"
+    "d_broadcast(&q->done_cv);\n    pthread_mutex_unlock(&q->mu);\n    for (i = 0; i < q->workers; ++"
+    "i) {\n        pthread_join(q->threads[i], NULL);\n    }\n    pthread_cond_destroy(&q->done_cv);\n"
+    "    pthread_cond_destroy(&q->work_cv);\n    pthread_mutex_destroy(&q->mu);\n    free(q->slots);\n"
+    "    free(q->threads);\n    free(q);\n    return true;\n}\n\n#else /* !KZ_IOQ_POSIX */\n\nkaze_io"
+    "q_t *kaze_ioq_open(int fd, int workers, int depth)\n{\n    (void)fd;\n    (void)workers;\n    (v"
+    "oid)depth;\n    return NULL;\n}\n\nint kaze_ioq_submit(kaze_ioq_t *q, int64_t offset, size_t len"
+    ", void *dst)\n{\n    (void)q;\n    (void)offset;\n    (void)len;\n    (void)dst;\n    return -1;"
+    "\n}\n\nint kaze_ioq_submit_read(kaze_ioq_t *q, int64_t offset, size_t len, void *dst)\n{\n    re"
+    "turn kaze_ioq_submit(q, offset, len, dst);\n}\n\nint kaze_ioq_submit_write(kaze_ioq_t *q, int64_"
+    "t offset, size_t len,\n                          const void *src)\n{\n    (void)q;\n    (void)of"
+    "fset;\n    (void)len;\n    (void)src;\n    return -1;\n}\n\nint kaze_ioq_poll(kaze_ioq_t *q)\n{\n"
+    "    (void)q;\n    return -1;\n}\n\nbool kaze_ioq_wait(kaze_ioq_t *q, int tag)\n{\n    (void)q;\n"
+    "    (void)tag;\n    return false;\n}\n\nbool kaze_ioq_ok(const kaze_ioq_t *q, int tag)\n{\n    ("
+    "void)q;\n    (void)tag;\n    return false;\n}\n\nbool kaze_ioq_close(kaze_ioq_t *q)\n{\n    (voi"
+    "d)q;\n    return true;\n}\n\n#endif /* KZ_IOQ_POSIX */\n\n/* ---- opaque numeric handles -------"
+    "------------------------------------- */\n\nstatic kaze_ioq_t *g_ioq_handles[KAZE_IOQ_MAX_HANDLE"
+    "S];\nstatic int64_t g_ioq_handle_live = 0;\n\nint kaze_ioq_handle_new(kaze_ioq_t *q)\n{\n    int"
+    " i;\n\n    if (q == NULL) {\n        return 0;\n    }\n    for (i = 1; i < KAZE_IOQ_MAX_HANDLES;"
+    " ++i) {\n        if (g_ioq_handles[i] == NULL) {\n            g_ioq_handles[i] = q;\n           "
+    " g_ioq_handle_live += 1;\n            return i;\n        }\n    }\n    return 0;\n}\n\nkaze_ioq_"
+    "t *kaze_ioq_handle_get(int handle)\n{\n    if (handle <= 0 || handle >= KAZE_IOQ_MAX_HANDLES) {\n"
+    "        return NULL;\n    }\n    return g_ioq_handles[handle];\n}\n\nbool kaze_ioq_handle_free(i"
+    "nt handle)\n{\n    if (handle <= 0 || handle >= KAZE_IOQ_MAX_HANDLES ||\n        g_ioq_handles[h"
+    "andle] == NULL) {\n        return false;\n    }\n    g_ioq_handles[handle] = NULL;\n    g_ioq_ha"
+    "ndle_live -= 1;\n    return true;\n}\n\nint64_t kaze_ioq_handle_count(void)\n{\n    return g_ioq"
+    "_handle_live;\n}\n";
+
+static const char kaze_emb_8[] =
     "/* kaze_tensor.h \342\200\224 the Kaze tensor and native-AI substrate (roadmap Phase 12).\n *\n "
     "* This is the runtime half of Phase 12. The compiler half lowers tensor\n * declarations, shape "
     "algebra and the neural builtins to the functions below.\n *\n * Design rules (same discipline as"
@@ -1284,7 +1987,7 @@ static const char kaze_emb_4[] =
     "_t *bias,\n                                          int32_t stride, int32_t pad);\n\n#ifdef __c"
     "plusplus\n} /* extern \"C\" */\n#endif\n\n#endif /* KAZE_TENSOR_H */\n";
 
-static const char kaze_emb_5[] =
+static const char kaze_emb_9[] =
     "/* kaze_train.h -- Plan 19: the training surface for emitted Kaze programs.\n *\n * This header "
     "is included at the END of the tensor preamble, so every helper it\n * uses (kz_tensor_wrap, kz_n"
     "um, kz_bool, kz_f32, kz_tensor_dims,\n * kz_tensor_make, kz_tensor_scratch) already exists. Ever"
@@ -1429,7 +2132,7 @@ static const char kaze_emb_5[] =
     " kz_num(norm);\n    }\n    return kz_grad_scale(gv, max_norm / norm);\n}\n\n#endif /* KAZE_TRAIN"
     "_H */\n";
 
-static const char kaze_emb_6[] =
+static const char kaze_emb_10[] =
     "/* kaze_gemm_avx2.h -- Plan 19 Pillar 4.2: x86_64 AVX2/FMA GEMM microkernel.\n *\n * The kernel "
     "is compiled only when the translation unit is built with\n * -mavx2 -mfma; otherwise kaze_gemm_h"
     "as_avx2() reports 0 and\n * kaze_gemm_f32_avx2() returns false so the caller keeps its portable "
@@ -1443,7 +2146,7 @@ static const char kaze_emb_6[] =
     "                        int64_t lda, int64_t ldb, int64_t ldc);\n\n#ifdef __cplusplus\n}\n#endif"
     "\n\n#endif /* KAZE_GEMM_AVX2_H */\n";
 
-static const char kaze_emb_7[] =
+static const char kaze_emb_11[] =
     "/* kaze_gpu.h -- Plan 19 Pillar 4.1: runtime dispatch to the Metal training\n * kernels.\n *\n *"
     " kaze_metal.m is Objective-C and is linked only when a program actually asks\n * for the GPU. A "
     "C99 translation unit cannot include Metal, so the two sides\n * meet here: this header declares "
@@ -1502,7 +2205,7 @@ static const char kaze_emb_7[] =
     " kaze_gpu_strict(void);\nvoid kaze_gpu_fallback(const char *what);\n\n#ifdef __cplusplus\n}\n#en"
     "dif\n\n#endif /* KAZE_GPU_H */\n";
 
-static const char kaze_emb_8[] =
+static const char kaze_emb_12[] =
     "/* kaze_data.h -- Plan 19: KzValue bridge for the streaming dataset and\n * SafeTensors modules."
     " Included at the end of the tensor preamble, after\n * kz_num / kz_bool / kz_tensor_wrap / kz_te"
     "xt_cstr exist.\n *\n * A dataset handle travels in a KzValue number exactly like a tensor handle"
@@ -1577,7 +2280,7 @@ static const char kaze_emb_8[] =
     "   const char *e = safetensors_last_error();\n    return kz_str(e == NULL ? \"\" : e);\n}\n\n#en"
     "dif /* KAZE_DATA_H */\n";
 
-static const char kaze_emb_9[] =
+static const char kaze_emb_13[] =
     "/* kaze_image.h -- Plan 19.10 self-contained image decoders.\n *\n * Zero external libraries: ba"
     "seline PNG (zlib/DEFLATE + scanline filters),\n * baseline JPEG, and MNIST/CIFAR IDX.  Decoding "
     "is format-detected from the\n * bytes, and every failure leaves a short reason in the caller's b"
@@ -1614,7 +2317,7 @@ static const char kaze_emb_9[] =
     "kaze_arena_t *arena,\n                                       const kaze_tensor_t *x,\n          "
     "                             float strength, uint64_t seed);\n\n#endif /* KAZE_IMAGE_H */\n";
 
-static const char kaze_emb_10[] =
+static const char kaze_emb_14[] =
     "/* kaze_image.c -- Plan 19.10 self-contained image decoding.\n *\n * PNG: RFC 2083 baseline, 8-b"
     "it, non-interlaced, color types 0/2/3/4/6.\n *      The zlib stream is inflated by the C99 DEFLA"
     "TE decoder below.\n * IDX: MNIST ubyte and CIFAR 3x32x32 ubyte files.\n * JPEG: baseline sequent"
@@ -2245,7 +2948,7 @@ static const char kaze_emb_10[] =
     " ok = kaze_image_decode_memory(data, got, fmt, out, err, errlen);\n    free(data);\n    return o"
     "k;\n}\n";
 
-static const char kaze_emb_11[] =
+static const char kaze_emb_15[] =
     "/* kaze_dataset.h \342\200\224 streaming dataset readers for the Plan 19 training loop.\n *\n * "
     "Gate 19.3/19.4 of Plan 19 needs training data without ever holding a corpus in\n * RAM: every re"
     "ader here streams its source and materialises one batch at a\n * time. Peak memory is O(batch) ("
@@ -2411,7 +3114,7 @@ static const char kaze_emb_11[] =
     "st char *dataset_error(const kaze_dataset_t *d);\n\n#ifdef __cplusplus\n}\n#endif\n\n#endif /* K"
     "AZE_DATASET_H */\n";
 
-static const char kaze_emb_12[] =
+static const char kaze_emb_16[] =
     "/* kaze_dataset.c \342\200\224 streaming dataset readers (Plan 19 gates 19.3 / 19.4).\n *\n * Ev"
     "ery reader streams its source: the handle owns one heap arena that holds\n * only the current ba"
     "tch's tensors, and a bounded shuffle window that holds the\n * records currently in flight. Noth"
@@ -3893,7 +4596,7 @@ static const char kaze_emb_12[] =
     "memcpy(d->dir_path, path, dir_len + 1u);\n    d->num_records = d->name_count;\n    ds_images_new"
     "_epoch(d);\n    return d;\n}\n";
 
-static const char kaze_emb_13[] =
+static const char kaze_emb_17[] =
     "/* kaze_gemm_avx2.c -- Plan 19 Pillar 4.2: AVX2/FMA microkernel for F32 GEMM.\n *\n * Blocking: "
     "four rows of A against eight (or four) columns of B, accumulated in\n * registers with FMA. A is"
     " broadcast, B is loaded once per k-step and reused by\n * all four row accumulators, which is th"
@@ -3938,7 +4641,7 @@ static const char kaze_emb_13[] =
     " int64_t lda, int64_t ldb, int64_t ldc)\n{\n    (void)a; (void)b; (void)c; (void)m; (void)n; (vo"
     "id)k;\n    (void)lda; (void)ldb; (void)ldc;\n    return false;\n}\n\n#endif /* __AVX2__ */\n";
 
-static const char kaze_emb_14[] =
+static const char kaze_emb_18[] =
     "/* kaze_gpu.c -- storage and policy for the optional GPU hook table. */\n#include \"kaze_gpu.h\""
     "\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\nkaze_gpu_hooks_t kaze_gpu_ho"
     "oks;\n\nvoid kaze_gpu_register(const kaze_gpu_hooks_t *hooks)\n{\n    if (hooks == NULL) {\n    "
@@ -3967,7 +4670,7 @@ static const char kaze_emb_14[] =
     "   if (count < sizeof seen / sizeof seen[0]) {\n            seen[count++] = what;\n        }\n  "
     "  }\n    fprintf(stderr, \"kaze-gpu: %s dispatched\\n\", what);\n}\n";
 
-static const char kaze_emb_15[] =
+static const char kaze_emb_19[] =
     "/* kaze_safetensors.h \342\200\224 SafeTensors writer and arena-copy reader (Plan 19).\n *\n * T"
     "he on-disk format is the one Hugging Face ships: an 8-byte little-endian\n * header length, a JS"
     "ON header padded with spaces so it ends on an 8-byte\n * boundary, then raw little-endian tensor"
@@ -4006,7 +4709,7 @@ static const char kaze_emb_15[] =
     "by design. */\nconst char *safetensors_last_error(void);\n\n#ifdef __cplusplus\n}\n#endif\n\n#en"
     "dif /* KAZE_SAFETENSORS_H */\n";
 
-static const char kaze_emb_16[] =
+static const char kaze_emb_20[] =
     "/* kaze_safetensors.c \342\200\224 SafeTensors writer + arena-copy reader (Plan 19).\n *\n * Wri"
     "ter: validates that every tensor is dense, builds the JSON header with\n * explicit data_offsets"
     ", pads it to an 8-byte boundary, writes the 8-byte\n * little-endian header length, the header, "
@@ -4458,7 +5161,7 @@ static const char kaze_emb_16[] =
     "zu of %\" PRId64 \" values differ\", bad,\n                numel);\n        return false;\n    }"
     "\n    return true;\n}\n\nconst char *safetensors_last_error(void)\n{\n    return g_error;\n}\n";
 
-static const char kaze_emb_17[] =
+static const char kaze_emb_21[] =
     "/* kaze_tensor.c \342\200\224 Phase 12 tensor substrate: storage, dense math, kernels.\n *\n * T"
     "he memory contract is the Phase 1 arena contract: every result tensor is an\n * arena allocation"
     ", so a forward pass is reclaimed by one kaze_arena_reset and\n * nothing in a hot loop calls mal"
@@ -5324,7 +6027,7 @@ static const char kaze_emb_17[] =
     "                                           (c * kh + i) * kw + j];\n                        }\n "
     "                   }\n                }\n            }\n        }\n    }\n    return out;\n}\n";
 
-static const char kaze_emb_18[] =
+static const char kaze_emb_22[] =
     "/* kaze_quant.h \342\200\224 internal quantization helpers for the Phase 12 tensor runtime.\n *\n"
     " * Not part of the public Kaze surface. The block layouts match GGUF (llama.cpp)\n * exactly, be"
     "cause the gate accepts GGUF files produced for llama.cpp.\n */\n#ifndef KAZE_QUANT_H\n#define KA"
@@ -5349,7 +6052,7 @@ static const char kaze_emb_18[] =
     "t row,\n                               const uint8_t *q81, int64_t n);\n\n#ifdef __cplusplus\n} "
     "/* extern \"C\" */\n#endif\n\n#endif /* KAZE_QUANT_H */\n";
 
-static const char kaze_emb_19[] =
+static const char kaze_emb_23[] =
     "/* kaze_quant.c \342\200\224 GGUF block quantization decode + fused dot products.\n *\n * The la"
     "youts are llama.cpp's on-disk layouts; a file that runs there must\n * decode here. Every decode"
     "r is bounds-driven by the tensor's logical shape, so\n * a truncated file cannot read past its m"
@@ -5575,7 +6278,7 @@ static const char kaze_emb_19[] =
     "->shape[t->rank - 1],\n                                   t->shape[t->rank - 1]);\n        }\n  "
     "  }\n    if (t->name != NULL) {\n        out->name = t->name;\n    }\n    return out;\n}\n\n\n";
 
-static const char kaze_emb_20[] =
+static const char kaze_emb_24[] =
     "/* kaze_gguf.c \342\200\224 zero-copy GGUF v2/v3 and SafeTensors ingestion (Phase 12).\n *\n * W"
     "eights are mmap'd once; the tensor table points straight into the mapping and\n * no weight byte"
     " is ever copied. Metadata (names, tokenizer vocabulary, model\n * hyperparameters) is copied int"
@@ -6067,7 +6770,7 @@ static const char kaze_emb_20[] =
     "\n        }\n    }\n    free(owned);\n    free(order);\n    free(offsets);\n    free(sizes);\n  "
     "  free(types);\n    free(tmp);\n    return ok;\n}\n";
 
-static const char kaze_emb_21[] =
+static const char kaze_emb_25[] =
     "/* kaze_llama.c \342\200\224 LLaMA-family forward pass over GGUF weights (Phase 12).\n *\n * Sco"
     "pe: the llama architecture used by SmolLM2/Llama-3.2 GGUF files (GQA,\n * RMSNorm, RoPE, SwiGLU,"
     " tied or separate output weights). Weights stay in the\n * mmap; a forward pass allocates every "
@@ -6331,7 +7034,7 @@ static const char kaze_emb_21[] =
     "->n_vocab * sizeof(float));\n        }\n    }\n    model->pos = start_pos + n_tokens;\n    retur"
     "n true;\n}\n\n";
 
-static const char kaze_emb_22[] =
+static const char kaze_emb_26[] =
     "/* kaze_tokenizer.c \342\200\224 GGUF byte-level BPE tokenizer (Phase 12).\n *\n * SmolLM2 / GPT"
     "-2 style: the vocabulary and merges are read from GGUF metadata,\n * tokens are stored in the by"
     "te-level \"unicode\" alphabet, and encoding is the\n * usual pre-tokenize -> merge -> vocabulary"
@@ -6618,7 +7321,7 @@ static const char kaze_emb_22[] =
     "kenizer_t *t)\n{\n    return t == NULL ? -1 : t->eos;\n}\n\nsize_t kaze_tokenizer_vocab_size(con"
     "st kaze_tokenizer_t *t)\n{\n    return t == NULL ? 0u : (size_t)t->vocab_size;\n}\n\n\n";
 
-static const char kaze_emb_23[] =
+static const char kaze_emb_27[] =
     "/* kaze_autograd.c \342\200\224 reverse-mode automatic differentiation + AdamW (Phase 12).\n *\n"
     " * The tape is a flat array of nodes in forward order. Every value that takes\n * part in a back"
     "ward pass is a node: parameters are leaves, every taped op\n * appends one node holding its outp"
@@ -7938,7 +8641,7 @@ static const char kaze_emb_23[] =
     "double)kaze_tensor_get(acc, i) *\n                                               (double)inv_ste"
     "ps));\n    }\n    return true;\n}\n";
 
-static const char kaze_emb_24[] =
+static const char kaze_emb_28[] =
     "/* kaze_http.h -- the opt-in HTTP backend for the pure-Kaze C emitter.\n *\n * Included at the e"
     "nd of the emitted program's prelude, so it can use KzValue\n * and the arena helpers. The compil"
     "er knows one builtin:\n *\n *   http_fetch(method, url, headers, body, timeout_ms)\n *\n * It re"
@@ -8167,7 +8870,7 @@ static const char kaze_emb_24[] =
     "build has no <curl/curl.h>; install libcurl and rebuild\");\n}\n\n#endif\n\n#endif /* KAZE_HTTP_"
     "H */\n";
 
-static const char kaze_emb_25[] =
+static const char kaze_emb_29[] =
     "/* kaze_mavlink.h -- MAVLink 2.0 framing and the message subset the SITL\n * bridge speaks. No c"
     "ode here knows about Kaze; a second implementation of the\n * same protocol lives in scripts/sit"
     "l/kaze_sitl.py (pymavlink), and\n * scripts/phase15-gates.sh cross-checks the two: a frame this "
@@ -8222,7 +8925,7 @@ static const char kaze_emb_25[] =
     "ype_mask,\n                                      uint8_t target_system, uint8_t target_component"
     ",\n                                      uint8_t frame);\n\n#endif /* KAZE_MAVLINK_H */\n";
 
-static const char kaze_emb_26[] =
+static const char kaze_emb_30[] =
     "/* kaze_mavlink.c -- MAVLink 2.0 framing, CRC and the SITL bridge's message set.\n * See kaze_ma"
     "vlink.h for where the wire tables come from. */\n#include \"kaze_mavlink.h\"\n\n#include <string"
     ".h>\n\nstatic const kz_mav_info KZ_MAV_TABLE[] = {\n    /* id, crc_extra, payload length */\n   "
@@ -8304,7 +9007,7 @@ static const char kaze_emb_26[] =
     "kz_mav_put_u8(p, 50u, target_system);\n    kz_mav_put_u8(p, 51u, target_component);\n    kz_mav_"
     "put_u8(p, 52u, frame);\n    return 53u;\n}\n";
 
-static const char kaze_emb_27[] =
+static const char kaze_emb_31[] =
     "/* kaze_sitl_client.c -- the drone capability's SITL link.\n *\n * Included into an emitted prog"
     "ram's translation unit when the program is built\n * with -DKAZE_SITL_LINK (scripts/sitl builds "
     "that way). Without it the same\n * call sites still fail closed with E_CAP_MISSING, so a normal "
@@ -8529,7 +9232,7 @@ static const char kaze_emb_27[] =
     "n out;\n    }\n    fprintf(stderr, \"E_KAZE_CAP_OP: the SITL link does not implement drone.%s\\n"
     "\", op);\n    exit(70);\n}\n";
 
-static const char kaze_emb_28[] =
+static const char kaze_emb_32[] =
     "/* kaze_metal.h \342\200\224 optional Metal GPU backend for the Kaze tensor runtime.\n *\n * Thi"
     "s is an explicit, documented external provider boundary (Apple Metal /\n * MetalPerformanceShade"
     "rs), not Kaze-owned code: the portable C99 kernels remain\n * the default and keep a compiled Ka"
@@ -8575,7 +9278,7 @@ static const char kaze_emb_28[] =
     "tal_last_error(void);\nvoid kaze_metal_clear_error(void);\n\n#ifdef __cplusplus\n} /* extern \"C"
     "\" */\n#endif\n\n#endif /* KAZE_METAL_H */\n";
 
-static const char kaze_emb_29[] =
+static const char kaze_emb_33[] =
     "/* kaze_metal.m \342\200\224 MetalPerformanceShaders GEMM for the Kaze tensor runtime.\n *\n * B"
     "uild (only for hosts that want the optional GPU path):\n *   cc -O3 -fobjc-arc -I dist kaze_meta"
     "l.m -framework Metal \\\n *      -framework MetalPerformanceShaders -framework Foundation -o app"
@@ -9746,7 +10449,7 @@ static const char kaze_emb_29[] =
     "axpool_backward = kaze_metal_maxpool_backward;\n    hooks.available = kaze_metal_train_available"
     ";\n    kaze_gpu_register(&hooks);\n}\n";
 
-static const char kaze_emb_30[] =
+static const char kaze_emb_34[] =
     "/* kaze_blas.h \342\200\224 optional platform-BLAS provider for the Kaze tensor runtime.\n *\n *"
     " Documented external provider boundary: like Metal or TLS, the platform BLAS is\n * not Kaze-own"
     "ed code. The portable C99 kernel is the default (self-contained);\n * a host that links kaze_bla"
@@ -9757,7 +10460,7 @@ static const char kaze_emb_30[] =
     "mul(const float *a, const float *b, float *c,\n                      int64_t m, int64_t n, int64"
     "_t k);\n\n#ifdef __cplusplus\n} /* extern \"C\" */\n#endif\n\n#endif /* KAZE_BLAS_H */\n";
 
-static const char kaze_emb_31[] =
+static const char kaze_emb_35[] =
     "/* kaze_blas.c \342\200\224 optional platform-BLAS GEMM provider (Apple Accelerate here).\n *\n "
     "* Build only for hosts that want it:\n *   cc -O3 -I dist kaze_blas.c -framework Accelerate -o a"
     "pp ...\n * Without this file the weak imports in kaze_blas.h resolve to NULL and the\n * portabl"
@@ -9778,37 +10481,41 @@ static const struct kaze_embedded_blob kaze_embedded_blobs[] = {
     { "kaze_rt.c", kaze_emb_1, sizeof(kaze_emb_1) - 1 },
     { "kaze_fs.h", kaze_emb_2, sizeof(kaze_emb_2) - 1 },
     { "kaze_fs.c", kaze_emb_3, sizeof(kaze_emb_3) - 1 },
-    { "kaze_tensor.h", kaze_emb_4, sizeof(kaze_emb_4) - 1 },
-    { "kaze_train.h", kaze_emb_5, sizeof(kaze_emb_5) - 1 },
-    { "kaze_gemm_avx2.h", kaze_emb_6, sizeof(kaze_emb_6) - 1 },
-    { "kaze_gpu.h", kaze_emb_7, sizeof(kaze_emb_7) - 1 },
-    { "kaze_data.h", kaze_emb_8, sizeof(kaze_emb_8) - 1 },
-    { "kaze_image.h", kaze_emb_9, sizeof(kaze_emb_9) - 1 },
-    { "kaze_image.c", kaze_emb_10, sizeof(kaze_emb_10) - 1 },
-    { "kaze_dataset.h", kaze_emb_11, sizeof(kaze_emb_11) - 1 },
-    { "kaze_dataset.c", kaze_emb_12, sizeof(kaze_emb_12) - 1 },
-    { "kaze_gemm_avx2.c", kaze_emb_13, sizeof(kaze_emb_13) - 1 },
-    { "kaze_gpu.c", kaze_emb_14, sizeof(kaze_emb_14) - 1 },
-    { "kaze_safetensors.h", kaze_emb_15, sizeof(kaze_emb_15) - 1 },
-    { "kaze_safetensors.c", kaze_emb_16, sizeof(kaze_emb_16) - 1 },
-    { "kaze_tensor.c", kaze_emb_17, sizeof(kaze_emb_17) - 1 },
-    { "kaze_quant.h", kaze_emb_18, sizeof(kaze_emb_18) - 1 },
-    { "kaze_quant.c", kaze_emb_19, sizeof(kaze_emb_19) - 1 },
-    { "kaze_gguf.c", kaze_emb_20, sizeof(kaze_emb_20) - 1 },
-    { "kaze_llama.c", kaze_emb_21, sizeof(kaze_emb_21) - 1 },
-    { "kaze_tokenizer.c", kaze_emb_22, sizeof(kaze_emb_22) - 1 },
-    { "kaze_autograd.c", kaze_emb_23, sizeof(kaze_emb_23) - 1 },
-    { "kaze_http.h", kaze_emb_24, sizeof(kaze_emb_24) - 1 },
-    { "kaze_mavlink.h", kaze_emb_25, sizeof(kaze_emb_25) - 1 },
-    { "kaze_mavlink.c", kaze_emb_26, sizeof(kaze_emb_26) - 1 },
-    { "kaze_sitl_client.c", kaze_emb_27, sizeof(kaze_emb_27) - 1 },
-    { "kaze_metal.h", kaze_emb_28, sizeof(kaze_emb_28) - 1 },
-    { "kaze_metal.m", kaze_emb_29, sizeof(kaze_emb_29) - 1 },
-    { "kaze_blas.h", kaze_emb_30, sizeof(kaze_emb_30) - 1 },
-    { "kaze_blas.c", kaze_emb_31, sizeof(kaze_emb_31) - 1 },
+    { "kaze_bitfield.h", kaze_emb_4, sizeof(kaze_emb_4) - 1 },
+    { "kaze_bitfield.c", kaze_emb_5, sizeof(kaze_emb_5) - 1 },
+    { "kaze_ioq.h", kaze_emb_6, sizeof(kaze_emb_6) - 1 },
+    { "kaze_ioq.c", kaze_emb_7, sizeof(kaze_emb_7) - 1 },
+    { "kaze_tensor.h", kaze_emb_8, sizeof(kaze_emb_8) - 1 },
+    { "kaze_train.h", kaze_emb_9, sizeof(kaze_emb_9) - 1 },
+    { "kaze_gemm_avx2.h", kaze_emb_10, sizeof(kaze_emb_10) - 1 },
+    { "kaze_gpu.h", kaze_emb_11, sizeof(kaze_emb_11) - 1 },
+    { "kaze_data.h", kaze_emb_12, sizeof(kaze_emb_12) - 1 },
+    { "kaze_image.h", kaze_emb_13, sizeof(kaze_emb_13) - 1 },
+    { "kaze_image.c", kaze_emb_14, sizeof(kaze_emb_14) - 1 },
+    { "kaze_dataset.h", kaze_emb_15, sizeof(kaze_emb_15) - 1 },
+    { "kaze_dataset.c", kaze_emb_16, sizeof(kaze_emb_16) - 1 },
+    { "kaze_gemm_avx2.c", kaze_emb_17, sizeof(kaze_emb_17) - 1 },
+    { "kaze_gpu.c", kaze_emb_18, sizeof(kaze_emb_18) - 1 },
+    { "kaze_safetensors.h", kaze_emb_19, sizeof(kaze_emb_19) - 1 },
+    { "kaze_safetensors.c", kaze_emb_20, sizeof(kaze_emb_20) - 1 },
+    { "kaze_tensor.c", kaze_emb_21, sizeof(kaze_emb_21) - 1 },
+    { "kaze_quant.h", kaze_emb_22, sizeof(kaze_emb_22) - 1 },
+    { "kaze_quant.c", kaze_emb_23, sizeof(kaze_emb_23) - 1 },
+    { "kaze_gguf.c", kaze_emb_24, sizeof(kaze_emb_24) - 1 },
+    { "kaze_llama.c", kaze_emb_25, sizeof(kaze_emb_25) - 1 },
+    { "kaze_tokenizer.c", kaze_emb_26, sizeof(kaze_emb_26) - 1 },
+    { "kaze_autograd.c", kaze_emb_27, sizeof(kaze_emb_27) - 1 },
+    { "kaze_http.h", kaze_emb_28, sizeof(kaze_emb_28) - 1 },
+    { "kaze_mavlink.h", kaze_emb_29, sizeof(kaze_emb_29) - 1 },
+    { "kaze_mavlink.c", kaze_emb_30, sizeof(kaze_emb_30) - 1 },
+    { "kaze_sitl_client.c", kaze_emb_31, sizeof(kaze_emb_31) - 1 },
+    { "kaze_metal.h", kaze_emb_32, sizeof(kaze_emb_32) - 1 },
+    { "kaze_metal.m", kaze_emb_33, sizeof(kaze_emb_33) - 1 },
+    { "kaze_blas.h", kaze_emb_34, sizeof(kaze_emb_34) - 1 },
+    { "kaze_blas.c", kaze_emb_35, sizeof(kaze_emb_35) - 1 },
 };
 
-#define KAZE_EMBEDDED_BLOB_COUNT 32
+#define KAZE_EMBEDDED_BLOB_COUNT 36
 
 static const char kaze_std_0[] =
     "use \"./i2c.kaze\"\n# lib/baro.kaze -- a barometric pressure/temperature sensor on the I2C bus.\n"
@@ -9989,6 +10696,117 @@ static const char kaze_std_1[] =
     "tion base64_url_decode(encoded) -> Base64Result:\n    return base64_decode_variant(encoded, 1)\n";
 
 static const char kaze_std_2[] =
+    "# lib/bin.kaze -- null-safe binary and 4 KiB block I/O for Kaze programs.\n#\n# A Kaze `text` va"
+    "lue is NUL-terminated at the C boundary, so it cannot carry a\n# file that contains 0x00. Everyt"
+    "hing below speaks in explicit lengths instead:\n# a read answers an integer *buffer handle*, nev"
+    "er a text value. The handle\n# names a `kaze_bin_buf_t` in the runtime table (kaze_fs.h); free i"
+    "t with\n# bin_buf_free once the bytes have been consumed.\n#\n#   use \"std/bin\"\n#   needs log"
+    ", memory\n#\n#   action main() -> num:\n#       let fd = bin_open(\"blocks.bin\", 1)\n#       if"
+    " fd < 0:\n#           log.error(bin_error())\n#           return 1\n#       let block = bin_prea"
+    "d(fd, 4096, 4096)\n#       if block == 0:\n#           log.error(bin_error())\n#           retur"
+    "n 1\n#       let crc = bin_crc32c(block, 0, 4096)\n#       let ok = bin_pwrite(fd, 4096, block, "
+    "4096)\n#       bin_buf_free(block)\n#       bin_sync(fd)\n#       bin_close(fd)\n#       return "
+    "crc\n#\n# Writes through a descriptor are positioned and exact: a short write is a\n# failure, n"
+    "ever a silent truncation. Whole-file writes keep the Plan 23 atomic\n# contract (`<path>.tmp.<pi"
+    "d>` then rename).\nneeds memory\n# ---- descriptors --------------------------------------------"
+    "-------------\n\n# Open for positioned I/O. `writable` is 1 for O_RDWR|O_CREAT, 0 for O_RDONLY.\n"
+    "# Answers the descriptor, or -1 with bin_error() set.\naction bin_open(path: text, writable: num"
+    ") -> num:\n    return bin_open_fd(path, writable)\n\naction bin_close(fd: num) -> bool:\n    ret"
+    "urn bin_close_fd(fd)\n\n# Flush a writable descriptor to stable storage before a directory updat"
+    "e.\naction bin_sync(fd: num) -> bool:\n    return bin_fsync(fd)\n\n# Ask the kernel to bypass th"
+    "e unified page cache for this descriptor. The\n# model's cold-zone streaming wants this; small c"
+    "heckpoints do not.\naction bin_nocache(fd: num, on: num) -> bool:\n    return bin_set_nocache(fd"
+    ", on)\n\n# Size in bytes, or -1.\naction bin_size(path: text) -> num:\n    return bin_file_size("
+    "path)\n\n# ---- whole-file convenience ---------------------------------------------\n\n# Read t"
+    "he whole file into a fresh handle. Answers 0 on failure.\naction bin_read_all(path: text) -> num"
+    ":\n    return bin_read_handle(path)\n\n# Atomic whole-file write from a buffer handle.\naction b"
+    "in_write_all(path: text, buf: num) -> bool:\n    return bin_write_handle(path, buf)\n\n# Read-on"
+    "ly mapping; `len` 0 maps to EOF.\naction bin_mmap(path: text, offset: num, len: num) -> num:\n  "
+    "  return bin_mmap_handle(path, offset, len)\n\n# ---- positioned 4 KiB blocks ------------------"
+    "--------------------------\n\n# Exact positioned read into a fresh handle. A short file is a fai"
+    "lure.\naction bin_pread(fd: num, offset: num, len: num) -> num:\n    return bin_pread_handle(fd,"
+    " offset, len)\n\n# Exact positioned read into an existing buffer, zero-copy on the destination\n"
+    "# side. This is what a zone cache uses on a miss.\naction bin_pread_into(fd: num, offset: num, b"
+    "uf: num, len: num) -> bool:\n    return bin_pread_fill(fd, offset, buf, len)\n\n# Exact position"
+    "ed write of `len` bytes from the start of `buf`.\naction bin_pwrite(fd: num, offset: num, buf: n"
+    "um, len: num) -> bool:\n    return bin_pwrite_handle(fd, offset, buf, len)\n\n# ---- explicit by"
+    "te buffers ----------------------------------------------\n\n# A zero-filled buffer of `len` byt"
+    "es.\naction bin_buf_new(len: num) -> num:\n    return bin_buffer_new(len)\n\naction bin_buf_free"
+    "(buf: num) -> bool:\n    return bin_buffer_free(buf)\n\naction bin_buf_len(buf: num) -> num:\n  "
+    "  return bin_buffer_len(buf)\n\n# Byte i, 0..255; out of range answers -1.\naction bin_buf_get(b"
+    "uf: num, i: num) -> num:\n    return bin_buffer_get(buf, i)\n\n# Store 0..255 at byte i.\naction"
+    " bin_buf_set(buf: num, i: num, v: num) -> bool:\n    return bin_buffer_set(buf, i, v)\n\n# Littl"
+    "e-endian fixed-width accessors. The container is little-endian on every\n# host, so a checkpoint"
+    " written on arm64 opens on x86_64 byte for byte.\naction bin_buf_get_u16(buf: num, off: num) -> "
+    "num:\n    return bin_buffer_get_u16(buf, off)\n\naction bin_buf_set_u16(buf: num, off: num, v: n"
+    "um) -> bool:\n    return bin_buffer_set_u16(buf, off, v)\n\naction bin_buf_get_u32(buf: num, off"
+    ": num) -> num:\n    return bin_buffer_get_u32(buf, off)\n\naction bin_buf_set_u32(buf: num, off:"
+    " num, v: num) -> bool:\n    return bin_buffer_set_u32(buf, off, v)\n\naction bin_buf_get_i32(buf"
+    ": num, off: num) -> num:\n    return bin_buffer_get_i32(buf, off)\n\naction bin_buf_set_i32(buf:"
+    " num, off: num, v: num) -> bool:\n    return bin_buffer_set_i32(buf, off, v)\n\n# Copy `len` byt"
+    "es at `offset` into a fresh handle. Refuses a range outside the\n# source; the result is indepen"
+    "dent of the source's lifetime.\naction bin_buf_slice(buf: num, offset: num, len: num) -> num:\n "
+    "   return bin_buffer_slice(buf, offset, len)\n\n# CRC32C over `len` bytes starting at `offset`. "
+    "The container uses one per\n# 4 KiB zone block, so a corrupted block is detected before it reach"
+    "es a tick.\naction bin_crc32c(buf: num, offset: num, len: num) -> num:\n    return bin_buffer_cr"
+    "c32c(buf, offset, len)\n\n# Human message for the most recent failure in any of the above.\nacti"
+    "on bin_error() -> text:\n    return bin_last_error()\n";
+
+static const char kaze_std_3[] =
+    "# lib/bit.kaze -- packed 1-bit matrices and the AND+POPCNT kernel.\n#\n# A bitplane is `rows` ro"
+    "ws of `cols_bits` bits. The runtime pads every row to\n# 32 bytes so the kernel can issue 128-bi"
+    "t NEON loads or 64-bit POPCNT without\n# a tail branch; the padding and the bits after `cols_bit"
+    "s` are always zero, so\n# a whole-row popcount needs no mask.\n#\n# The two kernels the model ne"
+    "eds are:\n#\n#   bit_popcount_masked(bp, row, mask, mask_row)\n#       popcount(row & mask). One"
+    " weight plane plus one source mask is what a\n#       single excitatory or inhibitory population"
+    " needs.\n#\n#   bit_popcount_diff(bp, row, pos, pos_row, neg, neg_row)\n#       popcount(row & p"
+    "os) - popcount(row & neg). Two masks over the SAME\n#       weight plane gives Dale's law for fr"
+    "ee: the sign lives on the source,\n#       not in a second copy of the weights.\n#\n#   use \"st"
+    "d/bit\"\n#   needs log, memory\n#\n#   action main() -> num:\n#       let bp = bit_new(4, 256)\n"
+    "#       bit_set(bp, 0, 3, 1)\n#       let fired = bit_new(1, 256)\n#       bit_set(fired, 0, 3, "
+    "1)\n#       let n = bit_popcount_masked(bp, 0, fired, 0)\n#       bit_free(bp)\n#       bit_free"
+    "(fired)\n#       return n\nneeds memory\n# A fresh zeroed plane. Answers 0 when the geometry is "
+    "invalid or memory is\n# exhausted; ask bit_error().\naction bit_new(rows: num, cols_bits: num) -"
+    "> num:\n    return bitplane_new(rows, cols_bits)\n\n# View a std/bin buffer as a plane. The buff"
+    "er keeps ownership; the plane must\n# be released with bit_free before the buffer is freed. `col"
+    "s_bits` must fit\n# inside the buffer, and the buffer length must be a whole number of rows.\nac"
+    "tion bit_wrap(buf: num, rows: num, cols_bits: num) -> num:\n    return bitplane_wrap(buf, rows, "
+    "cols_bits)\n\n# View a region of a std/bin buffer as a plane: `off` bytes from the start.\n# Thi"
+    "s is how a zone block's weight region is wrapped without a copy.\naction bit_wrap_at(buf: num, o"
+    "ff: num, rows: num, cols_bits: num) -> num:\n    return bitplane_wrap_at(buf, off, rows, cols_bi"
+    "ts)\n\naction bit_free(bp: num) -> bool:\n    return bitplane_free(bp)\n\naction bit_clear(bp: n"
+    "um) -> bool:\n    return bitplane_clear(bp)\n\n# Set one bit. Refuses coordinates outside the de"
+    "clared geometry.\naction bit_set(bp: num, row: num, col: num, v: num) -> bool:\n    return bitpl"
+    "ane_set(bp, row, col, v)\n\n# 0 or 1; out of range answers 0.\naction bit_get(bp: num, row: num,"
+    " col: num) -> num:\n    return bitplane_get(bp, row, col)\n\n# Whole-row popcount.\naction bit_p"
+    "opcount(bp: num, row: num) -> num:\n    return bitplane_popcount(bp, row)\n\n# popcount(row & ma"
+    "sk row).\naction bit_popcount_masked(bp: num, row: num, mask: num, mask_row: num) -> num:\n    r"
+    "eturn bitplane_popcount_masked(bp, row, mask, mask_row)\n\n# popcount(row & pos) - popcount(row "
+    "& neg), one pass over the row.\naction bit_popcount_diff(bp: num, row: num, pos: num, pos_row: n"
+    "um, neg: num, neg_row: num) -> num:\n    return bitplane_popcount_diff(bp, row, pos, pos_row, ne"
+    "g, neg_row)\n\n# Batch kernels over an explicit row list: `[popcount(mask & row) for row in\n# r"
+    "ows]` and `[popcount(fired & pos[row]) - popcount(fired & neg[row]) ...]`.\n# One call replaces "
+    "the per-row loop, and the result order matches the ids.\n# No ensure here: the batch kernel retu"
+    "rns one value per id, but the result is\n# produced by the opaque runtime call, so the linear ve"
+    "rifier has no\n# length-preservation rule for it. The routines stay in the dated ensure\n# basel"
+    "ine rather than claiming a postcondition the verifier cannot check.\naction bit_popcount_dot(mas"
+    "k: num, plane: num, rows: list) -> list:\n    return bitplane_popcnt_dot(mask, plane, rows)\n\n#"
+    " Same opaque-result reason as bit_popcount_dot.\naction bit_popcount_diff_rows(fired: num, pos: "
+    "num, neg: num, rows: list) -> list:\n    return bitplane_popcnt_diff(fired, pos, neg, rows)\n\n#"
+    " Padded bytes per row; this is the stride a container stores.\naction bit_row_bytes(bp: num) -> "
+    "num:\n    return bitplane_row_bytes(bp)\n\naction bit_total_bytes(bp: num) -> num:\n    return b"
+    "itplane_total_bytes(bp)\n\n# Deserialize/serialize the padded byte image from/to a std/bin buffe"
+    "r.\n# `bit_from_bin` views the buffer without a copy; `bit_to_bin` copies the image\n# into a bu"
+    "ffer large enough to hold it.\naction bit_load(bp: num, buf: num) -> bool:\n    return bitplane_"
+    "load(bp, buf)\n\naction bit_store(bp: num, buf: num) -> bool:\n    return bitplane_store(bp, buf"
+    ")\n\naction bit_from_bin(buf: num, rows: num, cols_bits: num) -> num:\n    return bitplane_wrap("
+    "buf, rows, cols_bits)\n\naction bit_to_bin(bp: num, buf: num) -> bool:\n    return bitplane_stor"
+    "e(bp, buf)\n\n# Plan-24 spellings for the batch kernels.\naction bit_popcnt_dot(mask: num, plane"
+    ": num, rows: list) -> list:\n    return bitplane_popcnt_dot(mask, plane, rows)\n\naction bit_pop"
+    "cnt_diff(fired: num, pos: num, neg: num, rows: list) -> list:\n    return bitplane_popcnt_diff(f"
+    "ired, pos, neg, rows)\n\naction bit_error() -> text:\n    return bitplane_error()\n";
+
+static const char kaze_std_4[] =
     "# lib/board_map.kaze -- the virtual board's address map, stated once.\n#\n# Every hardware suite"
     " used to carry its own copy of these eight numbers, so a\n# balance change in dist/kaze_board_si"
     "m.h meant editing a dozen test files and\n# any copy that was missed failed only at run time. Th"
@@ -10002,7 +10820,7 @@ static const char kaze_std_2[] =
     ") -> num:\n    return 1073783808\n\naction usart1() -> num:\n    return 1073811456\n\naction dma"
     "1() -> num:\n    return 1073872896\n\naction ram_base() -> num:\n    return 603979776\n";
 
-static const char kaze_std_3[] =
+static const char kaze_std_5[] =
     "# lib/bsp_rp2040.kaze -- board support for the RP2040-style virtual board.\n#\n# The RP2040 half"
     " of the virtual board models a different, smaller set of blocks.\n# Every address below matches "
     "dist/kaze_board_sim.h exactly, and the suite next to\n# this file writes and reads a scratch reg"
@@ -10310,7 +11128,7 @@ static const char kaze_std_3[] =
     "ges = [\"resets\", \"clocks\", \"gpio_pins\", \"timer\", \"pwm\", \"spi\", \"i2c\", \"can_spi_br"
     "idge\", \"uart\", \"dma\"]\n    return Rp2040Init(ok: ok, stages: stages, sysclk_hz: core)\n";
 
-static const char kaze_std_4[] =
+static const char kaze_std_6[] =
     "# lib/bsp_stm32h7.kaze -- board support for the STM32H7-style virtual board.\n#\n# This module i"
     "s the contract between a driver and the board: the register map, the\n# clock tree, the pin alte"
     "rnate functions, and one bring-up sequence. Every address\n# below matches dist/kaze_board_sim.h"
@@ -10687,7 +11505,7 @@ static const char kaze_std_4[] =
     " \"i2c\", \"can\", \"uart\", \"dma\"]\n    return Stm32h7Init(ok: ok, stages: stages, sysclk_hz:"
     " core)\n";
 
-static const char kaze_std_5[] =
+static const char kaze_std_7[] =
     "# lib/can.kaze -- classic bxCAN frames over the STM32H7-style CAN controller.\n#\n# The board mo"
     "dels one bxCAN controller (base 0x4000A400) in loopback: a frame\n# written into transmit mailbo"
     "x 0 is copied into receive FIFO 0 and counted.\n# The registers this module uses are:\n#\n#   0x"
@@ -10804,7 +11622,7 @@ static const char kaze_std_5[] =
     "can_decode(mmio_read32(can_reg_rir(base)), mmio_read32(can_reg_rdtr(base)), mmio_read32(can_reg_"
     "rdlr(base)), mmio_read32(can_reg_rdhr(base)))\n    can_release(base)\n    return frame\n";
 
-static const char kaze_std_6[] =
+static const char kaze_std_8[] =
     "# lib/crc.kaze -- table-free CRC-16.\n#\n# A CRC is a shift register: one message byte is XORed "
     "into the top (or bottom) of a\n# 16-bit register, then the register is advanced eight times, XOR"
     "ing the polynomial\n# back in whenever the bit that shifts out is set. No lookup table is built,"
@@ -10868,7 +11686,7 @@ static const char kaze_std_6[] =
     "    let n = len(t)\n    let i = 0\n    while i < n bounded 1000000:\n        c = crc16_reflected"
     "_step(c, byte_at(t, i), 33800)\n        i += 1\n    return c\n";
 
-static const char kaze_std_7[] =
+static const char kaze_std_9[] =
     "needs memory\naction csv_open(path: text, batch: num, features: num, label: num) -> num:\n    re"
     "turn dataset_csv_open(path, batch, features, label)\n\n# Numeric multi-target CSV: y is [B, labe"
     "l_cols] from consecutive columns.\naction csv_targets_open(path: text, batch: num, features: num"
@@ -10936,7 +11754,7 @@ static const char kaze_std_7[] =
     "aram_zeros(sh))\n                list_push(vs, param_zeros(sh))\n        i += 1\n    return (len"
     "(params) - 1)\n";
 
-static const char kaze_std_8[] =
+static const char kaze_std_10[] =
     "use \"./regs.kaze\"\n# lib/dma.kaze -- a DMA stream controller for the board's DMA1 window.\n#\n"
     "# The peripheral is an STM32H7-style DMA block: a shared status register at the base and\n# one "
     "register group per stream. dist/kaze_board_sim.h fixes the window and this module\n# uses only t"
@@ -11068,7 +11886,7 @@ static const char kaze_std_8[] =
     "\naction dma_periph_to_mem(ch: DmaChannel, periph, mem, count, width) -> num:\n    return dma_ru"
     "n(ch, periph, mem, count, width, 0)\n";
 
-static const char kaze_std_9[] =
+static const char kaze_std_11[] =
     "use \"./crc.kaze\"\nuse \"./can.kaze\"\n# lib/dronecan.kaze -- DroneCAN (UAVCAN v0) message tran"
     "sfers on classic CAN.\n#\n# DroneCAN puts a 29-bit CAN id over classic 8-byte frames and streams"
     " a payload\n# through one or more of them. This module builds the frames for a message\n# transf"
@@ -11192,7 +12010,7 @@ static const char kaze_std_9[] =
     "can_priority(can_id), data_type_id: dronecan_data_type_id(can_id), source_node_id: dronecan_sour"
     "ce_node_id(can_id), transfer_id: transfer_id, payload: payload, error: \"\")\n";
 
-static const char kaze_std_10[] =
+static const char kaze_std_12[] =
     "# lib/dshot.kaze -- DShot600 command frames, bit timing and telemetry decoding.\n#\n# DShot is t"
     "he digital ESC protocol: a fixed-rate 16-bit frame instead of a PWM pulse\n# width, so there is "
     "nothing to calibrate. A command frame is\n#\n#     [ throttle: 11 bits ][ telemetry request: 1 b"
@@ -11306,7 +12124,7 @@ static const char kaze_std_10[] =
     " 1:\n        return (t).data_byte\n    if (t).kind == 2:\n        return ((t).data_byte * 0.25)\n"
     "    if (t).kind == 3:\n        return (t).data_byte\n    return 0\n";
 
-static const char kaze_std_11[] =
+static const char kaze_std_13[] =
     "# lib/dsp.kaze -- sensor-fusion filters: a scalar Kalman filter, a multi-state\n# linear Kalman "
     "filter, and the one-pole low-pass filter used to pre-smooth raw\n# sensor streams. These are the"
     " estimators an IMU/GPS, barometer or range sensor\n# pipeline needs between the driver and the c"
@@ -11391,7 +12209,7 @@ static const char kaze_std_11[] =
     " if a < 0:\n        a = 0\n    if a > 1:\n        a = 1\n    return (prev + (a * (current - prev"
     ")))\n";
 
-static const char kaze_std_12[] =
+static const char kaze_std_14[] =
     "# lib/ed25519.kaze -- RFC 8032 Ed25519 signature verification.\n#\n# Verification only: no signi"
     "ng, no key generation, no secret keys. The entry points\n# are ed25519_verify(public_key_hex, me"
     "ssage, signature_hex) -> 1 or 0 and\n# ed25519_verify_bytes(public_key, message_bytes, signature"
@@ -11587,7 +12405,7 @@ static const char kaze_std_12[] =
     "gnature_hex)\n    if len(pk) != 32:\n        return 0\n    if len(sig) != 64:\n        return 0\n"
     "    return ed25519_verify_bytes(pk, sha512_text_bytes(message), sig)\n";
 
-static const char kaze_std_13[] =
+static const char kaze_std_15[] =
     "# lib/embeddings.kaze -- vector similarity and top-k search over embedding lists.\n#\n# An embed"
     "ding is a plain list of numbers; this module is the comparison layer\n# over those lists: dot pr"
     "oduct, cosine similarity, Euclidean distance, and a\n# bounded top-k search. It imports lib/heap"
@@ -11642,7 +12460,7 @@ static const char kaze_std_13[] =
     "p_pop(h)\n        h = (read).heap\n        worst_first += [VecMatch(index: (read).item, score: ("
     "read).priority)]\n        d += 1\n    return vec_reverse(worst_first)\n";
 
-static const char kaze_std_14[] =
+static const char kaze_std_16[] =
     "# lib/fs.kaze -- capability-gated filesystem access for Kaze programs.\n#\n# Every action here r"
     "eaches the host filesystem, so the module declares the\n# `memory` capability. A program that im"
     "ports it must add `memory` to its own\n# `needs:` line; the checker refuses the builtin otherwis"
@@ -11662,7 +12480,7 @@ static const char kaze_std_14[] =
     "action mkdir_p(path: text) -> bool:\n    return dir_ensure(path)\n\naction fs_error() -> text:\n"
     "    return file_error()\n";
 
-static const char kaze_std_15[] =
+static const char kaze_std_17[] =
     "# Canonical prompt guardrail. Add `use \"lib/guardrail.kaze\"` and run the filter\n# explicitly "
     "(`--entry user_prompt --arg prompt='\"\342\200\246\"'`).\n#\n# A filter must end every path in a"
     "llow or reject. The checks are structural,\n# not a model: they are an auditable first line, not"
@@ -11673,7 +12491,7 @@ static const char kaze_std_15[] =
     "imum length\")\n    if policy.detects(\"secrets\", prompt):\n        return policy.reject(\"prom"
     "pt contains private credentials\")\n    return policy.allow(prompt)\n";
 
-static const char kaze_std_16[] =
+static const char kaze_std_18[] =
     "# lib/heap.kaze -- binary min/max heaps over an arena-backed list.\n#\n# A heap is the priority "
     "queue a graph search needs: the item at the top is the\n# smallest (min-heap) or largest (max-he"
     "ap) priority, push and pop cost O(log N)\n# comparisons. The backing store is a plain Kaze list:"
@@ -11765,7 +12583,7 @@ static const char kaze_std_16[] =
     "n_mode, next_seq: (h).next_seq)\n    return HeapPopResult(heap: shorter, item: (top).item, prior"
     "ity: (top).priority, ok: true)\n";
 
-static const char kaze_std_17[] =
+static const char kaze_std_19[] =
     "# lib/hex.kaze -- hexadecimal encoding of bytes.\n#\n# Hexadecimal is the wire form for digests,"
     " telemetry frames, sensor IDs and\n# hashes, and this module is the one place a program should c"
     "onvert to and from\n# it. Encoding is lowercase; decoding accepts either case, because RFC 4648 "
@@ -11829,7 +12647,7 @@ static const char kaze_std_17[] =
     "bytes, i) & 255)\n        if (v < 32) or (v > 126):\n            return \"\"\n        out += cha"
     "racter(v)\n        i += 1\n    return out\n";
 
-static const char kaze_std_18[] =
+static const char kaze_std_20[] =
     "# lib/hmac.kaze -- HMAC-SHA-256 (RFC 2104) over Kaze text.\n#\n# HMAC wraps a hash in two keyed "
     "passes: the key is padded to one 64-byte SHA-256 block\n# and XORed with the inner pad 0x36, tha"
     "t block is hashed together with the message, and\n# the digest is then hashed together with the "
@@ -11856,7 +12674,7 @@ static const char kaze_std_18[] =
     "# HMAC-SHA-256 of message under key, as 64 lowercase hex characters.\naction hmac_sha256_hex(key"
     ", message) -> text:\n    return sha256_hex_of_bytes(hmac_sha256(key, message))\n";
 
-static const char kaze_std_19[] =
+static const char kaze_std_21[] =
     "use \"./text.kaze\"\n# lib/http.kaze -- an authorized HTTP/HTTPS client over the host backend.\n"
     "#\n# Kaze has no socket primitive, so the transport is the host's documented\n# external provide"
     "r: `http_fetch` is a builtin lowered to kaze_http.h and linked\n# by `kaze-host run`. It returns"
@@ -11921,7 +12739,7 @@ static const char kaze_std_19[] =
     ":\n            out += [line]\n            line = \"\"\n        else:\n            line += c\n   "
     "     i += 1\n    if len(line) > 0:\n        out += [line]\n    return out\n";
 
-static const char kaze_std_20[] =
+static const char kaze_std_22[] =
     "# lib/i2c.kaze -- an I2C master for the STM32H7-style I2C peripheral.\n#\n# The peripheral model"
     "led by the Phase 14 board (base 0x40005400) exposes four\n# registers that matter to a polled ma"
     "ster, and this module uses exactly those:\n#\n#   0x00  CR1    PE bit0, START bit13, STOP bit14\n"
@@ -12027,7 +12845,7 @@ static const char kaze_std_20[] =
     " != true:\n            i2c_stop(bus)\n            return i2c_fail((one).status)\n        out += "
     "[(one).value]\n        k += 1\n    i2c_stop(bus)\n    return i2c_ok_bytes(out)\n";
 
-static const char kaze_std_21[] =
+static const char kaze_std_23[] =
     "# lib/imu.kaze -- the six-axis IMU on the SPI bus, and the polling deadline it must meet.\n#\n# "
     "The device behind SPI1 answers two things this module uses, from the register map:\n#\n#     reg"
     "ister 0x75 (117)   WHO_AM_I, a constant 0x47 (71)\n#     register 0x1A (26)     six data bytes i"
@@ -12152,7 +12970,40 @@ static const char kaze_std_21[] =
     " hz, iterations: n, overruns: overruns, worst: worst, total: total, errors: errors, stalls: stal"
     "ls, elapsed: elapsed, last: last)\n";
 
-static const char kaze_std_22[] =
+static const char kaze_std_24[] =
+    "# lib/ioq.kaze -- asynchronous 4 KiB block reads and writes over one descriptor.\n#\n# The queue"
+    " turns NVMe latency into overlap: submit the zones the next tick will\n# need, keep computing, a"
+    "nd wait only for the block that is actually consumed.\n# A submit never blocks; a full queue ans"
+    "wers -1 and the caller decides whether\n# to drop the prefetch or consume a completed tag first."
+    "\n#\n#   use \"std/ioq\"\n#   use \"std/bin\"\n#   needs log, memory\n#\n#   action main() -> nu"
+    "m:\n#       let fd = bin_open(\"blocks.bin\", 0)\n#       let q = ioq_open(fd, 2, 16)\n#       l"
+    "et slot = bin_buf_new(4096)\n#       let tag = ioq_submit(q, 4096, 4096, slot)\n#       if tag >"
+    "= 0:\n#           if ioq_wait(q, tag) == false:\n#               log.error(ioq_error(q))\n#     "
+    "  bin_buf_free(slot)\n#       ioq_close(q)\n#       bin_close(fd)\n#       return 0\n#\n# The ca"
+    "ller owns every destination buffer and keeps it alive until the matching\n# wait has returned. `"
+    "close` drains in-flight requests and joins every worker.\nneeds memory\n# Open `workers` worker "
+    "threads over an already-open readable descriptor.\n# `workers` is clamped to [1, 16] and `depth`"
+    " to [1, 1024].\naction ioq_open(fd: num, workers: num, depth: num) -> num:\n    return ioq_queue"
+    "_open(fd, workers, depth)\n\n# Submit one positioned read into `buf`. Answers a tag >= 0, or -1 "
+    "when the\n# queue is full/closed. `ioq_submit_read` is the explicit spelling.\naction ioq_submit"
+    "(q: num, offset: num, len: num, buf: num) -> num:\n    return ioq_queue_submit(q, offset, len, b"
+    "uf)\n\naction ioq_submit_read(q: num, offset: num, len: num, buf: num) -> num:\n    return ioq_q"
+    "ueue_submit_read(q, offset, len, buf)\n\n# Submit one positioned write of the first `len` bytes "
+    "of `buf`. The worker\n# reads the source before the tag completes, so keep it stable until the\n"
+    "# matching wait/poll has returned. This is how a checkpoint zone is flushed\n# without stalling "
+    "the compute loop.\naction ioq_submit_write(q: num, offset: num, len: num, buf: num) -> num:\n   "
+    " return ioq_queue_submit_write(q, offset, len, buf)\n\n# Consume one completed tag, or -1.\nacti"
+    "on ioq_poll(q: num) -> num:\n    return ioq_queue_poll(q)\n\n# Block until `tag` completes. Answ"
+    "ers false for a failed or unknown tag.\naction ioq_wait(q: num, tag: num) -> bool:\n    return i"
+    "oq_queue_wait(q, tag)\n\n# True when the request named by `tag` succeeded. Meaningful before the"
+    " tag is\n# consumed; after `wait` the answer is already known.\naction ioq_ok(q: num, tag: num) "
+    "-> bool:\n    return ioq_queue_ok(q, tag)\n\n# Completed-but-unconsumed and in-flight slot count"
+    "s, for admission control.\naction ioq_ready(q: num) -> num:\n    return ioq_queue_ready(q)\n\nac"
+    "tion ioq_inflight(q: num) -> num:\n    return ioq_queue_inflight(q)\n\n# Drain, join and free.\n"
+    "action ioq_close(q: num) -> bool:\n    return ioq_queue_close(q)\n\naction ioq_error(q: num) -> "
+    "text:\n    return ioq_queue_error(q)\n";
+
+static const char kaze_std_25[] =
     "# lib/json.kaze -- RFC 8259 JSON: a strict scanner and a deterministic stringifier.\n#\n# A JSON"
     " value is a tagged record, JVal, because Kaze is dynamically typed at run\n# time: \"kind\" says"
     " what the value is and the matching field carries it. Objects\n# keep their members as an ordere"
@@ -12521,7 +13372,7 @@ static const char kaze_std_22[] =
     "null\", json_null())\n    if (c == \"-\") or jp_digit(c):\n        return jp_number(cur)\n    re"
     "turn jp_fail(cur, \"E_JSON_CHAR\", (cur).pos)\n";
 
-static const char kaze_std_23[] =
+static const char kaze_std_26[] =
     "action lora_init(dim_in: num, dim_out: num, rank: num, seed: num) -> list:\n    return [param_ra"
     "ndn([rank, dim_in], 0.0, 0.01, seed), param_zeros([dim_out, rank])]\n\naction lora_scale(a: tens"
     "or<f32,[R,D]>, alpha: num) -> num:\n    let shape = tensor_shape(a)\n    let rank = ((shape)[0] "
@@ -12540,7 +13391,7 @@ static const char kaze_std_23[] =
     "et delta = tape_matmul(tape, mid, bt)\n    let scale = lora_scale(a, alpha)\n    return tape_add"
     "(tape, base, tape_scale(tape, delta, scale))\n";
 
-static const char kaze_std_24[] =
+static const char kaze_std_27[] =
     "# lib/map.kaze -- linear-probing hash maps over arena-backed lists.\n#\n# A map is a record hold"
     "ing a flat entry list: no pointers, no indirection, no heap.\n# Slots are found by open addressi"
     "ng with linear probing, so the whole structure lives\n# in one contiguous list and iteration ord"
@@ -12593,7 +13444,7 @@ static const char kaze_std_24[] =
     "(m: Table) -> num:\n    return (m).cap\n\naction map_keys(m: Table) -> list:\n    let out = []\n"
     "    for e in (m).entries:\n        if (e).used:\n            out += [(e).key]\n    return out\n";
 
-static const char kaze_std_25[] =
+static const char kaze_std_28[] =
     "# lib/matrix.kaze -- dense real matrices over Kaze lists.\n#\n# A Matrix is row-major: data[r * "
     "cols + c], with rows and cols the declared shape.\n# The routines here never assume data is exac"
     "tly rows * cols long: a read outside\n# the shape answers 0, and a short data list therefore beh"
@@ -12739,7 +13590,7 @@ static const char kaze_std_25[] =
     "2)] otherwise 0)]\n            c2 += 1\n        r2 += 1\n    return MatrixResult(ok: true, matri"
     "x: Matrix(rows: rows, cols: rows, data: data))\n";
 
-static const char kaze_std_26[] =
+static const char kaze_std_29[] =
     "# lib/mavlink.kaze -- MAVLink 2.0 frame assembly and parsing, without signing.\n#\n# A MAVLink 2"
     ".0 frame is:\n#\n#   offset  size  meaning\n#   0       1     magic 0xFD\n#   1       1     payl"
     "oad length, 0..255\n#   2       1     incompat_flags\n#   3       1     compat_flags\n#   4     "
@@ -12811,7 +13662,7 @@ static const char kaze_std_26[] =
     "otherwise 0), sysid: ((bytes)[5] otherwise 0), compid: ((bytes)[6] otherwise 0), payload: payloa"
     "d, crc: computed, error: \"\")\n";
 
-static const char kaze_std_27[] =
+static const char kaze_std_30[] =
     "use \"./vector.kaze\"\nuse \"./matrix.kaze\"\nuse \"./embeddings.kaze\"\nrecord StandardScaler:\n"
     "    means: list\n    stds: list\n\nrecord MinMaxScaler:\n    lows: list\n    highs: list\n\nreco"
     "rd KMeansModel:\n    centroids: list\n    assignments: list\n\nrecord PcaModel:\n    components:"
@@ -13469,7 +14320,7 @@ static const char kaze_std_27[] =
     "_predict_raw(model, x)\n    let out = []\n    for v in raw:\n        out += [ml_sigmoid(v)]\n   "
     " return out\n";
 
-static const char kaze_std_28[] =
+static const char kaze_std_31[] =
     "use \"./optim.kaze\"\naction linear(tape, x: tensor<f32,[B,D]>, w: tensor<f32,[D,H]>, b: tensor<"
     "f32,[H]>) -> tensor<f32,[B,H]>:\n    return tape_add_bias(tape, tape_matmul(tape, x, w), b)\n\na"
     "ction linear_relu(tape, x: tensor<f32,[B,D]>, w: tensor<f32,[D,H]>, b: tensor<f32,[H]>) -> tenso"
@@ -13655,7 +14506,7 @@ static const char kaze_std_28[] =
     "            if kind == 2:\n                y = tape_dropout(tape, y, ((layer)[1] otherwise 0.0),"
     " training, seed)\n        i += 1\n    return y\n";
 
-static const char kaze_std_29[] =
+static const char kaze_std_32[] =
     "action adamw(w, g, m, v, lr, beta1, beta2, eps, weight_decay, step) -> bool:\n    return opt_ada"
     "mw_step(w, g, m, v, lr, beta1, beta2, eps, weight_decay, step)\n\naction adamw_default(w, g, m, "
     "v, lr, step) -> bool:\n    return opt_adamw_step(w, g, m, v, lr, 0.9, 0.999, 0.00000001, 0.0, st"
@@ -13683,7 +14534,7 @@ static const char kaze_std_29[] =
     "_push(next, ((level)[i] otherwise 0))\n        level = next\n    return ((level)[0] otherwise 0)"
     "\n";
 
-static const char kaze_std_30[] =
+static const char kaze_std_33[] =
     "# lib/protobuf.kaze -- the protobuf wire format, without a schema.\n#\n# A protobuf message is a"
     " sequence of fields, and each field is a tag followed by its\n# payload. The tag is one varint: "
     "(field number << 3) | wire type. Only two wire types\n# are implemented here, which is enough fo"
@@ -13757,7 +14608,7 @@ static const char kaze_std_30[] =
     "ction read_tag(bytes, at) -> Tag:\n    let key = varint_decode(bytes, at)\n    return Tag(id: (("
     "key).value >> 3), wire: ((key).value & 7), next: (key).next)\n";
 
-static const char kaze_std_31[] =
+static const char kaze_std_34[] =
     "use \"./regs.kaze\"\n# lib/pwm.kaze -- a 400 Hz-class PWM actuator channel on an STM32-style tim"
     "er.\n#\n# The peripheral is a general-purpose timer: a prescaler divides the core clock into a\n"
     "# timer tick, the auto-reload register sets the tick count per output period, and a\n# compare r"
@@ -13858,7 +14709,7 @@ static const char kaze_std_31[] =
     "od.\naction pwm_wait_period(p: Pwm, limit) -> num:\n    return reg_poll_bit(reg_new((p).base, pw"
     "m_off_sr(), 32), 0, limit)\n";
 
-static const char kaze_std_32[] =
+static const char kaze_std_35[] =
     "# lib/regex.kaze -- a bounded regular-expression engine in Kaze.\n#\n# Scope is deliberately sma"
     "ll and documented: literals, `.`, character classes\n# (`[a-z]`, `[^...]`), the escapes `\\d \\w"
     " \\s \\D \\W \\S \\n \\t \\r \\xHH \\uHHHH \\u{H...}`,\n# grouping and capture groups `(...)`, n"
@@ -14251,7 +15102,7 @@ static const char kaze_std_32[] =
     "rom\n    let n = len(t)\n    if to < n:\n        n = to\n    while i < n bounded 1048576:\n     "
     "   out += ((t)[i] otherwise \"\")\n        i += 1\n    return out\n";
 
-static const char kaze_std_33[] =
+static const char kaze_std_36[] =
     "# lib/regs.kaze -- register descriptors, bit fields and bounded polling.\n#\n# A Kaze program ho"
     "lds no pointers, so a peripheral is reachable only through the mmio\n# builtins behind `needs: r"
     "egs`. This module is the thin layer between those builtins\n# and a driver. A Reg names one regi"
@@ -14347,7 +15198,7 @@ static const char kaze_std_33[] =
     " can sit in an\n# expression when a caller wants it to.\naction reg_sync() -> num:\n    mmio_fen"
     "ce()\n    return 1\n";
 
-static const char kaze_std_34[] =
+static const char kaze_std_37[] =
     "# lib/ring.kaze -- fixed-capacity circular queues over one arena-backed list.\n#\n# A ring is a "
     "slot list plus two numbers: `head` is the index of the oldest live slot,\n# `count` is how many "
     "slots are live. The live slots are [head, head + count) taken\n# modulo the capacity, so push an"
@@ -14406,7 +15257,7 @@ static const char kaze_std_34[] =
     "lots, so the capacity survives.\naction ring_clear(r: Ring) -> Ring:\n    return Ring(data: (r)."
     "data, head: 0, count: 0)\n";
 
-static const char kaze_std_35[] =
+static const char kaze_std_38[] =
     "# Canonical safety hooks. Add `use \"lib/safety.kaze\"` to a mission and run it\n# with supervis"
     "or ticks (`--ticks N --tick-ms M`).\n#\n# Battery and link-loss hooks are deliberately best-effo"
     "rt: the recovery RTL can\n# itself fail when the link is gone, so it is wrapped in `try ... othe"
@@ -14415,7 +15266,7 @@ static const char kaze_std_35[] =
     "when link_lost(3 seconds):\n    log.warn(\"link lost; returning to launch\")\n    try:\n        "
     "drone.rtl()\n    otherwise with err:\n        log.warn((err).code)\n";
 
-static const char kaze_std_36[] =
+static const char kaze_std_39[] =
     "# lib/sha256.kaze -- SHA-256 (FIPS 180-4) over Kaze text and byte lists.\n#\n# The algorithm is "
     "defined on 32-bit words and Kaze has no integer type, so every word\n# here is a double masked b"
     "ack to 32 bits. The widest expression in the compression adds\n# five such words, which is under"
@@ -14519,7 +15370,7 @@ static const char kaze_std_36[] =
     "256 of a text as 64 lowercase hex characters.\naction sha256_hex(t) -> text:\n    return sha256_"
     "hex_of_bytes(sha256(t))\n";
 
-static const char kaze_std_37[] =
+static const char kaze_std_40[] =
     "# lib/sha512.kaze -- FIPS 180-4 SHA-512 over Kaze text.\n#\n# Kaze numbers are IEEE doubles and "
     "exact integers stop at 2^53, so a 64-bit word\n# cannot live in one number. Every word in this m"
     "odule is a two-element list\n# [hi, lo] of 32-bit halves, and add64, xor64, and64, rotr64 and sh"
@@ -14670,7 +15521,7 @@ static const char kaze_std_37[] =
     "a512_hex(text) -> text:\n    let out = \"\"\n    for b in sha512(text):\n        out += sha512_h"
     "ex_byte(b)\n    return out\n";
 
-static const char kaze_std_38[] =
+static const char kaze_std_41[] =
     "# lib/spatial.kaze -- 3D kinematics: vectors, quaternions, Euler angles and rigid\n# transforms."
     " This is the maths a drone, rover or arm needs before any hardware is\n# touched: frame composit"
     "ion, heading extraction, and interpolation between attitudes.\n#\n# Conventions, fixed here once"
@@ -14771,7 +15622,7 @@ static const char kaze_std_38[] =
     "quat_rotate_vec3((a).rotation, (b).translation)), rotation: quat_multiply((a).rotation, (b).rota"
     "tion))\n";
 
-static const char kaze_std_39[] =
+static const char kaze_std_42[] =
     "# lib/spi.kaze -- a polled SPI master over the board's SPI1 window.\n#\n# The peripheral is an S"
     "TM32H7-style SPI block: a control register, a status register and\n# one data register. dist/kaz"
     "e_board_sim.h fixes the window and the offsets used here:\n#\n#     CR1 0x00   CPHA bit0, CPOL b"
@@ -14914,7 +15765,7 @@ static const char kaze_std_39[] =
     "+= 1\n    spi_release(bus)\n    return SpiBurst(status: status, bytes: bytes, waits: len(bytes))"
     "\n";
 
-static const char kaze_std_40[] =
+static const char kaze_std_43[] =
     "# Canonical eight-waypoint survey. Add `use \"lib/survey.kaze\"` and select the\n# routine expli"
     "citly:\n#\n#   kaze run mission.kaze --entry eight_point_survey --cap drone=sim --cap log\n#\n# "
     "Kaze v1.0 has no user-routine call syntax, so a library routine is reached by\n# --entry (or by "
@@ -14924,7 +15775,7 @@ static const char kaze_std_40[] =
     "2, 15), vector(47.6, 8.5004, 15), vector(47.6002, 8.5004, 15), vector(47.6004, 8.5004, 15), vect"
     "or(47.6004, 8.5002, 15)]:\n        drone.goto(point, 15 meters)\n    drone.rtl()\n";
 
-static const char kaze_std_41[] =
+static const char kaze_std_44[] =
     "# lib/systick.kaze -- the 1 microsecond time base, from a stated core clock.\n#\n# SysTick is a "
     "24-bit down counter driven by the core clock. Programming its reload to\n# hz / 1,000,000 - 1 ma"
     "kes one counter wrap exactly one microsecond, so the wrap count\n# is microseconds and the count"
@@ -15022,7 +15873,7 @@ static const char kaze_std_41[] =
     " last = up\n        spins += 1\n    return Ticker(hi: hi, last: last, cycles: cycles, base: (s)."
     "base, valid: 1)\n";
 
-static const char kaze_std_42[] =
+static const char kaze_std_45[] =
     "# lib/text.kaze -- growable and inspectable text for Kaze programs.\n#\n# Kaze text is length-ca"
     "rrying and immutable; these are the operations every program\n# needs and none of them allocate "
     "outside the current arena. There are no type\n# parameters because Kaze values are dynamic at ru"
@@ -15234,7 +16085,7 @@ static const char kaze_std_42[] =
     "\") == joined\n\ntest \"text_trim removes surrounding whitespace\":\n    let t = text_trim(\"  k"
     "aze  \")\n    require t == \"kaze\"\n";
 
-static const char kaze_std_43[] =
+static const char kaze_std_46[] =
     "# lib/time.kaze -- monotonic and UTC time, ISO 8601 formatting, durations.\n#\n# The clock comes"
     " from the two pure builtins clock_monotonic_ns() and\n# clock_utc_seconds(); everything else is "
     "arithmetic so the module stays pure.\n# ISO 8601 formatting is the civil-from-days algorithm, va"
@@ -15271,7 +16122,7 @@ static const char kaze_std_43[] =
     "-\" + time_pad2(month) + \"-\" + time_pad2(day) + \"T\" + time_pad2(hour) + \":\" + time_pad2(mi"
     "nute) + \":\" + time_pad2(second) + \"Z\")\n";
 
-static const char kaze_std_44[] =
+static const char kaze_std_47[] =
     "use \"./dma.kaze\"\nuse \"./regs.kaze\"\n# lib/uart.kaze -- a USART telemetry port: baud setup, "
     "bounded transmit, DMA send.\n#\n# The peripheral is an STM32H7-style USART block. dist/kaze_boar"
     "d_sim.h fixes the\n# window and this module uses the four registers the model implements:\n#\n# "
@@ -15373,7 +16224,7 @@ static const char kaze_std_44[] =
     "bus).base + uart_tdr_off()), ram, n, 8)\n    if status != dma_ok():\n        return UartReport(s"
     "tatus: status, sent: 0)\n    return UartReport(status: uart_ok(), sent: n)\n";
 
-static const char kaze_std_45[] =
+static const char kaze_std_48[] =
     "# lib/url.kaze -- RFC 3986 URLs: parse, format, and percent-encode components.\n#\n# A URL is sp"
     "lit into the six generic components RFC 3986 section 3 names, plus\n# one flag that says whether"
     " an authority was present at all. The flag matters:\n# \"file:///etc/hosts\" and \"file:/etc/hos"
@@ -15587,7 +16438,7 @@ static const char kaze_std_45[] =
     "rl_decode(url_slice(query_str, (eq + 1), end))\n\naction url_query_has(query_str, key) -> bool:\n"
     "    if url_query_find(query_str, key) >= 0:\n        return true\n    return false\n";
 
-static const char kaze_std_46[] =
+static const char kaze_std_49[] =
     "# lib/vector.kaze -- dynamic vectors over Kaze lists.\n#\n# A Kaze list is already a contiguous,"
     " arena-backed dynamic array: appending is\n# amortised O(1) and the value carries its length. Th"
     "is module is the disciplined\n# interface over it - the operations a program reaches for, each w"
@@ -15638,53 +16489,56 @@ static const char kaze_std_46[] =
 static const struct kaze_embedded_blob kaze_embedded_std_blobs[] = {
     { "baro.kaze", kaze_std_0, sizeof(kaze_std_0) - 1 },
     { "base64.kaze", kaze_std_1, sizeof(kaze_std_1) - 1 },
-    { "board_map.kaze", kaze_std_2, sizeof(kaze_std_2) - 1 },
-    { "bsp_rp2040.kaze", kaze_std_3, sizeof(kaze_std_3) - 1 },
-    { "bsp_stm32h7.kaze", kaze_std_4, sizeof(kaze_std_4) - 1 },
-    { "can.kaze", kaze_std_5, sizeof(kaze_std_5) - 1 },
-    { "crc.kaze", kaze_std_6, sizeof(kaze_std_6) - 1 },
-    { "data.kaze", kaze_std_7, sizeof(kaze_std_7) - 1 },
-    { "dma.kaze", kaze_std_8, sizeof(kaze_std_8) - 1 },
-    { "dronecan.kaze", kaze_std_9, sizeof(kaze_std_9) - 1 },
-    { "dshot.kaze", kaze_std_10, sizeof(kaze_std_10) - 1 },
-    { "dsp.kaze", kaze_std_11, sizeof(kaze_std_11) - 1 },
-    { "ed25519.kaze", kaze_std_12, sizeof(kaze_std_12) - 1 },
-    { "embeddings.kaze", kaze_std_13, sizeof(kaze_std_13) - 1 },
-    { "fs.kaze", kaze_std_14, sizeof(kaze_std_14) - 1 },
-    { "guardrail.kaze", kaze_std_15, sizeof(kaze_std_15) - 1 },
-    { "heap.kaze", kaze_std_16, sizeof(kaze_std_16) - 1 },
-    { "hex.kaze", kaze_std_17, sizeof(kaze_std_17) - 1 },
-    { "hmac.kaze", kaze_std_18, sizeof(kaze_std_18) - 1 },
-    { "http.kaze", kaze_std_19, sizeof(kaze_std_19) - 1 },
-    { "i2c.kaze", kaze_std_20, sizeof(kaze_std_20) - 1 },
-    { "imu.kaze", kaze_std_21, sizeof(kaze_std_21) - 1 },
-    { "json.kaze", kaze_std_22, sizeof(kaze_std_22) - 1 },
-    { "lora.kaze", kaze_std_23, sizeof(kaze_std_23) - 1 },
-    { "map.kaze", kaze_std_24, sizeof(kaze_std_24) - 1 },
-    { "matrix.kaze", kaze_std_25, sizeof(kaze_std_25) - 1 },
-    { "mavlink.kaze", kaze_std_26, sizeof(kaze_std_26) - 1 },
-    { "ml.kaze", kaze_std_27, sizeof(kaze_std_27) - 1 },
-    { "nn.kaze", kaze_std_28, sizeof(kaze_std_28) - 1 },
-    { "optim.kaze", kaze_std_29, sizeof(kaze_std_29) - 1 },
-    { "protobuf.kaze", kaze_std_30, sizeof(kaze_std_30) - 1 },
-    { "pwm.kaze", kaze_std_31, sizeof(kaze_std_31) - 1 },
-    { "regex.kaze", kaze_std_32, sizeof(kaze_std_32) - 1 },
-    { "regs.kaze", kaze_std_33, sizeof(kaze_std_33) - 1 },
-    { "ring.kaze", kaze_std_34, sizeof(kaze_std_34) - 1 },
-    { "safety.kaze", kaze_std_35, sizeof(kaze_std_35) - 1 },
-    { "sha256.kaze", kaze_std_36, sizeof(kaze_std_36) - 1 },
-    { "sha512.kaze", kaze_std_37, sizeof(kaze_std_37) - 1 },
-    { "spatial.kaze", kaze_std_38, sizeof(kaze_std_38) - 1 },
-    { "spi.kaze", kaze_std_39, sizeof(kaze_std_39) - 1 },
-    { "survey.kaze", kaze_std_40, sizeof(kaze_std_40) - 1 },
-    { "systick.kaze", kaze_std_41, sizeof(kaze_std_41) - 1 },
-    { "text.kaze", kaze_std_42, sizeof(kaze_std_42) - 1 },
-    { "time.kaze", kaze_std_43, sizeof(kaze_std_43) - 1 },
-    { "uart.kaze", kaze_std_44, sizeof(kaze_std_44) - 1 },
-    { "url.kaze", kaze_std_45, sizeof(kaze_std_45) - 1 },
-    { "vector.kaze", kaze_std_46, sizeof(kaze_std_46) - 1 },
+    { "bin.kaze", kaze_std_2, sizeof(kaze_std_2) - 1 },
+    { "bit.kaze", kaze_std_3, sizeof(kaze_std_3) - 1 },
+    { "board_map.kaze", kaze_std_4, sizeof(kaze_std_4) - 1 },
+    { "bsp_rp2040.kaze", kaze_std_5, sizeof(kaze_std_5) - 1 },
+    { "bsp_stm32h7.kaze", kaze_std_6, sizeof(kaze_std_6) - 1 },
+    { "can.kaze", kaze_std_7, sizeof(kaze_std_7) - 1 },
+    { "crc.kaze", kaze_std_8, sizeof(kaze_std_8) - 1 },
+    { "data.kaze", kaze_std_9, sizeof(kaze_std_9) - 1 },
+    { "dma.kaze", kaze_std_10, sizeof(kaze_std_10) - 1 },
+    { "dronecan.kaze", kaze_std_11, sizeof(kaze_std_11) - 1 },
+    { "dshot.kaze", kaze_std_12, sizeof(kaze_std_12) - 1 },
+    { "dsp.kaze", kaze_std_13, sizeof(kaze_std_13) - 1 },
+    { "ed25519.kaze", kaze_std_14, sizeof(kaze_std_14) - 1 },
+    { "embeddings.kaze", kaze_std_15, sizeof(kaze_std_15) - 1 },
+    { "fs.kaze", kaze_std_16, sizeof(kaze_std_16) - 1 },
+    { "guardrail.kaze", kaze_std_17, sizeof(kaze_std_17) - 1 },
+    { "heap.kaze", kaze_std_18, sizeof(kaze_std_18) - 1 },
+    { "hex.kaze", kaze_std_19, sizeof(kaze_std_19) - 1 },
+    { "hmac.kaze", kaze_std_20, sizeof(kaze_std_20) - 1 },
+    { "http.kaze", kaze_std_21, sizeof(kaze_std_21) - 1 },
+    { "i2c.kaze", kaze_std_22, sizeof(kaze_std_22) - 1 },
+    { "imu.kaze", kaze_std_23, sizeof(kaze_std_23) - 1 },
+    { "ioq.kaze", kaze_std_24, sizeof(kaze_std_24) - 1 },
+    { "json.kaze", kaze_std_25, sizeof(kaze_std_25) - 1 },
+    { "lora.kaze", kaze_std_26, sizeof(kaze_std_26) - 1 },
+    { "map.kaze", kaze_std_27, sizeof(kaze_std_27) - 1 },
+    { "matrix.kaze", kaze_std_28, sizeof(kaze_std_28) - 1 },
+    { "mavlink.kaze", kaze_std_29, sizeof(kaze_std_29) - 1 },
+    { "ml.kaze", kaze_std_30, sizeof(kaze_std_30) - 1 },
+    { "nn.kaze", kaze_std_31, sizeof(kaze_std_31) - 1 },
+    { "optim.kaze", kaze_std_32, sizeof(kaze_std_32) - 1 },
+    { "protobuf.kaze", kaze_std_33, sizeof(kaze_std_33) - 1 },
+    { "pwm.kaze", kaze_std_34, sizeof(kaze_std_34) - 1 },
+    { "regex.kaze", kaze_std_35, sizeof(kaze_std_35) - 1 },
+    { "regs.kaze", kaze_std_36, sizeof(kaze_std_36) - 1 },
+    { "ring.kaze", kaze_std_37, sizeof(kaze_std_37) - 1 },
+    { "safety.kaze", kaze_std_38, sizeof(kaze_std_38) - 1 },
+    { "sha256.kaze", kaze_std_39, sizeof(kaze_std_39) - 1 },
+    { "sha512.kaze", kaze_std_40, sizeof(kaze_std_40) - 1 },
+    { "spatial.kaze", kaze_std_41, sizeof(kaze_std_41) - 1 },
+    { "spi.kaze", kaze_std_42, sizeof(kaze_std_42) - 1 },
+    { "survey.kaze", kaze_std_43, sizeof(kaze_std_43) - 1 },
+    { "systick.kaze", kaze_std_44, sizeof(kaze_std_44) - 1 },
+    { "text.kaze", kaze_std_45, sizeof(kaze_std_45) - 1 },
+    { "time.kaze", kaze_std_46, sizeof(kaze_std_46) - 1 },
+    { "uart.kaze", kaze_std_47, sizeof(kaze_std_47) - 1 },
+    { "url.kaze", kaze_std_48, sizeof(kaze_std_48) - 1 },
+    { "vector.kaze", kaze_std_49, sizeof(kaze_std_49) - 1 },
 };
 
-#define KAZE_EMBEDDED_STD_COUNT 47
+#define KAZE_EMBEDDED_STD_COUNT 50
 
 #endif /* KAZE_EMBEDDED_RT_H */
