@@ -258,10 +258,21 @@ def main():
     elided_sites = count_sites(elided_c)
 
     dist = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "dist"))
+    extra_units = []
+    may_need_pthread = False
+    if "kaze_bitfield.h" in raw_c:
+        extra_units.append(os.path.join(dist, "kaze_bitfield.c"))
+    if "kaze_ioq.h" in raw_c:
+        extra_units.append(os.path.join(dist, "kaze_ioq.c"))
+        may_need_pthread = True
     def build(cpath, out):
-        return run(["cc", "-std=c99", "-O2", "-w", "-I", dist, cpath,
-                    os.path.join(dist, "kaze_rt.c"),
-                    os.path.join(dist, "kaze_fs.c"), "-lm", "-o", out])
+        cmd = ["cc", "-std=c99", "-O2", "-w", "-I", dist, cpath,
+               os.path.join(dist, "kaze_rt.c"),
+               os.path.join(dist, "kaze_fs.c")] + extra_units
+        if may_need_pthread:
+            cmd.append("-pthread")
+        cmd += ["-lm", "-o", out]
+        return run(cmd)
     raw_bin = os.path.join(outdir, name + ".raw")
     elided_bin = os.path.join(outdir, name + ".elided")
     if build(raw_path, raw_bin).returncode != 0 or build(elided_path, elided_bin).returncode != 0:

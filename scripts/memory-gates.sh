@@ -151,12 +151,15 @@ if [ "$rc" -eq 0 ]; then echo "built $(basename "$COMPILER")"; fi
 gate_end $rc
 
 # ── gates 2-5: the four heaviest commands on the monolith ───────────────
+# Plan 24 added the binary/bitplane/async builtin table and the C bridges; the
+# monolith grew by ~100 lines and the compiler source by the new bridge strings.
+# The ratchet below is re-measured on this tree (67/70/117-126 MB) plus margin.
 gate_begin "check on the monolith"
-budget check 1200 66 54 0 "$COMPILER" check "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
+budget check 1200 70 54 0 "$COMPILER" check "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
 gate_end $rc
 
 gate_begin "compile on the monolith"
-budget compile 1200 68 54 0 "$COMPILER" compile "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
+budget compile 1200 74 54 0 "$COMPILER" compile "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
 gate_end $rc
 
 gate_begin "to-machine on the monolith"
@@ -179,7 +182,7 @@ gate_end $rc
 # what actually happens instead of hiding it, and the footprint is still held to
 # the same ceiling.
 gate_begin "emit-qbe on the monolith"
-budget emit-qbe 1400 110 85 1 "$COMPILER" emit-qbe "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
+budget emit-qbe 1400 135 85 1 "$COMPILER" emit-qbe "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
 gate_end $rc
 
 # ── gates: the developer-facing CLI ─────────────────────────────────────
@@ -187,7 +190,7 @@ gate_end $rc
 # system linker in one process, so this is the footprint a person actually sees.
 gate_begin "CLI check on the monolith"
 if [ -x bin/kaze ]; then
-    budget_rss cli-check 66 54 0 ./bin/kaze check "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
+    budget_rss cli-check 70 54 0 ./bin/kaze check "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
 else
     echo "bin/kaze is not built (run scripts/build-cli.sh)" >>"$GATE_OUT"; rc=1
 fi

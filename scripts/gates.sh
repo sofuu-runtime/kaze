@@ -108,6 +108,7 @@ run 'unboxing, views, dce (phase 17)' env KAZE_P17_SKIP_FIXPOINT=1 bash scripts/
 run 'memory budgets (plan 17)' bash scripts/memory-gates.sh
 run 'python parity (plan 19)' bash scripts/phase19/phase19-gates.sh
 run 'dataset prep + file I/O (plan 23)' bash scripts/phase23/phase23-gates.sh
+run 'binary I/O + bitplanes (plan 24)' bash scripts/phase24/phase24-gates.sh
 run 'ML surface' bash scripts/ml-surface-check.sh
 run 'shuffle' bash scripts/shuffle-check.sh
 run 'formatter' bash scripts/fmt-check.sh

@@ -1,6 +1,6 @@
 # ensure-baseline.txt -- routines returning a record or list
-# without an ensure clause, frozen on 2026-12-06.
-# Reason: Plan 23: csv_prepare_split returns the prepare summary [ok, rows, classes, means, stds]
+# without an ensure clause, frozen on 2026-12-08.
+# Reason: Plan 23: csv_prepare_split returns the prepare summary [ok, rows, classes, means, stds]; Plan 24: batch bitplane kernels return an opaque runtime list with no verifier length rule
 # Format: <path>::<routine>. Remove an entry when the routine gains an ensure.
 compiler/ast.kaze::use_symbols
 compiler/ast.kaze::with_pub
@@ -191,6 +191,10 @@ lib/base64.kaze::base64_fail
 lib/base64.kaze::base64_ok
 lib/base64.kaze::base64_result
 lib/base64.kaze::base64_url_decode
+lib/bit.kaze::bit_popcnt_diff
+lib/bit.kaze::bit_popcnt_dot
+lib/bit.kaze::bit_popcount_diff_rows
+lib/bit.kaze::bit_popcount_dot
 lib/bsp_rp2040.kaze::bsp_rp2040_board
 lib/bsp_rp2040.kaze::bsp_rp2040_can_path
 lib/bsp_rp2040.kaze::bsp_rp2040_clock_from_registers
