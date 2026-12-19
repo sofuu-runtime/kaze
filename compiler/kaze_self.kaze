@@ -5200,9 +5200,7 @@ action wcet_expr(e: AstNode, items, depth) -> num:
     if k == "FALLBACK":
         let a = wcet_expr(child_at(e, 0), items, depth)
         let b = wcet_expr(child_at(e, 1), items, depth)
-        if b > a:
-            return b
-        return a
+        return (a + b)
     if k == "IN_UNIT":
         return (4 + wcet_expr(child_at(e, 0), items, depth))
     if k == "CALL":
@@ -5213,7 +5211,21 @@ action wcet_expr(e: AstNode, items, depth) -> num:
             let callee = routine_named(items, (e).name)
             if (callee).kind != "NONE":
                 let cb = child_at(callee, 2)
-                total = (16 + wcet_stmts((cb).children, items, (depth + 1)))
+                let cc = child_at(callee, 1)
+                let rbound = 0
+                let ri = 0
+                while ri < len((cc).children) bounded 1000:
+                    let cnode = child_at(cc, ri)
+                    if (cnode).kind == "RECURSION_BOUND":
+                        rbound = text_to_num((cnode).val_str)
+                    ri += 1
+                if rbound >= 1:
+                    if depth >= rbound:
+                        total = 16
+                    else:
+                        total = (16 + wcet_stmts((cb).children, items, (depth + 1)))
+                else:
+                    total = (16 + wcet_stmts((cb).children, items, (depth + 1)))
         for a in (e).children:
             total += wcet_expr(a, items, depth)
         return total
@@ -5260,8 +5272,12 @@ action wcet_stmt(s: AstNode, items, depth) -> num:
         let body = wcet_stmts(kids_of(child_at(s, 1)), items, depth)
         return (((4 + body) * 1000000) + 8)
     if k == "PARALLEL_FOR":
+        let iter = child_at(s, 0)
         let body = wcet_stmts(kids_of(child_at(s, 1)), items, depth)
-        return ((8 + body) * 8)
+        let count = 1000000
+        if (iter).kind == "LIST":
+            count = len((iter).children)
+        return (((4 + body) * count) + 8)
     if k == "REPEAT":
         let count = wcet_expr(child_at(s, 0), items, depth)
         let body = wcet_stmts(kids_of(child_at(s, 1)), items, depth)
@@ -7743,7 +7759,7 @@ action pkg_trim(s: text) -> text:
     let going = 1
     while (start < n) and (going == 1) bounded 100000:
         let c = ((s)[start] otherwise "")
-        if (c == " ") or (c == "\t") or (c == "r"):
+        if (c == " ") or (c == "\t") or (c == character(13)):
             start += 1
         else:
             going = 0
@@ -7751,7 +7767,7 @@ action pkg_trim(s: text) -> text:
     let going2 = 1
     while (stop > start) and (going2 == 1) bounded 100000:
         let c = ((s)[(stop - 1)] otherwise "")
-        if (c == " ") or (c == "\t") or (c == "r") or (c == "\n"):
+        if (c == " ") or (c == "\t") or (c == character(13)) or (c == "\n"):
             stop -= 1
         else:
             going2 = 0
@@ -7863,18 +7879,46 @@ action pkg_add_unique(items: list, want: text) -> list:
         out += [want]
     return out
 
+action pkg_has_url_key(raw: text) -> num:
+    let n = len(raw)
+    let i = 0
+    let quoted = 0
+    while (i + 3) <= n bounded 1000000:
+        let c = ((raw)[i] otherwise "")
+        if c == "\"":
+            if quoted == 0:
+                quoted = 1
+            else:
+                quoted = 0
+        elif (quoted == 0) and (mz_slice(raw, i, (i + 3)) == "url"):
+            let prev_ok = 0
+            if i == 0:
+                prev_ok = 1
+            else:
+                let p = ((raw)[(i - 1)] otherwise "")
+                if (p == "{") or (p == ",") or (p == " ") or (p == "\t"):
+                    prev_ok = 1
+            if prev_ok == 1:
+                let j = (i + 3)
+                while (j < n) and ((((raw)[j] otherwise "") == " ") or (((raw)[j] otherwise "") == "\t")) bounded 1000:
+                    j += 1
+                if (j < n) and (((raw)[j] otherwise "") == "="):
+                    return 1
+        i += 1
+    return 0
+
 action pkg_dep_value(name: text, val: text) -> PkgDep:
     let raw = pkg_trim(val)
     let network = 0
-    if (pkg_has(raw, "http://") == 1) or (pkg_has(raw, "https://") == 1) or (pkg_has(raw, "git+") == 1) or (pkg_has(raw, "registry:") == 1):
+    if (pkg_has(raw, "http://") == 1) or (pkg_has(raw, "https://") == 1) or (pkg_has(raw, "git+") == 1) or (pkg_has(raw, "git://") == 1) or (pkg_has(raw, "ssh://") == 1) or (pkg_has(raw, "ftp://") == 1) or (pkg_has(raw, "git@") == 1) or (pkg_has(raw, "registry:") == 1):
         network = 1
-    if (pkg_has(raw, "url =") == 1) or (pkg_has(raw, "url=") == 1):
+    if pkg_has_url_key(raw) == 1:
         network = 1
     let path = ""
     if network == 1:
         path = ""
     elif ((raw)[0] otherwise "") == "{":
-        # { path = "vendor/kit" }
+        # { path = "vendor/kit" } or { path = "vendor/kit", version = "0.1" }
         let p = pkg_has(raw, "path =")
         let at = 0
         if p == 0:
@@ -7885,11 +7929,20 @@ action pkg_dep_value(name: text, val: text) -> PkgDep:
             let rest = pkg_trim(mz_slice(raw, (at + 5), len(raw)))
             if (len(rest) > 0) and (((rest)[0] otherwise "") == "="):
                 rest = pkg_trim(mz_slice(rest, 1, len(rest)))
-            path = pkg_unquote(rest)
-            if (len(path) > 0) and (((path)[(len(path) - 1)] otherwise "") == "}"):
-                path = pkg_unquote(mz_slice(path, 0, (len(path) - 1)))
-        if (len(path) > 0) and (((path)[(len(path) - 1)] otherwise "") == "}"):
-            path = pkg_unquote(mz_slice(path, 0, (len(path) - 1)))
+            if (len(rest) > 0) and (((rest)[0] otherwise "") == "\""):
+                let close_q = mz_index(rest, "\"", 1)
+                if close_q > 0:
+                    path = mz_slice(rest, 1, close_q)
+                else:
+                    path = pkg_unquote(rest)
+            else:
+                let comma = mz_index(rest, ",", 0)
+                if comma >= 0:
+                    rest = pkg_trim(mz_slice(rest, 0, comma))
+                let brace = mz_index(rest, "}", 0)
+                if brace >= 0:
+                    rest = pkg_trim(mz_slice(rest, 0, brace))
+                path = pkg_unquote(rest)
     else:
         path = pkg_unquote(raw)
     return PkgDep(name: name, path: path, network: network, raw: raw)
@@ -10658,7 +10711,7 @@ action migrate_source(src):
             out += c
             i += 1
             line_start = 1
-        elif (c == " ") or (c == "\t") or (c == "r"):
+        elif (c == " ") or (c == "\t") or (c == character(13)):
             out += c
             i += 1
         elif c == "#":
@@ -21291,7 +21344,7 @@ action dap_trim(s: text) -> text:
     let going = 1
     while (start < n) and (going == 1) bounded 1000000:
         let c = ((s)[start] otherwise "")
-        if (c == " ") or (c == "\t") or (c == "r") or (c == "\n"):
+        if (c == " ") or (c == "\t") or (c == character(13)) or (c == "\n"):
             start += 1
         else:
             going = 0
@@ -21299,7 +21352,7 @@ action dap_trim(s: text) -> text:
     let going2 = 1
     while (stop > start) and (going2 == 1) bounded 1000000:
         let c = ((s)[(stop - 1)] otherwise "")
-        if (c == " ") or (c == "\t") or (c == "r") or (c == "\n"):
+        if (c == " ") or (c == "\t") or (c == character(13)) or (c == "\n"):
             stop -= 1
         else:
             going2 = 0
