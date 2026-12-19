@@ -277,7 +277,17 @@ assert data[:4] == b"\x7fELF"
 sp, rv = struct.unpack("<II", open(binp, "rb").read()[:8])
 assert 0x24000000 <= sp <= 0x24080000, "initial SP %08x not in AXI SRAM" % sp
 assert (rv & 1) == 1 and 0x08000140 <= (rv & ~1) < 0x08001000, "reset vector %08x" % rv
-nm = subprocess.run(["/opt/homebrew/opt/llvm/bin/llvm-nm", elf], capture_output=True, text=True).stdout
+import shutil
+nm_bin = shutil.which("llvm-nm")
+if not nm_bin:
+    try:
+        prefix = subprocess.run(["brew", "--prefix", "llvm"], capture_output=True, text=True).stdout.strip()
+        if prefix:
+            nm_bin = prefix + "/bin/llvm-nm"
+    except FileNotFoundError:
+        pass
+assert nm_bin, "llvm-nm not found on PATH or via Homebrew llvm"
+nm = subprocess.run([nm_bin, elf], capture_output=True, text=True).stdout
 assert " kaze_static_arena" in nm, "static arena symbol missing"
 assert " g_pfnVectors" in nm and " Reset_Handler" in nm
 assert " malloc" not in nm, "heap symbol present in -DKAZE_NO_HEAP image"
@@ -328,7 +338,17 @@ assert struct.unpack("<I", boot2[252:])[0] == crc_seed, "boot2 CRC mismatch"
 sp, rv = struct.unpack("<II", b[256:264])
 assert 0x20000000 <= sp <= 0x20042000, "initial SP %08x not in SRAM" % sp
 assert (rv & 1) == 1 and 0x10000100 <= (rv & ~1) < 0x1001ff00, "reset vector %08x" % rv
-nm = subprocess.run(["/opt/homebrew/opt/llvm/bin/llvm-nm", elf], capture_output=True, text=True).stdout
+import shutil
+nm_bin = shutil.which("llvm-nm")
+if not nm_bin:
+    try:
+        prefix = subprocess.run(["brew", "--prefix", "llvm"], capture_output=True, text=True).stdout.strip()
+        if prefix:
+            nm_bin = prefix + "/bin/llvm-nm"
+    except FileNotFoundError:
+        pass
+assert nm_bin, "llvm-nm not found on PATH or via Homebrew llvm"
+nm = subprocess.run([nm_bin, elf], capture_output=True, text=True).stdout
 assert " kaze_static_arena" in nm
 assert "_boot2_image" in nm and " g_pfnVectors" in nm and " Reset_Handler" in nm
 assert " malloc" not in nm, "heap symbol present in -DKAZE_NO_HEAP image"

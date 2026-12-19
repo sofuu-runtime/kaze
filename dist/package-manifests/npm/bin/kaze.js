@@ -55,7 +55,11 @@ function candidates() {
 function isSelf(cand) {
   try {
     if (fs.realpathSync(cand) === fs.realpathSync(__filename)) return true;
-    const head = fs.readFileSync(cand).slice(0, 256).toString('utf8');
+    const fd = fs.openSync(cand, 'r');
+    const buf = Buffer.alloc(256);
+    const n = fs.readSync(fd, buf, 0, 256, 0);
+    fs.closeSync(fd);
+    const head = buf.slice(0, n).toString('utf8');
     if (head.startsWith('#!') && head.indexOf('kaze.js') >= 0) return true;
   } catch (e) {
     return false;

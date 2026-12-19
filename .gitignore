@@ -31,3 +31,7 @@ __pycache__/
 
 # Generated WebAssembly artifacts (scripts/build-playground.sh)
 /playground/build/
+
+# Generated Python packaging outputs
+dist/package-manifests/pypi/dist/
+*.egg-info/

@@ -29,7 +29,11 @@ if grep -q 'E_KAZE' "$OUT/check.out"; then cat "$OUT/check.out" >&2; exit 1; fi
   "$OUT/startup.o" "$OUT/firmware.o" "$OUT/kaze_rt.o" "$OUT/kaze_baremetal.o" "$OUT/board.o" \
   -o "$OUT/firmware.elf"
 OBJCOPY=$(command -v llvm-objcopy 2>/dev/null || true)
-[ -n "$OBJCOPY" ] || OBJCOPY=/opt/homebrew/opt/llvm/bin/llvm-objcopy
+if [ -z "$OBJCOPY" ] && command -v brew >/dev/null 2>&1; then
+  LLVM_PREFIX=$(brew --prefix llvm 2>/dev/null || true)
+  [ -n "$LLVM_PREFIX" ] && [ -x "$LLVM_PREFIX/bin/llvm-objcopy" ] && OBJCOPY="$LLVM_PREFIX/bin/llvm-objcopy"
+fi
+[ -n "$OBJCOPY" ] || { echo "stm32h7_pixhawk: llvm-objcopy not found on PATH or via Homebrew llvm" >&2; exit 1; }
 "$OBJCOPY" -O binary "$OUT/firmware.elf" "$OUT/firmware.bin"
 python3 "$ROOT/targets/uf2.py" "$OUT/firmware.bin" "$OUT/firmware.uf2" 0x08000000 0x6db66082 --verify
 echo "stm32h7_pixhawk: $(wc -c < "$OUT/firmware.elf" | tr -d ' ') byte elf, $(wc -c < "$OUT/firmware.bin" | tr -d ' ') byte bin, $(wc -c < "$OUT/firmware.uf2" | tr -d ' ') byte uf2"

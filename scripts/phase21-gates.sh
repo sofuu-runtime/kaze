@@ -197,7 +197,7 @@ elif ! command -v node >/dev/null 2>&1; then
     echo "node not found" >"$GATE_OUT"
     gate_end 77
 elif ! NODE_PATH="$(npm root -g 2>/dev/null)" node -e "require('playwright')" >/dev/null 2>&1; then
-    echo "playwright is not installed (set NODE_PATH to its global modules)"
+    echo "playwright is not installed (set NODE_PATH to its global modules)" >"$GATE_OUT"
     gate_end 77
 else
     PORT=$((18000 + ($$ % 1000)))

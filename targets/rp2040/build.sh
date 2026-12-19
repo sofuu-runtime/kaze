@@ -22,7 +22,11 @@ mkdir -p "$OUT"
 if grep -q 'E_KAZE' "$OUT/check.out"; then cat "$OUT/check.out" >&2; exit 1; fi
 "$KAZE" emit-c "$HERE/firmware.kaze" > "$OUT/firmware.c"
 OBJCOPY=$(command -v llvm-objcopy 2>/dev/null || true)
-[ -n "$OBJCOPY" ] || OBJCOPY=/opt/homebrew/opt/llvm/bin/llvm-objcopy
+if [ -z "$OBJCOPY" ] && command -v brew >/dev/null 2>&1; then
+  LLVM_PREFIX=$(brew --prefix llvm 2>/dev/null || true)
+  [ -n "$LLVM_PREFIX" ] && [ -x "$LLVM_PREFIX/bin/llvm-objcopy" ] && OBJCOPY="$LLVM_PREFIX/bin/llvm-objcopy"
+fi
+[ -n "$OBJCOPY" ] || { echo "rp2040: llvm-objcopy not found on PATH or via Homebrew llvm" >&2; exit 1; }
 # Stage2 boot block: assemble, extract .boot2, pad + CRC32 into .S, assemble.
 "${CC[@]}" -c "$HERE/boot2_generic.S" -o "$OUT/boot2.o"
 "$OBJCOPY" -O binary -j .boot2 "$OUT/boot2.o" "$OUT/boot2.bin"

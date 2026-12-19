@@ -243,7 +243,11 @@ gate_begin "ambient network dependency -> E_KAZE_PKG_UNVERIFIED"
         echo "pkg add --url accepted a network dependency (rc=$rc)"; cat netadd2.out; exit 1
     fi
     cmp -s kaze.toml "$TMP/app.toml.good" || { echo "failed add modified kaze.toml"; exit 1; }
-    sed -i '' 's|path = "vendor/kit"|url = "https://example.com/kit.tgz"|' kaze.toml
+    python3 - <<'PY'
+p = "kaze.toml"
+s = open(p, "r", encoding="utf-8").read()
+open(p, "w", encoding="utf-8").write(s.replace('path = "vendor/kit"', 'url = "https://example.com/kit.tgz"'))
+PY
     "$KAZE" pkg verify >netverify.out 2>&1
     rc=$?
     cp "$TMP/app.toml.good" kaze.toml
