@@ -43,6 +43,8 @@ struct kaze_llama_t {
     /* Non-zero when the caller supplied the linear storage that backs the
      * handle, its metadata and the KV cache. */
     int caller_arena;
+    /* Non-zero when the handle came from the KAZE_MODEL_ARENA global arena. */
+    int owns_global_arena;
     kaze_gguf_t *gguf;
     int32_t n_layer;
     int32_t n_embd;
@@ -175,22 +177,25 @@ static void layer_name(char *buf, size_t cap, int32_t layer, const char *suffix)
 static kaze_llama_t *kaze_llama_open_storage(const char *path, kaze_arena_t *caller_arena);
 
 /* Phase 18: a host that wants model handles inside its own linear arena sets
- * KAZE_MODEL_ARENA=<bytes> once; open then carves a single arena of that size
- * from static storage and places the handle, metadata and KV cache in it.
- * kaze_llama_close leaves the arena bound to the static buffer and reusable,
- * so many open/close cycles never grow the heap and an ASan run sees no
- * allocation owned by the model. Zero/unset keeps the heap path. */
+ * KAZE_MODEL_ARENA=<bytes> once; open then lazily allocates a single arena of
+ * that size (no 256 MiB static BSS when unset) and places the handle, metadata
+ * and KV cache in it. Active open handles are reference-counted so opening a
+ * second model carves from remaining space instead of resetting and clobbering
+ * the first; closing the last model frees the backing buffer. */
 #ifndef KAZE_MODEL_ARENA_DEFAULT_BYTES
 #define KAZE_MODEL_ARENA_DEFAULT_BYTES ((size_t)256u * 1024u * 1024u)
 #endif
-static uint8_t g_model_caller_storage[KAZE_MODEL_ARENA_DEFAULT_BYTES];
+static uint8_t *g_model_caller_storage;
+static size_t g_model_caller_cap;
 static kaze_arena_t g_model_caller_arena;
 static int g_model_caller_ready;
+static int g_model_caller_refs;
 
 static kaze_arena_t *kaze_model_caller_arena(void)
 {
     const char *env = getenv("KAZE_MODEL_ARENA");
     long n;
+    size_t want;
     if (env == NULL || env[0] == '\0') {
         return NULL;
     }
@@ -198,19 +203,30 @@ static kaze_arena_t *kaze_model_caller_arena(void)
     if (n <= 0) {
         return NULL;
     }
-    if ((size_t)n > sizeof g_model_caller_storage) {
-        n = (long)sizeof g_model_caller_storage;
+    want = (size_t)n;
+    if (want > KAZE_MODEL_ARENA_DEFAULT_BYTES) {
+        want = KAZE_MODEL_ARENA_DEFAULT_BYTES;
     }
     if (!g_model_caller_ready) {
-        kaze_arena_init(&g_model_caller_arena, g_model_caller_storage,
-                        (size_t)KAZE_MODEL_ARENA_DEFAULT_BYTES);
+        g_model_caller_storage = (uint8_t *)malloc(want);
+        if (g_model_caller_storage == NULL) {
+            (void)kaze_trap(KAZE_ERR_OOM, "KAZE_MODEL_ARENA allocation failed");
+            return NULL;
+        }
+        g_model_caller_cap = want;
+        kaze_arena_init(&g_model_caller_arena, g_model_caller_storage, want);
         g_model_caller_ready = 1;
-    }
-    kaze_arena_reset(&g_model_caller_arena);
-    /* Reset makes the full storage available again; the model needs no more
-     * than the configured slice. */
-    if ((size_t)n < sizeof g_model_caller_storage) {
-        kaze_arena_init(&g_model_caller_arena, g_model_caller_storage, (size_t)n);
+    } else if (g_model_caller_refs == 0) {
+        kaze_arena_reset(&g_model_caller_arena);
+        if (want != g_model_caller_cap) {
+            uint8_t *buf = (uint8_t *)realloc(g_model_caller_storage, want);
+            if (buf != NULL) {
+                g_model_caller_storage = buf;
+                g_model_caller_cap = want;
+            }
+            kaze_arena_init(&g_model_caller_arena, g_model_caller_storage,
+                            g_model_caller_cap);
+        }
     }
     return &g_model_caller_arena;
 }
@@ -218,7 +234,20 @@ static kaze_arena_t *kaze_model_caller_arena(void)
 kaze_llama_t *kaze_llama_open(const char *path)
 {
     kaze_arena_t *caller = kaze_model_caller_arena();
-    return kaze_llama_open_storage(path, caller);
+    kaze_llama_t *m = kaze_llama_open_storage(path, caller);
+    if (caller == &g_model_caller_arena) {
+        if (m != NULL) {
+            m->owns_global_arena = 1;
+            g_model_caller_refs++;
+        } else if (g_model_caller_refs == 0 && g_model_caller_ready) {
+            free(g_model_caller_storage);
+            g_model_caller_storage = NULL;
+            g_model_caller_cap = 0;
+            memset(&g_model_caller_arena, 0, sizeof g_model_caller_arena);
+            g_model_caller_ready = 0;
+        }
+    }
+    return m;
 }
 
 /* Open a model whose handle, metadata and KV cache live in the caller's linear
@@ -425,13 +454,22 @@ void kaze_llama_close(kaze_llama_t *model)
     if (model == NULL) {
         return;
     }
+    /* Evict GPU weight buffers cached by mmap address before unmapping. */
+    kaze_gpu_flush_caches();
     kaze_gguf_close(model->gguf);
     if (model->caller_arena) {
-        /* Storage belongs to the caller's linear arena: only the mappings and
-         * the scratch resources owned by the model are released here. The
-         * handle, metadata and KV cache bytes remain in the caller arena and
-         * are observed as used bytes (kaze_arena_used), never freed behind the
-         * caller's back. */
+        int owns_global = model->owns_global_arena;
+        model->owns_global_arena = 0;
+        if (owns_global && g_model_caller_refs > 0) {
+            g_model_caller_refs--;
+            if (g_model_caller_refs == 0 && g_model_caller_ready) {
+                free(g_model_caller_storage);
+                g_model_caller_storage = NULL;
+                g_model_caller_cap = 0;
+                memset(&g_model_caller_arena, 0, sizeof g_model_caller_arena);
+                g_model_caller_ready = 0;
+            }
+        }
         return;
     }
     kaze_arena_free(&model->kv_arena);

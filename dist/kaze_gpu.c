@@ -20,6 +20,7 @@ typedef struct kaze_gpu_backend_entry {
 
 static kaze_gpu_backend_entry g_backends[KAZE_GPU_BACKENDS_MAX];
 static size_t g_nbackends;
+static kaze_gpu_hooks_t g_direct_hooks;
 static int g_direct_install;
 
 static int kaze_gpu_generic_on(const char *on)
@@ -44,6 +45,7 @@ void kaze_gpu_register(const kaze_gpu_hooks_t *hooks)
     size_t i;
     if (hooks == NULL) {
         memset(&kaze_gpu_hooks, 0, sizeof(kaze_gpu_hooks));
+        memset(&g_direct_hooks, 0, sizeof(g_direct_hooks));
         g_direct_install = 0;
         return;
     }
@@ -65,6 +67,7 @@ void kaze_gpu_register(const kaze_gpu_hooks_t *hooks)
         }
         return;
     }
+    g_direct_hooks = *hooks;
     kaze_gpu_hooks = *hooks;
     g_direct_install = 1;
 }
@@ -128,7 +131,8 @@ static int kaze_gpu_pick(void)
         }
         return 0;
     }
-    if (g_direct_install && kaze_gpu_hooks.available != NULL) {
+    if (g_direct_install && g_direct_hooks.available != NULL) {
+        kaze_gpu_hooks = g_direct_hooks;
         return 1;
     }
     for (i = 0; i < sizeof generic_order / sizeof generic_order[0]; i++) {
@@ -150,6 +154,19 @@ bool kaze_gpu_active(void)
         return false;
     }
     return kaze_gpu_hooks.available();
+}
+
+void kaze_gpu_flush_caches(void)
+{
+    size_t i;
+    for (i = 0; i < g_nbackends; i++) {
+        if (g_backends[i].hooks.flush_cache != NULL) {
+            g_backends[i].hooks.flush_cache();
+        }
+    }
+    if (g_direct_install && g_direct_hooks.flush_cache != NULL) {
+        g_direct_hooks.flush_cache();
+    }
 }
 
 /* A gate that only compares two loss numbers cannot tell "the GPU ran and

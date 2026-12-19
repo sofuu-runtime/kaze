@@ -82,6 +82,7 @@ typedef struct kaze_gpu_hooks_t {
                 int64_t pos, float theta);
     int (*silu)(const float *x, float *y, int64_t n);
     int (*silu_mul)(const float *gate, const float *up, float *out, int64_t n);
+    void (*flush_cache)(void);
 } kaze_gpu_hooks_t;
 
 /* Zero until a GPU backend registers itself. */
@@ -113,6 +114,10 @@ void kaze_gpu_trace(const char *what);
  * enough to pay for a dispatch, or strict mode was requested and even small
  * operations must not silently stay on the CPU. */
 bool kaze_gpu_want(int64_t elements);
+
+/* Evict cached immutable weight buffers across all registered backends (e.g.
+ * on model close before unmapping weights). */
+void kaze_gpu_flush_caches(void);
 
 /* Plan 19.9 strict mode: KAZE_GPU_CPU_FALLBACKS=0 turns any operation that
  * could not dispatch to the backend into a hard diagnostic instead of a quiet

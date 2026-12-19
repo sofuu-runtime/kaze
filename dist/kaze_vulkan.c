@@ -182,6 +182,7 @@ static int kv_init(void)
     uint32_t niexts = 0, i;
     const char *enabled[2];
     uint32_t nenabled = 0;
+    int has_portability = 0;
     VkResult r;
     uint32_t ndev = 0;
     VkPhysicalDevice phys[8];
@@ -223,6 +224,7 @@ static int kv_init(void)
         for (i = 0; i < niexts; i++) {
             if (strcmp(iexts[i].extensionName, "VK_KHR_portability_enumeration") == 0) {
                 enabled[nenabled++] = "VK_KHR_portability_enumeration";
+                has_portability = 1;
             } else if (strcmp(iexts[i].extensionName, "VK_KHR_get_physical_device_properties2") == 0) {
                 enabled[nenabled++] = "VK_KHR_get_physical_device_properties2";
             }
@@ -233,7 +235,7 @@ static int kv_init(void)
     ici.pApplicationInfo = &ai;
     ici.enabledExtensionCount = nenabled;
     ici.ppEnabledExtensionNames = nenabled > 0 ? enabled : NULL;
-    ici.flags = nenabled > 0 ? 0x1u : 0u; /* VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR */
+    ici.flags = has_portability ? 0x1u : 0u; /* VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR */
     r = vkCreateInstance(&ici, NULL, &g_kv.inst);
     if (r != VK_SUCCESS) {
         kv_note("vkCreateInstance", r);
@@ -902,6 +904,27 @@ static bool kaze_vulkan_available(void)
     return kv_init() == 0;
 }
 
+static void kaze_vulkan_flush_cache(void)
+{
+    int i;
+    if (g_kv.dev != VK_NULL_HANDLE && g_kv.ncache > 0) {
+        (void)vkDeviceWaitIdle(g_kv.dev);
+    }
+    for (i = 0; i < g_kv.ncache; i++) {
+        if (g_kv.cache[i].buf != VK_NULL_HANDLE) {
+            vkDestroyBuffer(g_kv.dev, g_kv.cache[i].buf, NULL);
+            g_kv.cache[i].buf = VK_NULL_HANDLE;
+        }
+        if (g_kv.cache[i].mem != VK_NULL_HANDLE) {
+            vkFreeMemory(g_kv.dev, g_kv.cache[i].mem, NULL);
+            g_kv.cache[i].mem = VK_NULL_HANDLE;
+        }
+        g_kv.cache[i].key = NULL;
+        g_kv.cache[i].size = 0;
+    }
+    g_kv.ncache = 0;
+}
+
 #endif /* KAZE_HAVE_VULKAN */
 
 __attribute__((constructor))
@@ -919,6 +942,7 @@ static void kaze_vulkan_register(void)
     hooks.silu = kaze_vulkan_silu;
     hooks.silu_mul = kaze_vulkan_silu_mul;
     hooks.rope = kaze_vulkan_rope;
+    hooks.flush_cache = kaze_vulkan_flush_cache;
 #else
     hooks.available = NULL;
 #endif

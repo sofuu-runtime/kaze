@@ -38,14 +38,16 @@ static size_t kz_wasm_used;
 
 static size_t kz_wasm_align8(size_t n)
 {
-    return (n + 7u) & ~(size_t)7u;
+    size_t pad = (8u - (n & 7u)) & 7u;
+    if (n > (size_t)-1 - pad) return (size_t)-1;
+    return n + pad;
 }
 
 bool kaze_arena_init_heap(kaze_arena_t *arena, size_t capacity)
 {
     size_t i;
     unsigned char *base = NULL;
-    if (arena == NULL || capacity == 0) return false;
+    if (arena == NULL || capacity == 0 || capacity > sizeof kz_wasm_pool) return false;
     /* Reuse a freed slot that is large enough. */
     for (i = 0; i < KZ_WASM_SLOTS; i++) {
         if (!kz_wasm_slots[i].live && kz_wasm_slots[i].base != NULL &&
@@ -58,7 +60,7 @@ bool kaze_arena_init_heap(kaze_arena_t *arena, size_t capacity)
     if (base == NULL) {
         size_t off = kz_wasm_align8(kz_wasm_used);
         size_t slot = KZ_WASM_SLOTS;
-        if (off + capacity > sizeof kz_wasm_pool) return false;
+        if (off > sizeof kz_wasm_pool || capacity > sizeof kz_wasm_pool - off) return false;
         for (i = 0; i < KZ_WASM_SLOTS; i++) {
             if (kz_wasm_slots[i].base == NULL) { slot = i; break; }
         }

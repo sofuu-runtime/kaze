@@ -44,6 +44,11 @@ static void kz_set_out(const char *text, size_t len)
     kz_out_len = len;
 }
 
+static void kz_set_out_cstr(const char *text)
+{
+    kz_set_out(text, text != NULL ? strlen(text) : 0u);
+}
+
 static void kz_set_result(kz_embed_result_t r)
 {
     kz_last_ok = r.ok ? 1 : 0;
@@ -91,7 +96,7 @@ int kaze_out_len(void) { return (int)kz_out_len; }
 const char *kaze_check(const char *src)
 {
     kz_compiler_t *c = kz_compiler_get();
-    if (c == NULL) { kz_last_ok = 0; kz_set_out("E_KAZE_MEMORY", 14); return kz_out; }
+    if (c == NULL) { kz_last_ok = 0; kz_set_out_cstr("E_KAZE_MEMORY"); return kz_out; }
     kz_set_result(kz_embed_check(c, src, strlen(src)));
     return kz_out;
 }
@@ -99,7 +104,7 @@ const char *kaze_check(const char *src)
 const char *kaze_compile(const char *src)
 {
     kz_compiler_t *c = kz_compiler_get();
-    if (c == NULL) { kz_last_ok = 0; kz_set_out("E_KAZE_MEMORY", 14); return kz_out; }
+    if (c == NULL) { kz_last_ok = 0; kz_set_out_cstr("E_KAZE_MEMORY"); return kz_out; }
     kz_set_result(kz_embed_compile(c, src, strlen(src)));
     return kz_out;
 }
@@ -107,7 +112,7 @@ const char *kaze_compile(const char *src)
 const char *kaze_emit_c(const char *src)
 {
     kz_compiler_t *c = kz_compiler_get();
-    if (c == NULL) { kz_last_ok = 0; kz_set_out("E_KAZE_MEMORY", 14); return kz_out; }
+    if (c == NULL) { kz_last_ok = 0; kz_set_out_cstr("E_KAZE_MEMORY"); return kz_out; }
     kz_set_result(kz_embed_emit_c(c, src, strlen(src), true));
     return kz_out;
 }
@@ -115,7 +120,7 @@ const char *kaze_emit_c(const char *src)
 const char *kaze_to_machine(const char *src)
 {
     kz_compiler_t *c = kz_compiler_get();
-    if (c == NULL) { kz_last_ok = 0; kz_set_out("E_KAZE_MEMORY", 14); return kz_out; }
+    if (c == NULL) { kz_last_ok = 0; kz_set_out_cstr("E_KAZE_MEMORY"); return kz_out; }
     kz_set_result(kz_embed_to_machine(c, src, strlen(src)));
     return kz_out;
 }
@@ -123,7 +128,7 @@ const char *kaze_to_machine(const char *src)
 const char *kaze_to_human(const char *src)
 {
     kz_compiler_t *c = kz_compiler_get();
-    if (c == NULL) { kz_last_ok = 0; kz_set_out("E_KAZE_MEMORY", 14); return kz_out; }
+    if (c == NULL) { kz_last_ok = 0; kz_set_out_cstr("E_KAZE_MEMORY"); return kz_out; }
     kz_set_result(kz_embed_to_human(c, src, strlen(src)));
     return kz_out;
 }
@@ -131,7 +136,7 @@ const char *kaze_to_human(const char *src)
 const char *kaze_version(void)
 {
     kz_compiler_t *c = kz_compiler_get();
-    if (c == NULL) { kz_last_ok = 0; kz_set_out("E_KAZE_MEMORY", 14); return kz_out; }
+    if (c == NULL) { kz_last_ok = 0; kz_set_out_cstr("E_KAZE_MEMORY"); return kz_out; }
     kz_set_result(kz_embed_version(c));
     return kz_out;
 }
@@ -171,7 +176,7 @@ int kaze_prepare(const char *src, const char *entry)
     if (!r.ok) { kz_set_result(r); return 0; }
     if (!kz_hex_decode(r.text, r.len, &bc, &bc_len)) {
         kz_last_ok = 0;
-        kz_set_out("E_KAZE_PARAM: compile did not return hex bytecode", 48);
+        kz_set_out_cstr("E_KAZE_PARAM: compile did not return hex bytecode");
         return 0;
     }
     free(kz_cached_bc);

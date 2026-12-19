@@ -765,8 +765,13 @@ KZ_MAYBE_UNUSED static void kz_sw_connect(void) {
                 size_t n = (size_t)(colon - p);
                 if (n >= sizeof ph) n = sizeof ph - 1;
                 memcpy(ph, p, n); ph[n] = '\0';
+                char *endp = NULL;
+                long pval = strtol(colon + 1, &endp, 10);
+                if (endp == colon + 1 || *endp != '\0' || pval < 1 || pval > 65535) {
+                    kz_sw_fail("E_KAZE_SWARM_AUTH", "KAZE_SWARM_PEER port must be 1..65535");
+                }
                 kz_sw.peer.sin_family = AF_INET;
-                kz_sw.peer.sin_port = htons((unsigned short)atoi(colon + 1));
+                kz_sw.peer.sin_port = htons((unsigned short)pval);
                 if (inet_pton(AF_INET, ph, &kz_sw.peer.sin_addr) == 1) kz_sw.have_peer = 1;
             }
         }
@@ -889,36 +894,58 @@ KZ_MAYBE_UNUSED static void kz_sw_poll(void) {
         {
             int slot = kz_sw_peer_slot(id);
             KzSwPeer* p;
+            double lat, lon, alt;
+            if (seq == 0) { kz_sw.rejected++; continue; }
+            lat = kz_sw_bits_dbl(kz_sw_get64(b + 20));
+            lon = kz_sw_bits_dbl(kz_sw_get64(b + 28));
+            alt = kz_sw_bits_dbl(kz_sw_get64(b + 36));
+            if (!isfinite(lat) || !isfinite(lon) || !isfinite(alt)) {
+                kz_sw.rejected++;
+                continue;
+            }
             if (slot < 0) { kz_sw.rejected++; continue; }
             p = &kz_sw.peers[slot];
-            if (boot < p->boot) continue; /* a stale boot generation cannot revive the peer */
-            if (boot > p->boot) { p->boot = boot; p->seq = 0; p->pending_count = 0; }
+            if (p->boot != 0) {
+                uint8_t delta = (uint8_t)((boot - p->boot) & 0xff);
+                if (delta >= 128) continue; /* stale boot generation (wrap-safe) */
+                if (delta > 0) { p->boot = boot; p->seq = 0; p->pending_count = 0; }
+            } else {
+                p->boot = boot;
+            }
             if (p->seq != 0 && seq <= p->seq) continue; /* replay or out-of-order old frame dropped */
             p->seq = seq;
             p->last_seen = now;
-            p->lat = kz_sw_bits_dbl(kz_sw_get64(b + 20));
-            p->lon = kz_sw_bits_dbl(kz_sw_get64(b + 28));
-            p->alt = kz_sw_bits_dbl(kz_sw_get64(b + 36));
+            p->lat = lat;
+            p->lon = lon;
+            p->alt = alt;
             if (plen > 0) {
                 char text[KZ_SW_PAYLOAD_MAX + 1];
                 char* colon;
                 int target;
+                int has_numeric_target = 0;
                 memcpy(text, b + 46, plen);
                 text[plen] = '\0';
                 colon = strchr(text, ':');
                 target = 0;
-                if (colon != NULL) {
-                    target = atoi(text);
+                if (colon != NULL && colon > text) {
+                    char* endp = NULL;
+                    long tv = strtol(text, &endp, 10);
+                    if (endp == colon && tv >= 0 && tv <= KZ_SW_MAX_NODES) {
+                        target = (int)tv;
+                        has_numeric_target = 1;
+                    }
+                }
+                if (has_numeric_target) {
                     memcpy(p->last_payload, colon + 1, strlen(colon + 1) + 1);
                 } else {
                     memcpy(p->last_payload, text, plen + 1);
                 }
                 if (target == 0 || target == kz_sw.id) {
+                    const char* msg = has_numeric_target ? (colon + 1) : text;
+                    size_t mlen = strlen(msg) + 1;
                     if (p->pending_count < KZ_SW_MAILBOX) {
-                        int k;
-                        if (colon != NULL) memcpy(p->pending[p->pending_count], colon + 1, strlen(colon + 1) + 1);
-                        else memcpy(p->pending[p->pending_count], text, plen + 1);
-                        k = p->pending_count;
+                        int k = p->pending_count;
+                        memcpy(p->pending[k], msg, mlen);
                         p->pending_seq[k] = seq;
                         p->pending_at[k] = now;
                         p->pending_count++;
@@ -927,9 +954,9 @@ KZ_MAYBE_UNUSED static void kz_sw_poll(void) {
                         for (k = 1; k < KZ_SW_MAILBOX; k++) {
                             memcpy(p->pending[k - 1], p->pending[k], KZ_SW_PAYLOAD_MAX);
                             p->pending_seq[k - 1] = p->pending_seq[k];
+                            p->pending_at[k - 1] = p->pending_at[k];
                         }
-                        if (colon != NULL) memcpy(p->pending[KZ_SW_MAILBOX - 1], colon + 1, strlen(colon + 1) + 1);
-                        else memcpy(p->pending[KZ_SW_MAILBOX - 1], text, plen + 1);
+                        memcpy(p->pending[KZ_SW_MAILBOX - 1], msg, mlen);
                         p->pending_seq[KZ_SW_MAILBOX - 1] = seq;
                         p->pending_at[KZ_SW_MAILBOX - 1] = now;
                         p->pending_count = KZ_SW_MAILBOX;
@@ -1142,6 +1169,7 @@ KZ_MAYBE_UNUSED static KzValue kz_swarm_take(void) {
             for (k = 1; k < kz_sw.peers[i].pending_count; k++) {
                 memcpy(kz_sw.peers[i].pending[k - 1], kz_sw.peers[i].pending[k], KZ_SW_PAYLOAD_MAX);
                 kz_sw.peers[i].pending_seq[k - 1] = kz_sw.peers[i].pending_seq[k];
+                kz_sw.peers[i].pending_at[k - 1] = kz_sw.peers[i].pending_at[k];
             }
             kz_sw.peers[i].pending_count--;
             return out;

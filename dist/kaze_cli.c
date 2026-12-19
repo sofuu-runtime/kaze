@@ -4329,7 +4329,13 @@ static int pkg_add(int argc, char **argv, const char *manifest) {
         fputs("usage: kaze pkg add <name> <path> [--manifest kaze.toml]\n", stderr);
         return KAZE_EXIT_USAGE;
     }
-    if (strstr(dep, "://") != NULL || strncmp(dep, "git+", 4) == 0 || strncmp(dep, "registry:", 9) == 0) {
+    if (strpbrk(name, "\"\r\n\\") != NULL || strpbrk(dep, "\"\r\n\\") != NULL) {
+        fprintf(stderr, "E_KAZE_PKG_UNVERIFIED: dependency name/path contains disallowed characters\n");
+        return KAZE_EXIT_DIAG;
+    }
+    if (strstr(dep, "://") != NULL || strncmp(dep, "git+", 4) == 0 ||
+        strncmp(dep, "git@", 4) == 0 || strncmp(dep, "ssh:", 4) == 0 ||
+        strncmp(dep, "ftp:", 4) == 0 || strncmp(dep, "registry:", 9) == 0) {
         fprintf(stderr, "E_KAZE_PKG_UNVERIFIED: dependency '%s' needs ambient network access (%s); kaze pkg is offline-only\n",
                 name, dep);
         return KAZE_EXIT_DIAG;
@@ -4339,7 +4345,8 @@ static int pkg_add(int argc, char **argv, const char *manifest) {
         return KAZE_EXIT_USAGE;
     }
     pkg_manifest_root(manifest, root, sizeof root);
-    snprintf(full, sizeof full, "%s/%s", root, dep);
+    if (dep[0] == '/') snprintf(full, sizeof full, "%s", dep);
+    else snprintf(full, sizeof full, "%s/%s", root, dep);
     if (!path_exists(full)) {
         fprintf(stderr, "E_KAZE_PKG_UNVERIFIED: dependency path missing for '%s': %s\n", name, dep);
         return KAZE_EXIT_DIAG;
@@ -5665,22 +5672,12 @@ static int dap_debug_source_c(const char *source, const char *src_abs, const cha
     }
     {
         char *tagged = xasprintf("%s/kaze-dbg-%ld-tagged.c", tmpdir, (long)getpid());
-        Buf tmp;
-        buf_init(&tmp);
-        if (read_file(c_path, &tmp) != 0) {
-            buf_free(&out);
-            buf_free(&tmp);
-            free(c_path);
-            return -1;
-        }
         if (write_tracked(tagged, out.data, out.len, 0644) != 0) {
             buf_free(&out);
-            buf_free(&tmp);
             free(c_path);
             free(tagged);
             return -1;
         }
-        buf_free(&tmp);
         buf_free(&out);
         /* Keep the tagged translation unit; remove the intermediate. */
         unlink(c_path);
@@ -5776,9 +5773,11 @@ static char *dap_sync_evaluate(DapConn *c, const char *expr, const char *frame_i
     char *result = NULL;
     {
         Buf msg;
+        char seq_buf[32];
+        snprintf(seq_buf, sizeof seq_buf, "%d", internal);
         buf_init(&msg);
         buf_appends(&msg, "{\"seq\":");
-        buf_appends(&msg, xasprintf("%d", internal));
+        buf_appends(&msg, seq_buf);
         buf_appends(&msg, ",\"type\":\"request\",\"command\":\"evaluate\",\"arguments\":{\"expression\":");
         buf_append_json_str(&msg, expr, strlen(expr));
         buf_appends(&msg, ",\"context\":\"repl\"");

@@ -69,6 +69,7 @@ typedef struct kw_ctx_t {
     kw_pipe_t pipes[KW_PIPELINES];
     kw_cache_entry_t cache[KW_MAX_CACHE];
     int ncache;
+    int last_error;
 } kw_ctx_t;
 
 static kw_ctx_t g_kw;
@@ -163,7 +164,6 @@ static int kw_init(void)
     WGPURequestDeviceCallbackInfo dci;
     WGPUDeviceDescriptor dd;
     int tries;
-    int err = 0;
 
     if (g_kw.state != 0) {
         return g_kw.state == 1 ? 0 : -1;
@@ -194,7 +194,7 @@ static int kw_init(void)
     dd.defaultQueue.label.data = "kaze";
     dd.defaultQueue.label.length = WGPU_STRLEN;
     dd.uncapturedErrorCallbackInfo.callback = kw_error_cb;
-    dd.uncapturedErrorCallbackInfo.userdata1 = &err;
+    dd.uncapturedErrorCallbackInfo.userdata1 = &g_kw.last_error;
     memset(&dci, 0, sizeof dci);
     dci.mode = WGPUCallbackMode_AllowProcessEvents;
     dci.callback = kw_device_cb;
@@ -749,6 +749,20 @@ static bool kaze_wgpu_available(void)
     return kw_init() == 0;
 }
 
+static void kaze_wgpu_flush_cache(void)
+{
+    int i;
+    for (i = 0; i < g_kw.ncache; i++) {
+        if (g_kw.cache[i].buf != NULL) {
+            wgpuBufferRelease(g_kw.cache[i].buf);
+            g_kw.cache[i].buf = NULL;
+        }
+        g_kw.cache[i].key = NULL;
+        g_kw.cache[i].size = 0;
+    }
+    g_kw.ncache = 0;
+}
+
 #endif /* KAZE_HAVE_WGPU */
 
 __attribute__((constructor))
@@ -766,6 +780,7 @@ static void kaze_wgpu_register(void)
     hooks.silu = kaze_wgpu_silu;
     hooks.silu_mul = kaze_wgpu_silu_mul;
     hooks.rope = kaze_wgpu_rope;
+    hooks.flush_cache = kaze_wgpu_flush_cache;
 #else
     hooks.available = NULL;
 #endif
