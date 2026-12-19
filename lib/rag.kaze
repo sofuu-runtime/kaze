@@ -90,11 +90,14 @@ action text_slice(s: text, start: num, stop: num) -> text:
     return out
 
 # Full edge RAG pipeline: retrieve top-k context, run one forward pass over the
-# supplied input token ids with the local GGUF model, and release the model
-# handle before returning. `model_forward` returns a rank-2 tensor [1, V];
-# `argmax` gives the greedy next token id and `tensor_numel` the vocabulary
-# width. On any setup error the result carries status/error and ok=false; model
-# handles are closed on both success and failure paths.
+# caller's pre-tokenized input token ids with the local GGUF model, and release
+# the model handle before returning. Retrieved `context` and `matches` are
+# returned alongside the next-token prediction; callers that want context-
+# conditioned generation tokenize `context` into `tokens` before calling.
+# `model_forward` returns a rank-2 tensor [1, V]; `argmax` gives the greedy
+# next token id and `tensor_numel` the vocabulary width. On setup or inference
+# error the result carries status/error and ok=false; model handles are closed
+# on both success and catchable failure paths.
 action rag_infer(model_path: text, tokens: list, query_vec: list, docs: list, k: num, max_context_chars: num) -> RagResult:
     let matches = rag_retrieve(query_vec, docs, k)
     let context = rag_context(matches, max_context_chars)
@@ -109,10 +112,18 @@ action rag_infer(model_path: text, tokens: list, query_vec: list, docs: list, k:
     if len(tokens) == 0:
         return RagResult(ok: false, status: "no_tokens", top_id: top_id, top_score: top_score, context: context, token: (0 - 1), vocab: 0, matches: matches, error: "empty token list")
     let model = model_open(model_path)
-    let logits = model_forward(model, tokens)
-    let vocab = tensor_numel(logits)
-    let token = argmax(logits)
+    let vocab = 0
+    let token = (0 - 1)
+    let infer_err = ""
+    try:
+        let logits = model_forward(model, tokens)
+        vocab = tensor_numel(logits)
+        token = argmax(logits)
+    otherwise with err:
+        infer_err = ("" + (err).code)
     let closed = model_close(model)
+    if infer_err != "":
+        return RagResult(ok: false, status: "infer_failed", top_id: top_id, top_score: top_score, context: context, token: (0 - 1), vocab: 0, matches: matches, error: infer_err)
     if closed == false:
         return RagResult(ok: false, status: "close_failed", top_id: top_id, top_score: top_score, context: context, token: token, vocab: vocab, matches: matches, error: "model_close returned false")
     return RagResult(ok: true, status: "ok", top_id: top_id, top_score: top_score, context: context, token: token, vocab: vocab, matches: matches, error: "")

@@ -1764,9 +1764,7 @@ action wcet_expr(e: AstNode, items, depth) -> num:
     if k == "FALLBACK":
         let a = wcet_expr(child_at(e, 0), items, depth)
         let b = wcet_expr(child_at(e, 1), items, depth)
-        if b > a:
-            return b
-        return a
+        return (a + b)
     if k == "IN_UNIT":
         return (4 + wcet_expr(child_at(e, 0), items, depth))
     if k == "CALL":
@@ -1777,7 +1775,21 @@ action wcet_expr(e: AstNode, items, depth) -> num:
             let callee = routine_named(items, (e).name)
             if (callee).kind != "NONE":
                 let cb = child_at(callee, 2)
-                total = (16 + wcet_stmts((cb).children, items, (depth + 1)))
+                let cc = child_at(callee, 1)
+                let rbound = 0
+                let ri = 0
+                while ri < len((cc).children) bounded 1000:
+                    let cnode = child_at(cc, ri)
+                    if (cnode).kind == "RECURSION_BOUND":
+                        rbound = text_to_num((cnode).val_str)
+                    ri += 1
+                if rbound >= 1:
+                    if depth >= rbound:
+                        total = 16
+                    else:
+                        total = (16 + wcet_stmts((cb).children, items, (depth + 1)))
+                else:
+                    total = (16 + wcet_stmts((cb).children, items, (depth + 1)))
         for a in (e).children:
             total += wcet_expr(a, items, depth)
         return total
@@ -1824,8 +1836,12 @@ action wcet_stmt(s: AstNode, items, depth) -> num:
         let body = wcet_stmts(kids_of(child_at(s, 1)), items, depth)
         return (((4 + body) * 1000000) + 8)
     if k == "PARALLEL_FOR":
+        let iter = child_at(s, 0)
         let body = wcet_stmts(kids_of(child_at(s, 1)), items, depth)
-        return ((8 + body) * 8)
+        let count = 1000000
+        if (iter).kind == "LIST":
+            count = len((iter).children)
+        return (((4 + body) * count) + 8)
     if k == "REPEAT":
         let count = wcet_expr(child_at(s, 0), items, depth)
         let body = wcet_stmts(kids_of(child_at(s, 1)), items, depth)

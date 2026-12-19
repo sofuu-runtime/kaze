@@ -10,10 +10,12 @@
 #
 # Rollback model: a tool invocation runs inside `try ... otherwise with err`.
 # The committed `AgentTrace` is only replaced after the call succeeds. On a
-# catchable host failure (E_KEZE_HOST, E_COMMAND_REJECTED, ...) the recovery
+# catchable host failure (E_KAZE_HOST, E_COMMAND_REJECTED, ...) the recovery
 # branch records `status = "rolled_back"`, preserves the committed step count
-# and returns the previous trace plus the error code. Missing or denied grants
-# are uncatchable by design (E_CAP_DENIED / E_CAP_MISSING) and fail closed.
+# and records the failing step and error code. Use `agent_rollback` to restore
+# an exact snapshot without charging fuel or appending to `history`. Missing or
+# denied grants are uncatchable by design (E_CAP_DENIED / E_CAP_MISSING) and
+# fail closed.
 
 needs tool, ai, log
 record ToolCall:
@@ -115,8 +117,11 @@ action agent_dispatch(goal: text, call: ToolCall, cost: num) -> ToolCall:
         return ToolCall(name: (call).name, input: (call).input, ok: false, result: "", error: ("" + (err).code), fuel: c)
 
 # A deterministic ReAct step: commit the call's observation into the trace.
-# On failure the committed trace is kept unchanged (rollback to `before`) and
-# the status/error fields record why the plan stopped.
+# A succeeded call records confidence 1.0 (callers with model-supplied scores
+# should evaluate them via `agent_score`). On failure the committed step count
+# stays at `before.step`, confidence resets to 0, attempted fuel `c` is still
+# charged, and the failed step is appended to `history` with status
+# "rolled_back". Use `agent_rollback` to revert strictly to the snapshot.
 action agent_commit(before: AgentTrace, call: ToolCall, cost: num, observation: text, min_confidence: num) -> AgentTrace:
     let c = cost
     if c < 0:

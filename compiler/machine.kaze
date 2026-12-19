@@ -2334,7 +2334,7 @@ action migrate_source(src):
             out += c
             i += 1
             line_start = 1
-        elif (c == " ") or (c == "\t") or (c == "r"):
+        elif (c == " ") or (c == "\t") or (c == character(13)):
             out += c
             i += 1
         elif c == "#":

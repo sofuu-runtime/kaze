@@ -135,7 +135,7 @@ action swarm_payload_safe(payload) -> bool:
     let ok = true
     while i < n bounded 256:
         let c = ((payload)[i] otherwise "x")
-        if (c == "|") or (c == "\n") or (c == "r"):
+        if (c == "|") or (c == "\n") or (c == character(13)):
             ok = false
         i += 1
     return ok

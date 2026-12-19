@@ -97,7 +97,7 @@ action dap_trim(s: text) -> text:
     let going = 1
     while (start < n) and (going == 1) bounded 1000000:
         let c = ((s)[start] otherwise "")
-        if (c == " ") or (c == "\t") or (c == "r") or (c == "\n"):
+        if (c == " ") or (c == "\t") or (c == character(13)) or (c == "\n"):
             start += 1
         else:
             going = 0
@@ -105,7 +105,7 @@ action dap_trim(s: text) -> text:
     let going2 = 1
     while (stop > start) and (going2 == 1) bounded 1000000:
         let c = ((s)[(stop - 1)] otherwise "")
-        if (c == " ") or (c == "\t") or (c == "r") or (c == "\n"):
+        if (c == " ") or (c == "\t") or (c == character(13)) or (c == "\n"):
             stop -= 1
         else:
             going2 = 0
