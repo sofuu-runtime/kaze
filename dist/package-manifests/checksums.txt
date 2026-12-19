@@ -1,0 +1,7 @@
+# Kaze 1.0.0 release checksums (SHA-256)
+sha256  artifact
+95edbe804ca727addfce52de2c8e80e70029607abdc38b42ca25b774cfc6f0c9  kaze-1.0.0-src.tar.gz
+b030c32faf12efe9e06ac7c2c3f0657a0ccf825ddb979be69d078006143afa13  kaze-1.0.0-aarch64-apple-darwin.tar.gz
+9a19cc9e2565c5384c0cc50120f087859e42765f846bf3f7899c9bcacab5eeb4  kaze-1.0.0-x86_64-apple-darwin.tar.gz
+9d70b8a752e68d6abe3acde11ee8216ad9b0f68b16eb4610865598cc429b8eb4  kaze-1.0.0-aarch64-unknown-linux-gnu.tar.gz
+2e7ac5df20e60328dbf74ebaa6acbe5d24e4ca4ff043e0433141c23ca8dfdd7e  kaze-1.0.0-x86_64-unknown-linux-gnu.tar.gz

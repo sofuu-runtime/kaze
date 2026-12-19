@@ -33,14 +33,14 @@ record VfState:
 # Safe list accessors: this module is itself compiled under the strict rules, so
 # every list read states a defined fallback.
 
-action vf_s(xs: list, i: num) -> str:
-    return xs[i] otherwise ""
+action vf_s(xs: list, i: num) -> text:
+    return ((xs)[i] otherwise "")
 
 action vf_n(xs: list, i: num) -> num:
-    return xs[i] otherwise 0
+    return ((xs)[i] otherwise 0)
 
 action vf_l(xs: list, i: num) -> list:
-    return xs[i] otherwise []
+    return ((xs)[i] otherwise [])
 
 # ── linear forms ───────────────────────────────────────────────────────
 # [constant, [coefficient, atom], ...]; atoms are names or length terms.
@@ -48,22 +48,22 @@ action vf_l(xs: list, i: num) -> list:
 action vf_terms_of(a: list) -> list:
     let out = []
     let i = 1
-    while i < (length of a) bounded 1000:
+    while i < len(a) bounded 1000:
         list_push(out, vf_l(a, i))
-        set i to i + 1
+        i += 1
     return out
 
 action vf_lin_from(c: num, terms: list) -> list:
-    return [c] + terms
+    return ([c] + terms)
 
 action vf_lin_const(c: num) -> list:
     return [c]
 
-action vf_lin_atom(a: str) -> list:
+action vf_lin_atom(a: text) -> list:
     return [0, [1, a]]
 
-action vf_has_atom(atoms: list, a: str) -> num:
-    for each x in atoms:
+action vf_has_atom(atoms: list, a: text) -> num:
+    for x in atoms:
         if x == a:
             return 1
     return 0
@@ -71,41 +71,40 @@ action vf_has_atom(atoms: list, a: str) -> num:
 action vf_merge_terms(terms: list) -> list:
     recursion bounded 256
     let atoms = []
-    for each t in terms:
+    for t in terms:
         if vf_has_atom(atoms, vf_s(t, 1)) == 0:
             list_push(atoms, vf_s(t, 1))
     let out = []
-    for each a in atoms:
+    for a in atoms:
         let coef = 0
-        for each t in terms:
+        for t in terms:
             if vf_s(t, 1) == a:
-                set coef to coef + vf_n(t, 0)
+                coef += vf_n(t, 0)
         if coef != 0:
             list_push(out, [coef, a])
     return out
 
 action vf_lin_add(a: list, b: list) -> list:
-    return vf_lin_from(vf_n(a, 0) + vf_n(b, 0),
-                       vf_merge_terms(vf_terms_of(a) + vf_terms_of(b)))
+    return vf_lin_from((vf_n(a, 0) + vf_n(b, 0)), vf_merge_terms((vf_terms_of(a) + vf_terms_of(b))))
 
 action vf_scale_terms(terms: list, k: num) -> list:
     recursion bounded 256
     let out = []
-    for each t in terms:
-        list_push(out, [vf_n(t, 0) * k, vf_s(t, 1)])
+    for t in terms:
+        list_push(out, [(vf_n(t, 0) * k), vf_s(t, 1)])
     return out
 
 action vf_lin_scale(a: list, k: num) -> list:
-    return vf_lin_from(vf_n(a, 0) * k, vf_scale_terms(vf_terms_of(a), k))
+    return vf_lin_from((vf_n(a, 0) * k), vf_scale_terms(vf_terms_of(a), k))
 
 action vf_lin_neg(a: list) -> list:
-    return vf_lin_scale(a, 0 - 1)
+    return vf_lin_scale(a, (0 - 1))
 
 action vf_lin_sub(a: list, b: list) -> list:
     return vf_lin_add(a, vf_lin_neg(b))
 
 action vf_const_lin(a: list) -> list:
-    if (length of a) == 1:
+    if len(a) == 1:
         return a
     return []
 
@@ -119,7 +118,7 @@ action vf_true() -> list:
 action vf_false() -> list:
     return ["false"]
 
-action vf_unknown(why: str) -> list:
+action vf_unknown(why: text) -> list:
     return ["unknown", why]
 
 action vf_and(a: list, b: list) -> list:
@@ -127,7 +126,7 @@ action vf_and(a: list, b: list) -> list:
         return b
     if vf_s(b, 0) == "true":
         return a
-    if vf_s(a, 0) == "false" or vf_s(b, 0) == "false":
+    if (vf_s(a, 0) == "false") or (vf_s(b, 0) == "false"):
         return vf_false()
     return ["and", a, b]
 
@@ -136,11 +135,11 @@ action vf_or(a: list, b: list) -> list:
         return b
     if vf_s(b, 0) == "false":
         return a
-    if vf_s(a, 0) == "true" or vf_s(b, 0) == "true":
+    if (vf_s(a, 0) == "true") or (vf_s(b, 0) == "true"):
         return vf_true()
     return ["or", a, b]
 
-action vf_neg_cmp(op: str) -> str:
+action vf_neg_cmp(op: text) -> text:
     if op == "<":
         return ">="
     if op == "<=":
@@ -171,29 +170,29 @@ action vf_not(a: list) -> list:
         return vf_and(vf_not(vf_l(a, 1)), vf_not(vf_l(a, 2)))
     return ["not", a]
 
-action vf_cmp(op: str, a: list, b: list) -> list:
+action vf_cmp(op: text, a: list, b: list) -> list:
     return ["cmp", op, a, b]
 
 # ── expression to linear form ─────────────────────────────────────────
 
-action vf_env_get(env: list, name: str) -> list:
-    let i = (length of env) - 1
+action vf_env_get(env: list, name: text) -> list:
+    let i = (len(env) - 1)
     while i >= 0 bounded 10000:
         let e = vf_l(env, i)
         if vf_s(e, 0) == name:
             return vf_l(e, 1)
-        set i to i - 1
+        i -= 1
     return []
 
-action vf_env_set(env: list, name: str, lin: list) -> list:
-    return env + [[name, lin]]
+action vf_env_set(env: list, name: text, lin: list) -> list:
+    return (env + [[name, lin]])
 
-action vf_fresh_atom(name: str, line: num) -> str:
-    return name + "#" + vf_num_text(line)
+action vf_fresh_atom(name: text, line: num) -> text:
+    return (name + "#" + vf_num_text(line))
 
-action vf_single_atom(a: list) -> str:
+action vf_single_atom(a: list) -> text:
     let ts = vf_terms_of(a)
-    if (length of ts) == 1 and (length of a) == 2 and vf_n(vf_l(ts, 0), 0) == 1:
+    if (len(ts) == 1) and (len(a) == 2) and (vf_n(vf_l(ts, 0), 0) == 1):
         return vf_s(vf_l(ts, 0), 1)
     return ""
 
@@ -204,37 +203,37 @@ action vf_merge_env(then_st: VfState, else_st: VfState, names: list, line: num, 
     # for two different values.
     let out_env = env
     let facts = []
-    for each name in names:
-        let at = vf_single_atom(vf_env_get(then_st.env, name))
-        let ae = vf_single_atom(vf_env_get(else_st.env, name))
-        if at == "" or ae == "":
-            set out_env to vf_env_set(out_env, name, [])
-        otherwise:
-            let newatom = vf_fresh_atom(name + "#merge", line)
-            let bt = vf_interval_of(then_st.facts, at)
-            let be = vf_interval_of(else_st.facts, ae)
+    for name in names:
+        let at = vf_single_atom(vf_env_get((then_st).env, name))
+        let ae = vf_single_atom(vf_env_get((else_st).env, name))
+        if (at == "") or (ae == ""):
+            out_env = vf_env_set(out_env, name, [])
+        else:
+            let newatom = vf_fresh_atom((name + "#merge"), line)
+            let bt = vf_interval_of((then_st).facts, at)
+            let be = vf_interval_of((else_st).facts, ae)
             let lo = vf_n(bt, 0)
             if vf_n(be, 0) < lo:
-                set lo to vf_n(be, 0)
+                lo = vf_n(be, 0)
             let hi = vf_n(bt, 1)
             if vf_n(be, 1) > hi:
-                set hi to vf_n(be, 1)
-            set out_env to vf_env_set(out_env, name, vf_lin_atom(newatom))
-            if lo > 0 - 1000000000:
-                set facts to facts + [vf_cmp(">=", vf_lin_atom(newatom), vf_lin_const(lo))]
+                hi = vf_n(be, 1)
+            out_env = vf_env_set(out_env, name, vf_lin_atom(newatom))
+            if lo > (0 - 1000000000):
+                facts += [vf_cmp(">=", vf_lin_atom(newatom), vf_lin_const(lo))]
             if hi < 1000000000:
-                set facts to facts + [vf_cmp("<=", vf_lin_atom(newatom), vf_lin_const(hi))]
+                facts += [vf_cmp("<=", vf_lin_atom(newatom), vf_lin_const(hi))]
     return [out_env, facts]
 
-action vf_text_has_char(t: str, ch: str) -> num:
+action vf_text_has_char(t: text, ch: text) -> num:
     let i = 0
-    while i < (length of t) bounded 1000:
-        if (t[i] otherwise "") == ch:
+    while i < len(t) bounded 1000:
+        if ((t)[i] otherwise "") == ch:
             return 1
-        set i to i + 1
+        i += 1
     return 0
 
-action vf_lin_of_num_text(t: str) -> list:
+action vf_lin_of_num_text(t: text) -> list:
     # Only integer constants enter the linear fragment: the SMT encoding prints
     # integers, so accepting a fractional constant would silently truncate it.
     if vf_text_has_char(t, ".") or vf_text_has_char(t, "e") or vf_text_has_char(t, "E"):
@@ -243,38 +242,38 @@ action vf_lin_of_num_text(t: str) -> list:
 
 action vf_lin_of(e: AstNode, env: list) -> list:
     recursion bounded 128
-    let k = e.kind
+    let k = (e).kind
     if k == "NUM":
-        return vf_lin_of_num_text(e.val_str)
+        return vf_lin_of_num_text((e).val_str)
     if k == "IDENT":
-        return vf_env_get(env, e.name)
+        return vf_env_get(env, (e).name)
     if k == "LEN":
         let inner = child_at(e, 0)
-        if inner.kind == "LIST":
-            return vf_lin_const(length of inner.children)
-        if inner.kind == "STR":
-            return vf_lin_const(length of inner.val_str)
-        if inner.kind == "IDENT":
-            return vf_lin_atom("len(" + inner.name + ")")
+        if (inner).kind == "LIST":
+            return vf_lin_const(len((inner).children))
+        if (inner).kind == "STR":
+            return vf_lin_const(len((inner).val_str))
+        if (inner).kind == "IDENT":
+            return vf_lin_atom(("len(" + (inner).name + ")"))
         return []
     if k == "LEN_LIT":
-        return vf_lin_const(e.val_num)
+        return vf_lin_const((e).val_num)
     if k == "FALLBACK":
         return vf_lin_of(child_at(e, 0), env)
     if k == "BIN":
-        let op = e.name
+        let op = (e).name
         let a = vf_lin_of(child_at(e, 0), env)
         let b = vf_lin_of(child_at(e, 1), env)
-        if op == "+" and (length of a) > 0 and (length of b) > 0:
+        if (op == "+") and (len(a) > 0) and (len(b) > 0):
             return vf_lin_add(a, b)
-        if op == "-" and (length of a) > 0 and (length of b) > 0:
+        if (op == "-") and (len(a) > 0) and (len(b) > 0):
             return vf_lin_sub(a, b)
         if op == "*":
             let ca = vf_const_lin(a)
             let cb = vf_const_lin(b)
-            if (length of ca) > 0 and (length of b) > 0:
+            if (len(ca) > 0) and (len(b) > 0):
                 return vf_lin_scale(b, vf_n(ca, 0))
-            if (length of cb) > 0 and (length of a) > 0:
+            if (len(cb) > 0) and (len(a) > 0):
                 return vf_lin_scale(a, vf_n(cb, 0))
             return []
         return []
@@ -283,15 +282,15 @@ action vf_lin_of(e: AstNode, env: list) -> list:
 
 action vf_formula_of(e: AstNode, env: list) -> list:
     recursion bounded 128
-    let k = e.kind
+    let k = (e).kind
     if k == "BOOL":
-        if e.val_str == "true":
+        if (e).val_str == "true":
             return vf_true()
         return vf_false()
     if k == "FALLBACK":
         return vf_formula_of(child_at(e, 0), env)
     if k == "BIN":
-        let op = e.name
+        let op = (e).name
         if op == "and":
             return vf_and(vf_formula_of(child_at(e, 0), env), vf_formula_of(child_at(e, 1), env))
         if op == "or":
@@ -300,9 +299,9 @@ action vf_formula_of(e: AstNode, env: list) -> list:
             return vf_not(vf_formula_of(child_at(e, 0), env))
         let a = vf_lin_of(child_at(e, 0), env)
         let b = vf_lin_of(child_at(e, 1), env)
-        if (length of a) == 0 or (length of b) == 0:
+        if (len(a) == 0) or (len(b) == 0):
             return vf_unknown("non-linear condition")
-        if op == "<" or op == "<=":
+        if (op == "<") or (op == "<="):
             return vf_cmp(op, a, b)
         if op == ">":
             return vf_cmp("<", b, a)
@@ -317,50 +316,50 @@ action vf_formula_of(e: AstNode, env: list) -> list:
 
 action vf_facts_formula(facts: list) -> list:
     let out = vf_true()
-    for each f in facts:
-        set out to vf_and(out, f)
+    for f in facts:
+        out = vf_and(out, f)
     return out
 
 # ── SMT-LIB2 printing ─────────────────────────────────────────────────
 
-action vf_sym(a: str) -> str:
+action vf_sym(a: text) -> text:
     let out = ""
     let i = 0
-    while i < (length of a) bounded 1000:
-        let c = a[i] otherwise "_"
-        if (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c == "_":
-            set out to out + c
-        otherwise:
-            set out to out + "_"
-        set i to i + 1
-    return "v_" + out
+    while i < len(a) bounded 1000:
+        let c = ((a)[i] otherwise "_")
+        if ((c >= "a") and (c <= "z")) or ((c >= "A") and (c <= "Z")) or ((c >= "0") and (c <= "9")) or (c == "_"):
+            out += c
+        else:
+            out += "_"
+        i += 1
+    return ("v_" + out)
 
-action vf_atom_exists(atoms: list, a: str) -> num:
-    for each x in atoms:
+action vf_atom_exists(atoms: list, a: text) -> num:
+    for x in atoms:
         if x == a:
             return 1
     return 0
 
 action vf_atoms_of_lin(a: list) -> list:
     let out = []
-    for each t in vf_terms_of(a):
+    for t in vf_terms_of(a):
         let atom = vf_s(t, 1)
         if vf_atom_exists(out, atom) == 0:
-            set out to out + [atom]
+            out += [atom]
     return out
 
 action vf_atoms_of_formula(f: list) -> list:
     recursion bounded 128
     let kind = vf_s(f, 0)
     if kind == "cmp":
-        return vf_atoms_of_lin(vf_l(f, 2)) + vf_atoms_of_lin(vf_l(f, 3))
-    if kind == "and" or kind == "or":
-        return vf_atoms_of_formula(vf_l(f, 1)) + vf_atoms_of_formula(vf_l(f, 2))
+        return (vf_atoms_of_lin(vf_l(f, 2)) + vf_atoms_of_lin(vf_l(f, 3)))
+    if (kind == "and") or (kind == "or"):
+        return (vf_atoms_of_formula(vf_l(f, 1)) + vf_atoms_of_formula(vf_l(f, 2)))
     if kind == "not":
         return vf_atoms_of_formula(vf_l(f, 1))
     return []
 
-action vf_digit(d: num) -> str:
+action vf_digit(d: num) -> text:
     if d == 0:
         return "0"
     if d == 1:
@@ -381,52 +380,52 @@ action vf_digit(d: num) -> str:
         return "8"
     return "9"
 
-action vf_num_text(x: num) -> str:
+action vf_num_text(x: num) -> text:
     # Decimal text for an integer-valued double. Base-10 extraction uses the
     # remainder and an exact division of an integer, so no digit loop can run
     # more than nine times.
     let neg = ""
     let n = x
     if n < 0:
-        set neg to "-"
-        set n to 0 - n
+        neg = "-"
+        n = (0 - n)
     let whole = n
     let digits = ""
     while whole > 0 bounded 20:
-        let rem = (whole % 10) otherwise 0
-        set digits to vf_digit(rem) + digits
-        set whole to ((whole - rem) / 10) otherwise 0
+        let rem = ((whole % 10) otherwise 0)
+        digits = (vf_digit(rem) + digits)
+        whole = (((whole - rem) / 10) otherwise 0)
     if digits == "":
         return "0"
-    return neg + digits
+    return (neg + digits)
 
-action vf_smt_lin(a: list) -> str:
+action vf_smt_lin(a: list) -> text:
     let parts = []
-    for each t in vf_terms_of(a):
-        set parts to parts + ["(* " + vf_num_text(vf_n(t, 0)) + " " + vf_sym(vf_s(t, 1)) + ")"]
-    if (length of parts) == 0:
+    for t in vf_terms_of(a):
+        parts += [("(* " + vf_num_text(vf_n(t, 0)) + " " + vf_sym(vf_s(t, 1)) + ")")]
+    if len(parts) == 0:
         return vf_num_text(vf_n(a, 0))
-    let out = "(+ " + vf_num_text(vf_n(a, 0))
-    for each p in parts:
-        set out to out + " " + p
-    return out + ")"
+    let out = ("(+ " + vf_num_text(vf_n(a, 0)))
+    for p in parts:
+        out = (out + " " + p)
+    return (out + ")")
 
-action vf_smt_cmp(op: str, a: list, b: list) -> str:
+action vf_smt_cmp(op: text, a: list, b: list) -> text:
     if op == "<":
-        return "(< " + vf_smt_lin(a) + " " + vf_smt_lin(b) + ")"
+        return ("(< " + vf_smt_lin(a) + " " + vf_smt_lin(b) + ")")
     if op == "<=":
-        return "(<= " + vf_smt_lin(a) + " " + vf_smt_lin(b) + ")"
+        return ("(<= " + vf_smt_lin(a) + " " + vf_smt_lin(b) + ")")
     if op == ">=":
-        return "(>= " + vf_smt_lin(a) + " " + vf_smt_lin(b) + ")"
+        return ("(>= " + vf_smt_lin(a) + " " + vf_smt_lin(b) + ")")
     if op == ">":
-        return "(> " + vf_smt_lin(a) + " " + vf_smt_lin(b) + ")"
+        return ("(> " + vf_smt_lin(a) + " " + vf_smt_lin(b) + ")")
     if op == "==":
-        return "(= " + vf_smt_lin(a) + " " + vf_smt_lin(b) + ")"
+        return ("(= " + vf_smt_lin(a) + " " + vf_smt_lin(b) + ")")
     if op == "!=":
-        return "(not (= " + vf_smt_lin(a) + " " + vf_smt_lin(b) + "))"
+        return ("(not (= " + vf_smt_lin(a) + " " + vf_smt_lin(b) + "))")
     return "true"
 
-action vf_smt_formula(f: list) -> str:
+action vf_smt_formula(f: list) -> text:
     recursion bounded 128
     let kind = vf_s(f, 0)
     if kind == "true":
@@ -436,78 +435,77 @@ action vf_smt_formula(f: list) -> str:
     if kind == "cmp":
         return vf_smt_cmp(vf_s(f, 1), vf_l(f, 2), vf_l(f, 3))
     if kind == "and":
-        return "(and " + vf_smt_formula(vf_l(f, 1)) + " " + vf_smt_formula(vf_l(f, 2)) + ")"
+        return ("(and " + vf_smt_formula(vf_l(f, 1)) + " " + vf_smt_formula(vf_l(f, 2)) + ")")
     if kind == "or":
-        return "(or " + vf_smt_formula(vf_l(f, 1)) + " " + vf_smt_formula(vf_l(f, 2)) + ")"
+        return ("(or " + vf_smt_formula(vf_l(f, 1)) + " " + vf_smt_formula(vf_l(f, 2)) + ")")
     if kind == "not":
-        return "(not " + vf_smt_formula(vf_l(f, 1)) + ")"
+        return ("(not " + vf_smt_formula(vf_l(f, 1)) + ")")
     return "true"
 
-action vf_smt_declares(atoms: list) -> str:
+action vf_smt_declares(atoms: list) -> text:
     let out = ""
-    for each a in atoms:
-        set out to out + "(declare-const " + vf_sym(a) + " Real)\n"
+    for a in atoms:
+        out = (out + "(declare-const " + vf_sym(a) + " Real)\n")
     return out
 
 action vf_obls_of(states: list) -> list:
     let out = []
-    for each st in states:
-        set out to out + st.obls
+    for st in states:
+        out += (st).obls
     return out
 
 action vf_atoms_of_obls(obls: list) -> list:
     let atoms = []
-    for each o in obls:
-        for each f in o.context:
-            for each a in vf_atoms_of_formula(f):
+    for o in obls:
+        for f in (o).context:
+            for a in vf_atoms_of_formula(f):
                 if vf_atom_exists(atoms, a) == 0:
-                    set atoms to atoms + [a]
-        for each a2 in vf_atoms_of_formula(o.goal):
+                    atoms += [a]
+        for a2 in vf_atoms_of_formula((o).goal):
             if vf_atom_exists(atoms, a2) == 0:
-                set atoms to atoms + [a2]
+                atoms += [a2]
     return atoms
 
 # ── state updates (records are immutable) ─────────────────────────────
 
 action vf_state(env: list, facts: list, obls: list, loops: num, bounded: num, ensures: list) -> VfState:
-    return VfState(env: env, facts: facts, obls: obls, loops: loops,
-                   bounded: bounded, ensures: ensures)
+    return VfState(env: env, facts: facts, obls: obls, loops: loops, bounded: bounded, ensures: ensures)
 
 action vf_st_env(st: VfState, env: list) -> VfState:
-    return vf_state(env, st.facts, st.obls, st.loops, st.bounded, st.ensures)
+    return vf_state(env, (st).facts, (st).obls, (st).loops, (st).bounded, (st).ensures)
 
 action vf_st_facts(st: VfState, facts: list) -> VfState:
-    return vf_state(st.env, facts, st.obls, st.loops, st.bounded, st.ensures)
+    return vf_state((st).env, facts, (st).obls, (st).loops, (st).bounded, (st).ensures)
 
 action vf_st_obl(st: VfState, ob: VfObl) -> VfState:
-    return vf_state(st.env, st.facts, st.obls + [ob], st.loops, st.bounded, st.ensures)
+    return vf_state((st).env, (st).facts, ((st).obls + [ob]), (st).loops, (st).bounded, (st).ensures)
 
-action vf_obligation(kind: str, line: num, routine: str, ctx: list, goal: list) -> VfObl:
+action vf_obligation(kind: text, line: num, routine: text, ctx: list, goal: list) -> VfObl:
     return VfObl(kind: kind, line: line, routine: routine, context: ctx, goal: goal, status: "pending")
 
 # ── proof goals ────────────────────────────────────────────────────────
 
 action vf_len_lin_of(e: AstNode, env: list) -> list:
-    if e.kind == "LIST":
-        return vf_lin_const(length of e.children)
-    if e.kind == "STR":
-        return vf_lin_const(length of e.val_str)
-    if e.kind == "IDENT":
-        return vf_lin_atom("len(" + e.name + ")")
+    if (e).kind == "LIST":
+        return vf_lin_const(len((e).children))
+    if (e).kind == "STR":
+        return vf_lin_const(len((e).val_str))
+    if (e).kind == "IDENT":
+        return vf_lin_atom(("len(" + (e).name + ")"))
     return []
 
 action vf_index_goal(coll: AstNode, idx: AstNode, env: list) -> list:
     let il = vf_lin_of(idx, env)
     let ll = vf_len_lin_of(coll, env)
-    if (length of il) == 0 or (length of ll) == 0:
+    if (len(il) == 0) or (len(ll) == 0):
         return vf_unknown("index expression is not linear")
     return vf_and(vf_cmp("<=", vf_lin_const(0), il), vf_cmp("<", il, ll))
 
 action vf_div_goal(divisor: AstNode, env: list) -> list:
     let dl = vf_lin_of(divisor, env)
-    if (length of dl) == 0:
+    if len(dl) == 0:
         return vf_unknown("divisor is not linear")
-    if (length of dl) == 1:
+    if len(dl) == 1:
         if vf_n(dl, 0) != 0:
             return vf_true()
         return vf_false()
@@ -515,266 +513,247 @@ action vf_div_goal(divisor: AstNode, env: list) -> list:
 
 # ── expression scan ────────────────────────────────────────────────────
 
-action vf_scan_expr(e: AstNode, st: VfState, routine: str) -> VfState:
+action vf_scan_expr(e: AstNode, st: VfState, routine: text) -> VfState:
     recursion bounded 200
     let cur = st
-    if e.kind == "FALLBACK":
+    if (e).kind == "FALLBACK":
         let inner = child_at(e, 0)
-        if inner.kind == "INDEX":
-            set cur to vf_scan_expr(child_at(inner, 1), cur, routine)
-            set cur to vf_scan_expr(child_at(e, 1), cur, routine)
-            return vf_st_obl(cur, vf_obligation("fallback-index", e.line, routine,
-                cur.facts, vf_index_goal(child_at(inner, 0), child_at(inner, 1), cur.env)))
-        if inner.kind == "BIN" and (inner.name == "/" or inner.name == "%"):
-            set cur to vf_scan_expr(child_at(inner, 0), cur, routine)
-            set cur to vf_scan_expr(child_at(inner, 1), cur, routine)
-            set cur to vf_scan_expr(child_at(e, 1), cur, routine)
-            return vf_st_obl(cur, vf_obligation("fallback-div", e.line, routine,
-                cur.facts, vf_div_goal(child_at(inner, 1), cur.env)))
-        set cur to vf_scan_expr(inner, cur, routine)
-        set cur to vf_scan_expr(child_at(e, 1), cur, routine)
+        if (inner).kind == "INDEX":
+            cur = vf_scan_expr(child_at(inner, 1), cur, routine)
+            cur = vf_scan_expr(child_at(e, 1), cur, routine)
+            return vf_st_obl(cur, vf_obligation("fallback-index", (e).line, routine, (cur).facts, vf_index_goal(child_at(inner, 0), child_at(inner, 1), (cur).env)))
+        if ((inner).kind == "BIN") and (((inner).name == "/") or ((inner).name == "%")):
+            cur = vf_scan_expr(child_at(inner, 0), cur, routine)
+            cur = vf_scan_expr(child_at(inner, 1), cur, routine)
+            cur = vf_scan_expr(child_at(e, 1), cur, routine)
+            return vf_st_obl(cur, vf_obligation("fallback-div", (e).line, routine, (cur).facts, vf_div_goal(child_at(inner, 1), (cur).env)))
+        cur = vf_scan_expr(inner, cur, routine)
+        cur = vf_scan_expr(child_at(e, 1), cur, routine)
         return cur
-    if e.kind == "INDEX":
-        for each c in e.children:
-            set cur to vf_scan_expr(c, cur, routine)
-        return vf_st_obl(cur, vf_obligation("index", e.line, routine,
-            cur.facts, vf_index_goal(child_at(e, 0), child_at(e, 1), cur.env)))
-    if e.kind == "BIN" and (e.name == "/" or e.name == "%"):
-        for each c in e.children:
-            set cur to vf_scan_expr(c, cur, routine)
-        return vf_st_obl(cur, vf_obligation("div", e.line, routine,
-            cur.facts, vf_div_goal(child_at(e, 1), cur.env)))
-    if e.kind == "BIN" and e.name == "and":
+    if (e).kind == "INDEX":
+        for c in (e).children:
+            cur = vf_scan_expr(c, cur, routine)
+        return vf_st_obl(cur, vf_obligation("index", (e).line, routine, (cur).facts, vf_index_goal(child_at(e, 0), child_at(e, 1), (cur).env)))
+    if ((e).kind == "BIN") and (((e).name == "/") or ((e).name == "%")):
+        for c in (e).children:
+            cur = vf_scan_expr(c, cur, routine)
+        return vf_st_obl(cur, vf_obligation("div", (e).line, routine, (cur).facts, vf_div_goal(child_at(e, 1), (cur).env)))
+    if ((e).kind == "BIN") and ((e).name == "and"):
         # The left conjunct holds while the right one is evaluated, which is where
         # most bounds live: 'while i < n and (t[i] ...)'.
         let left = vf_scan_expr(child_at(e, 0), cur, routine)
-        let lf = vf_formula_of(child_at(e, 0), left.env)
-        let right = vf_scan_expr(child_at(e, 1), vf_st_facts(left, left.facts + [lf]), routine)
+        let lf = vf_formula_of(child_at(e, 0), (left).env)
+        let right = vf_scan_expr(child_at(e, 1), vf_st_facts(left, ((left).facts + [lf])), routine)
         return right
-    for each c in e.children:
-        set cur to vf_scan_expr(c, cur, routine)
+    for c in (e).children:
+        cur = vf_scan_expr(c, cur, routine)
     return cur
 
 # ── statement scan ─────────────────────────────────────────────────────
 
 action vf_block_exits(block: AstNode) -> num:
     recursion bounded 64
-    let stmts = block.children
-    if (length of stmts) == 0:
+    let stmts = (block).children
+    if len(stmts) == 0:
         return 0
-    let last = child_at(block, length of stmts - 1)
-    if last.kind == "RETURN":
+    let last = child_at(block, (len(stmts) - 1))
+    if (last).kind == "RETURN":
         return 1
-    if last.kind == "IF":
-        if vf_block_exits(child_at(last, 1)) == 1 and vf_block_exits(child_at(last, 2)) == 1:
+    if (last).kind == "IF":
+        if (vf_block_exits(child_at(last, 1)) == 1) and (vf_block_exits(child_at(last, 2)) == 1):
             return 1
     return 0
 
-action vf_contracts(want: str, contracts: AstNode) -> list:
+action vf_contracts(want: text, contracts: AstNode) -> list:
     let out = []
-    for each c in contracts.children:
-        if c.kind == "CONTRACT" and c.name == want:
-            set out to out + [c]
+    for c in (contracts).children:
+        if ((c).kind == "CONTRACT") and ((c).name == want):
+            out += [c]
     return out
 
 action vf_mark_written_unknown(block: AstNode, env: list) -> list:
     let out = env
-    for each s in block.children:
-        if s.kind == "SET":
-            set out to vf_env_set(out, s.name, [])
-        if s.kind == "IF":
-            set out to vf_mark_written_unknown(child_at(s, 1), out)
-            set out to vf_mark_written_unknown(child_at(s, 2), out)
+    for s in (block).children:
+        if (s).kind == "SET":
+            out = vf_env_set(out, (s).name, [])
+        if (s).kind == "IF":
+            out = vf_mark_written_unknown(child_at(s, 1), out)
+            out = vf_mark_written_unknown(child_at(s, 2), out)
     return out
 
 action vf_collect_set_names(block: AstNode, out: list) -> list:
     recursion bounded 64
     let acc = out
-    for each s in block.children:
-        if s.kind == "SET":
-            if vf_has_atom(acc, s.name) == 0:
-                set acc to acc + [s.name]
-        if s.kind == "IF":
-            set acc to vf_collect_set_names(child_at(s, 1), acc)
-            set acc to vf_collect_set_names(child_at(s, 2), acc)
+    for s in (block).children:
+        if (s).kind == "SET":
+            if vf_has_atom(acc, (s).name) == 0:
+                acc += [(s).name]
+        if (s).kind == "IF":
+            acc = vf_collect_set_names(child_at(s, 1), acc)
+            acc = vf_collect_set_names(child_at(s, 2), acc)
     return acc
 
 action vf_env_with_atoms(env: list, names: list, line: num) -> list:
     let out = env
-    for each n in names:
-        set out to vf_env_set(out, n, vf_lin_atom(vf_fresh_atom(n + "#loop", line)))
+    for n in names:
+        out = vf_env_set(out, n, vf_lin_atom(vf_fresh_atom((n + "#loop"), line)))
     return out
 
-action vf_steps_in(node: AstNode, name: str, acc: list) -> list:
-    # Walk every nested statement and classify assignments to 'name':
-    #   [increasing, decreasing, other] counts.
+action vf_steps_in(node: AstNode, name: text, acc: list) -> list:
+# Walk every nested statement and classify assignments to 'name':
+#   [increasing, decreasing, other] counts.
     recursion bounded 256
-    let pos = acc[0] otherwise 0
-    let neg = acc[1] otherwise 0
-    let other = acc[2] otherwise 0
-    if node.kind == "SET" and node.name == name:
+    let pos = ((acc)[0] otherwise 0)
+    let neg = ((acc)[1] otherwise 0)
+    let other = ((acc)[2] otherwise 0)
+    if ((node).kind == "SET") and ((node).name == name):
         let rhs = child_at(node, 0)
         let counted = 0
-        if rhs.kind == "BIN" and (rhs.name == "+" or rhs.name == "-"):
+        if ((rhs).kind == "BIN") and (((rhs).name == "+") or ((rhs).name == "-")):
             let a = child_at(rhs, 0)
             let b = child_at(rhs, 1)
-            if a.kind == "IDENT" and a.name == name and b.kind == "NUM":
-                if rhs.name == "+":
-                    set pos to pos + 1
-                otherwise:
-                    set neg to neg + 1
-                set counted to 1
+            if ((a).kind == "IDENT") and ((a).name == name) and ((b).kind == "NUM"):
+                if (rhs).name == "+":
+                    pos += 1
+                else:
+                    neg += 1
+                counted = 1
         if counted == 0:
-            set other to other + 1
+            other += 1
     let cur = [pos, neg, other]
-    for each c in node.children:
-        set cur to vf_steps_in(c, name, cur)
+    for c in (node).children:
+        cur = vf_steps_in(c, name, cur)
     return cur
 
-action vf_counter_step(block: AstNode, name: str) -> list:
+action vf_counter_step(block: AstNode, name: text) -> list:
     # [found, step] when every assignment to 'name' in the body (at any depth) is
     # name = name (+|-) constant with the same direction. A reset assignment or a
     # mixed direction means no monotonicity fact is available, and none is assumed.
     # Looking at top-level statements only was wrong: a counter advanced inside an
     # 'if' branch is still a counter, and that is how most parsers are written.
     let counts = vf_steps_in(block, name, [0, 0, 0])
-    let pos = counts[0] otherwise 0
-    let neg = counts[1] otherwise 0
-    let other = counts[2] otherwise 0
+    let pos = ((counts)[0] otherwise 0)
+    let neg = ((counts)[1] otherwise 0)
+    let other = ((counts)[2] otherwise 0)
     if other > 0:
         return [0, 0]
-    if pos > 0 and neg == 0:
+    if (pos > 0) and (neg == 0):
         return [1, 1]
-    if neg > 0 and pos == 0:
-        return [1, 0 - 1]
+    if (neg > 0) and (pos == 0):
+        return [1, (0 - 1)]
     return [0, 0]
 
-action vf_scan_stmt(s: AstNode, st: VfState, routine: str) -> VfState:
+action vf_scan_stmt(s: AstNode, st: VfState, routine: text) -> VfState:
     recursion bounded 200
-    let k = s.kind
-    if k == "LET" or k == "SET":
+    let k = (s).kind
+    if (k == "LET") or (k == "SET"):
         let rhs = child_at(s, 0)
         let st2 = vf_scan_expr(rhs, st, routine)
-        let lin = vf_lin_of(rhs, st2.env)
-        let atom = vf_fresh_atom(s.name, s.line)
+        let lin = vf_lin_of(rhs, (st2).env)
+        let atom = vf_fresh_atom((s).name, (s).line)
         let fact = vf_true()
-        if (length of lin) > 0:
-            set fact to vf_cmp("==", vf_lin_atom(atom), lin)
-        let st3 = vf_st_facts(st2, st2.facts + [fact])
-        return vf_st_env(st3, vf_env_set(st3.env, s.name, vf_lin_atom(atom)))
+        if len(lin) > 0:
+            fact = vf_cmp("==", vf_lin_atom(atom), lin)
+        let st3 = vf_st_facts(st2, ((st2).facts + [fact]))
+        return vf_st_env(st3, vf_env_set((st3).env, (s).name, vf_lin_atom(atom)))
     if k == "EXPR":
         return vf_scan_expr(child_at(s, 0), st, routine)
     if k == "GUARD":
         let st2 = vf_scan_expr(child_at(s, 0), st, routine)
-        return vf_st_facts(st2, st2.facts + [vf_formula_of(child_at(s, 0), st2.env)])
+        return vf_st_facts(st2, ((st2).facts + [vf_formula_of(child_at(s, 0), (st2).env)]))
     if k == "RETURN":
-        let ret = make_unknown(s.line)
+        let ret = make_unknown((s).line)
         let cur = st
-        if (length of s.children) > 0:
-            set ret to child_at(s, 0)
-            set cur to vf_scan_expr(ret, cur, routine)
-        if (length of cur.ensures) > 0:
-            let env2 = vf_env_set(cur.env, "result", vf_lin_of(ret, cur.env))
+        if len((s).children) > 0:
+            ret = child_at(s, 0)
+            cur = vf_scan_expr(ret, cur, routine)
+        if len((cur).ensures) > 0:
+            let env2 = vf_env_set((cur).env, "result", vf_lin_of(ret, (cur).env))
             let goal = vf_true()
-            let line = s.line
-            for each c in cur.ensures:
-                set goal to vf_and(goal, vf_formula_of(child_at(c, 0), env2))
-                set line to c.line
-            set cur to vf_st_obl(cur, vf_obligation("ensures", line, routine, cur.facts, goal))
+            let line = (s).line
+            for c in (cur).ensures:
+                goal = vf_and(goal, vf_formula_of(child_at(c, 0), env2))
+                line = (c).line
+            cur = vf_st_obl(cur, vf_obligation("ensures", line, routine, (cur).facts, goal))
         return cur
     if k == "IF":
         let cond = child_at(s, 0)
         let st2 = vf_scan_expr(cond, st, routine)
-        let cf = vf_formula_of(cond, st2.env)
-        let then_st = vf_scan_stmts(kids_of(child_at(s, 1)),
-            vf_state(st2.env, st2.facts + [cf], [], st2.loops, st2.bounded, st2.ensures), routine)
-        let else_st = vf_scan_stmts(kids_of(child_at(s, 2)),
-            vf_state(st2.env, st2.facts + [vf_not(cf)], [], st2.loops, st2.bounded, st2.ensures), routine)
+        let cf = vf_formula_of(cond, (st2).env)
+        let then_st = vf_scan_stmts(kids_of(child_at(s, 1)), vf_state((st2).env, ((st2).facts + [cf]), [], (st2).loops, (st2).bounded, (st2).ensures), routine)
+        let else_st = vf_scan_stmts(kids_of(child_at(s, 2)), vf_state((st2).env, ((st2).facts + [vf_not(cf)]), [], (st2).loops, (st2).bounded, (st2).ensures), routine)
         let then_exits = vf_block_exits(child_at(s, 1))
         let else_exits = vf_block_exits(child_at(s, 2))
-        let after = st2.facts
-        if then_exits == 1 and else_exits == 0:
-            set after to after + [vf_not(cf)]
-        if else_exits == 1 and then_exits == 0:
-            set after to after + [cf]
-        let after_env = st2.env
-        if then_exits == 0 and else_exits == 0:
-            let names = vf_union_names(vf_collect_set_names(child_at(s, 1), []),
-                                       vf_collect_set_names(child_at(s, 2), []))
-            let merged = vf_merge_env(then_st, else_st, names, s.line, st2.env)
-            set after_env to vf_l(merged, 0)
-            set after to after + vf_l(merged, 1)
-        return vf_state(after_env, after, st2.obls + then_st.obls + else_st.obls,
-                        st2.loops + (then_st.loops - st2.loops) + (else_st.loops - st2.loops),
-                        st2.bounded + (then_st.bounded - st2.bounded) + (else_st.bounded - st2.bounded),
-                        st2.ensures)
+        let after = (st2).facts
+        if (then_exits == 1) and (else_exits == 0):
+            after += [vf_not(cf)]
+        if (else_exits == 1) and (then_exits == 0):
+            after += [cf]
+        let after_env = (st2).env
+        if (then_exits == 0) and (else_exits == 0):
+            let names = vf_union_names(vf_collect_set_names(child_at(s, 1), []), vf_collect_set_names(child_at(s, 2), []))
+            let merged = vf_merge_env(then_st, else_st, names, (s).line, (st2).env)
+            after_env = vf_l(merged, 0)
+            after += vf_l(merged, 1)
+        return vf_state(after_env, after, ((st2).obls + (then_st).obls + (else_st).obls), ((st2).loops + ((then_st).loops - (st2).loops) + ((else_st).loops - (st2).loops)), ((st2).bounded + ((then_st).bounded - (st2).bounded) + ((else_st).bounded - (st2).bounded)), (st2).ensures)
     if k == "WHILE":
         let cond = child_at(s, 0)
         let bound = child_at(s, 2)
-        let n = text_to_num(bound.val_str)
+        let n = text_to_num((bound).val_str)
         let body = child_at(s, 1)
         let assigned = vf_collect_set_names(body, [])
         # Inside the loop every assigned variable is a fresh integer atom; using
         # its entry value would prove facts that may not hold on later iterations.
-        let env_loop = vf_env_with_atoms(st.env, assigned, s.line)
+        let env_loop = vf_env_with_atoms((st).env, assigned, (s).line)
         let cf = vf_formula_of(cond, env_loop)
-        let facts_loop = st.facts + [cf]
-        for each name in assigned:
-            let c0 = vf_env_get(st.env, name)
+        let facts_loop = ((st).facts + [cf])
+        for name in assigned:
+            let c0 = vf_env_get((st).env, name)
             let cs = vf_counter_step(body, name)
-            if vf_n(cs, 0) == 1 and (length of c0) > 0:
+            if (vf_n(cs, 0) == 1) and (len(c0) > 0):
                 let step = vf_n(cs, 1)
                 let cl = vf_env_get(env_loop, name)
                 if step > 0:
-                    set facts_loop to facts_loop + [vf_cmp(">=", cl, c0)]
+                    facts_loop += [vf_cmp(">=", cl, c0)]
                 if step < 0:
-                    set facts_loop to facts_loop + [vf_cmp("<=", cl, c0)]
+                    facts_loop += [vf_cmp("<=", cl, c0)]
         let st2 = vf_scan_expr(cond, st, routine)
-        let inner = vf_scan_stmts(kids_of(body),
-            vf_state(env_loop, facts_loop, [], st2.loops + 1, st2.bounded, st2.ensures), routine)
-        let bounded2 = inner.bounded
+        let inner = vf_scan_stmts(kids_of(body), vf_state(env_loop, facts_loop, [], ((st2).loops + 1), (st2).bounded, (st2).ensures), routine)
+        let bounded2 = (inner).bounded
         let cur = st2
         let valid = 0
-        if bound.val_str != "" and bound.val_str != "?" and n >= 1:
-            set valid to 1
-            set bounded2 to bounded2 + 1
+        if ((bound).val_str != "") and ((bound).val_str != "?") and (n >= 1):
+            valid = 1
+            bounded2 += 1
         let loop_goal = vf_false()
         if valid == 1:
-            set loop_goal to vf_true()
-        set cur to vf_state(st2.env, st2.facts, st2.obls + [vf_obligation("loop", s.line, routine, [], loop_goal)] + inner.obls, inner.loops, bounded2, st2.ensures)
+            loop_goal = vf_true()
+        cur = vf_state((st2).env, (st2).facts, ((st2).obls + [vf_obligation("loop", (s).line, routine, [], loop_goal)] + (inner).obls), (inner).loops, bounded2, (st2).ensures)
         # A bounded loop can exit through its ceiling, so no post-loop guard fact
         # is assumed. Variables the body writes become unknown values.
-        return vf_state(vf_mark_written_unknown(body, st2.env), st2.facts,
-                        cur.obls, cur.loops, cur.bounded, st2.ensures)
+        return vf_state(vf_mark_written_unknown(body, (st2).env), (st2).facts, (cur).obls, (cur).loops, (cur).bounded, (st2).ensures)
     if k == "FOR_EACH":
         let st2 = vf_scan_expr(child_at(s, 0), st, routine)
-        let inner_env = vf_env_set(st2.env, s.name, [])
-        let inner = vf_scan_stmts(kids_of(child_at(s, 1)),
-            vf_state(inner_env, st2.facts, [], st2.loops, st2.bounded, st2.ensures), routine)
-        return vf_state(vf_mark_written_unknown(child_at(s, 1), st2.env), st2.facts,
-                        st2.obls + inner.obls, inner.loops, inner.bounded, st2.ensures)
+        let inner_env = vf_env_set((st2).env, (s).name, [])
+        let inner = vf_scan_stmts(kids_of(child_at(s, 1)), vf_state(inner_env, (st2).facts, [], (st2).loops, (st2).bounded, (st2).ensures), routine)
+        return vf_state(vf_mark_written_unknown(child_at(s, 1), (st2).env), (st2).facts, ((st2).obls + (inner).obls), (inner).loops, (inner).bounded, (st2).ensures)
     if k == "TRY":
-        let inner_env = st.env
-        if s.name != "":
-            set inner_env to vf_env_set(st.env, s.name, [])
-        let body_st = vf_scan_stmts(kids_of(child_at(s, 0)),
-            vf_state(inner_env, st.facts, [], st.loops, st.bounded, st.ensures), routine)
-        let other_st = vf_scan_stmts(kids_of(child_at(s, 1)),
-            vf_state(inner_env, st.facts, [], st.loops, st.bounded, st.ensures), routine)
-        return vf_state(st.env, st.facts, st.obls + body_st.obls + other_st.obls,
-                        st.loops + (body_st.loops - st.loops) + (other_st.loops - st.loops),
-                        st.bounded + (body_st.bounded - st.bounded) + (other_st.bounded - st.bounded),
-                        st.ensures)
+        let inner_env = (st).env
+        if (s).name != "":
+            inner_env = vf_env_set((st).env, (s).name, [])
+        let body_st = vf_scan_stmts(kids_of(child_at(s, 0)), vf_state(inner_env, (st).facts, [], (st).loops, (st).bounded, (st).ensures), routine)
+        let other_st = vf_scan_stmts(kids_of(child_at(s, 1)), vf_state(inner_env, (st).facts, [], (st).loops, (st).bounded, (st).ensures), routine)
+        return vf_state((st).env, (st).facts, ((st).obls + (body_st).obls + (other_st).obls), ((st).loops + ((body_st).loops - (st).loops) + ((other_st).loops - (st).loops)), ((st).bounded + ((body_st).bounded - (st).bounded) + ((other_st).bounded - (st).bounded)), (st).ensures)
     let cur = st
-    for each c in s.children:
-        set cur to vf_scan_expr(c, cur, routine)
+    for c in (s).children:
+        cur = vf_scan_expr(c, cur, routine)
     return cur
 
-action vf_scan_stmts(stmts: list, st: VfState, routine: str) -> VfState:
+action vf_scan_stmts(stmts: list, st: VfState, routine: text) -> VfState:
     recursion bounded 200
     let cur = st
-    for each s in stmts:
-        set cur to vf_scan_stmt(s, cur, routine)
+    for s in stmts:
+        cur = vf_scan_stmt(s, cur, routine)
     return cur
 
 # ── routine analysis ──────────────────────────────────────────────────
@@ -786,14 +765,14 @@ record VfResult:
     bounded: num
 
 action vf_is_routine(item: AstNode) -> num:
-    if item.kind == "ACTION" or item.kind == "CHECK" or item.kind == "FILTER" or item.kind == "FIBER":
+    if ((item).kind == "ACTION") or ((item).kind == "CHECK") or ((item).kind == "FILTER") or ((item).kind == "FIBER"):
         return 1
     return 0
 
 action vf_seed_env(params: AstNode) -> list:
     let env = []
-    for each p in params.children:
-        set env to vf_env_set(env, p.name, vf_lin_atom(p.name))
+    for p in (params).children:
+        env = vf_env_set(env, (p).name, vf_lin_atom((p).name))
     return env
 
 action vf_analyze_item(item: AstNode) -> VfState:
@@ -805,23 +784,204 @@ action vf_analyze_item(item: AstNode) -> VfState:
     let reqs = vf_contracts("requires", contracts)
     let ensures = vf_contracts("ensures", contracts)
     let facts = []
-    for each c in reqs:
-        set facts to facts + [vf_formula_of(child_at(c, 0), env)]
-    return vf_scan_stmts(body.children,
-        vf_state(env, facts, [], 0, 0, ensures), item.name)
+    for c in reqs:
+        facts += [vf_formula_of(child_at(c, 0), env)]
+    return vf_scan_stmts((body).children, vf_state(env, facts, [], 0, 0, ensures), (item).name)
+
+# ── time-triggered architecture: static WCET obligations ───────────────
+#
+# A routine that declares @deadline(<N> us|ms|cycles) or @wcet(<cycles>)
+# carries a processor time budget. The cost model below is the checker's
+# documented worst-case path count (compiler/checker.kaze): every branch is
+# priced at its more expensive arm and every loop at its declared bound, so an
+# estimate under budget is a conservative proof that the routine fits. The
+# obligation compares the estimate against the budget as a pure constant
+# inequality: within budget the goal is true (Z3 unsat), over budget it is
+# false (Z3 sat), which is the machine-checkable form of
+# E_KAZE_DEADLINE_OVERRUN. Routines without a TTA contract add no obligation
+# and keep the Phase 16 certification surface unchanged.
+
+action vf_tta_cycles_per_us() -> num:
+    return 480
+
+action vf_has_dot(name: text) -> num:
+    let i = 0
+    let n = len(name)
+    while i < n bounded 1000:
+        if ((name)[i] otherwise "x") == ".":
+            return 1
+        i += 1
+    return 0
+
+action vf_routine_named(items: list, name: text) -> AstNode:
+    let i = 0
+    let n = len(items)
+    while i < n bounded 100000:
+        let it = ((items)[i] otherwise none_node())
+        if (it).name == name:
+            return it
+        i += 1
+    return none_node()
+
+action vf_wcet_expr(e: AstNode, items: list, depth: num) -> num:
+    recursion bounded 32
+    if depth > 8:
+        return 1000000000
+    let k = (e).kind
+    if (k == "NUM") or (k == "STR") or (k == "BOOL") or (k == "IDENT"):
+        return 1
+    if (k == "INDEX") or (k == "FIELD") or (k == "LEN") or (k == "LEN_LIT"):
+        let total = 4
+        for c in (e).children:
+            total += vf_wcet_expr(c, items, depth)
+        return total
+    if k == "BIN":
+        let total = 4
+        if ((e).name == "/") or ((e).name == "%"):
+            total = 16
+        for c in (e).children:
+            total += vf_wcet_expr(c, items, depth)
+        return total
+    if k == "FALLBACK":
+        let a = vf_wcet_expr(child_at(e, 0), items, depth)
+        let b = vf_wcet_expr(child_at(e, 1), items, depth)
+        if b > a:
+            return b
+        return a
+    if k == "IN_UNIT":
+        return (4 + vf_wcet_expr(child_at(e, 0), items, depth))
+    if k == "CALL":
+        let total = 16
+        if vf_has_dot((e).name) == 1:
+            total = 64
+        else:
+            let callee = vf_routine_named(items, (e).name)
+            if (callee).kind != "NONE":
+                let cb = child_at(callee, 2)
+                total = (16 + vf_wcet_stmts((cb).children, items, (depth + 1)))
+        for a in (e).children:
+            total += vf_wcet_expr(a, items, depth)
+        return total
+    if k == "LIST":
+        let total = 4
+        for c in (e).children:
+            total += vf_wcet_expr(c, items, depth)
+        return total
+    let total = 1
+    for c in (e).children:
+        total += vf_wcet_expr(c, items, depth)
+    return total
+
+action vf_wcet_stmt(s: AstNode, items: list, depth: num) -> num:
+    recursion bounded 32
+    if depth > 8:
+        return 1000000000
+    let k = (s).kind
+    if (k == "LET") or (k == "SET") or (k == "EXPR") or (k == "RETURN"):
+        let total = 1
+        for c in (s).children:
+            total += vf_wcet_expr(c, items, depth)
+        return total
+    if k == "GUARD":
+        return (1 + vf_wcet_expr(child_at(s, 0), items, depth))
+    if (k == "BREAK") or (k == "CONTINUE"):
+        return 1
+    if k == "IF":
+        let c = vf_wcet_expr(child_at(s, 0), items, depth)
+        let a = vf_wcet_stmts(kids_of(child_at(s, 1)), items, depth)
+        let b = vf_wcet_stmts(kids_of(child_at(s, 2)), items, depth)
+        let worst = a
+        if b > worst:
+            worst = b
+        return (1 + c + worst)
+    if k == "WHILE":
+        let cond = vf_wcet_expr(child_at(s, 0), items, depth)
+        let body = vf_wcet_stmts(kids_of(child_at(s, 1)), items, depth)
+        let bound = text_to_num((child_at(s, 2)).val_str)
+        if ((child_at(s, 2)).val_str == "?") or ((child_at(s, 2)).val_str == "") or (bound < 1):
+            bound = 1000000
+        return (((cond + body) * bound) + cond)
+    if k == "FOR_EACH":
+        let body = vf_wcet_stmts(kids_of(child_at(s, 1)), items, depth)
+        return (((4 + body) * 1000000) + 8)
+    if k == "PARALLEL_FOR":
+        let body = vf_wcet_stmts(kids_of(child_at(s, 1)), items, depth)
+        return ((8 + body) * 8)
+    if k == "REPEAT":
+        let count = vf_wcet_expr(child_at(s, 0), items, depth)
+        let body = vf_wcet_stmts(kids_of(child_at(s, 1)), items, depth)
+        let n = (0 - 1)
+        let cnt = child_at(s, 0)
+        if (cnt).kind == "NUM":
+            n = text_to_num((cnt).val_str)
+        if n < 0:
+            n = 1000000
+        return (count + (body * n) + 1)
+    if k == "TRY":
+        return (4 + vf_wcet_stmts(kids_of(child_at(s, 0)), items, depth) + vf_wcet_stmts(kids_of(child_at(s, 1)), items, depth))
+    if (k == "SPAWN") or (k == "YIELD") or (k == "JOIN") or (k == "SEND"):
+        return 64
+    let total = 1
+    for c in (s).children:
+        total += vf_wcet_stmt(c, items, depth)
+    return total
+
+action vf_wcet_stmts(stmts: list, items: list, depth: num) -> num:
+    recursion bounded 32
+    let total = 0
+    for s in stmts:
+        total += vf_wcet_stmt(s, items, depth)
+    return total
+
+action vf_tta_obls(item: AstNode, items: list) -> list:
+    let out = []
+    let contracts = child_at(item, 1)
+    let body = child_at(item, 2)
+    # The cost model walks callees recursively, so it is only worth paying for
+    # when this routine actually declares a TTA contract. Without this guard
+    # every routine in every module paid it and lib/regex.kaze took seconds.
+    let has_tta = 0
+    for c in (contracts).children:
+        if ((c).kind == "DEADLINE") or ((c).kind == "WCET"):
+            has_tta = 1
+    if has_tta == 0:
+        return out
+    let est = vf_wcet_stmts((body).children, items, 0)
+    for c in (contracts).children:
+        if (c).kind == "DEADLINE":
+            let d = text_to_num((c).val_str)
+            let budget = d
+            if (c).name == "us":
+                budget = (d * vf_tta_cycles_per_us())
+            if (c).name == "ms":
+                budget = (d * vf_tta_cycles_per_us() * 1000)
+            if budget >= 1:
+                if est <= budget:
+                    list_push(out, vf_obligation("deadline", (c).line, (item).name, [], vf_true()))
+                else:
+                    list_push(out, vf_obligation("deadline", (c).line, (item).name, [vf_cmp("<", vf_lin_const(budget), vf_lin_const(est))], vf_false()))
+        if (c).kind == "WCET":
+            let w = text_to_num((c).val_str)
+            if w >= 1:
+                if est <= w:
+                    list_push(out, vf_obligation("wcet", (c).line, (item).name, [], vf_true()))
+                else:
+                    list_push(out, vf_obligation("wcet", (c).line, (item).name, [vf_cmp("<", vf_lin_const(w), vf_lin_const(est))], vf_false()))
+    return out
 
 action vf_analyze_all(items: list) -> list:
     let out = []
-    for each item in items:
+    for item in items:
         if vf_is_routine(item) == 1:
             let st = vf_analyze_item(item)
-            list_push(out, VfResult(name: item.name, obls: st.obls, loops: st.loops, bounded: st.bounded))
+            let tta = vf_tta_obls(item, items)
+            list_push(out, VfResult(name: (item).name, obls: ((st).obls + tta), loops: (st).loops, bounded: (st).bounded))
     return out
 
 action vf_all_obls(results: list) -> list:
     let out = []
-    for each r in results:
-        for each o in r.obls:
+    for r in results:
+        for o in (r).obls:
             list_push(out, o)
     return out
 
@@ -832,7 +992,7 @@ action vf_all_obls(results: list) -> list:
 # is never a false positive. A satisfiable real relaxation means "unproven"
 # (Z3 may still decide the integer case; the gate uses Z3 as the authority).
 
-action vf_cmp_constraints(op: str, a: list, b: list) -> list:
+action vf_cmp_constraints(op: text, a: list, b: list) -> list:
     let diff = vf_lin_sub(a, b)
     let rdiff = vf_lin_sub(b, a)
     if op == "<":
@@ -852,12 +1012,12 @@ action vf_cmp_constraints(op: str, a: list, b: list) -> list:
 action vf_cross(a: list, b: list) -> list:
     recursion bounded 64
     let out = []
-    if (length of a) > 64 or (length of b) > 64:
+    if (len(a) > 64) or (len(b) > 64):
         return [[["unknown", [0]]]]
-    for each x in a:
-        for each y in b:
-            if (length of out) < 128:
-                set out to out + [x + y]
+    for x in a:
+        for y in b:
+            if len(out) < 128:
+                out += [(x + y)]
     return out
 
 action vf_dnf(f: list) -> list:
@@ -877,32 +1037,32 @@ action vf_dnf(f: list) -> list:
     if kind == "and":
         return vf_cross(vf_dnf(vf_l(f, 1)), vf_dnf(vf_l(f, 2)))
     if kind == "or":
-        return vf_dnf(vf_l(f, 1)) + vf_dnf(vf_l(f, 2))
+        return (vf_dnf(vf_l(f, 1)) + vf_dnf(vf_l(f, 2)))
     return [[["unknown", [0]]]]
 
-action vf_lin_coef(a: list, atom: str) -> num:
+action vf_lin_coef(a: list, atom: text) -> num:
     let i = 1
-    while i < (length of a) bounded 1000:
+    while i < len(a) bounded 1000:
         let t = vf_l(a, i)
         if vf_s(t, 1) == atom:
             return vf_n(t, 0)
-        set i to i + 1
+        i += 1
     return 0
 
-action vf_lin_rest(a: list, atom: str) -> list:
+action vf_lin_rest(a: list, atom: text) -> list:
     let out = vf_lin_const(vf_n(a, 0))
     let i = 1
-    while i < (length of a) bounded 1000:
+    while i < len(a) bounded 1000:
         let t = vf_l(a, i)
         if vf_s(t, 1) != atom:
             list_push(out, [vf_n(t, 0), vf_s(t, 1)])
-        set i to i + 1
+        i += 1
     return out
 
 action vf_const_contradiction(cons: list) -> num:
-    for each c in cons:
+    for c in cons:
         let lin = vf_l(c, 1)
-        if (length of lin) == 1:
+        if len(lin) == 1:
             let v = vf_n(lin, 0)
             if vf_s(c, 0) == "<=":
                 if v > 0:
@@ -911,64 +1071,63 @@ action vf_const_contradiction(cons: list) -> num:
                 if v >= 0:
                     return 1
         if vf_s(c, 0) == "unknown":
-            return 0 - 1
+            return (0 - 1)
     return 0
 
 action vf_fm(cons: list, depth: num) -> num:
     recursion bounded 64
-    if depth > 24 or (length of cons) > 512:
-        return 0 - 1
+    if (depth > 24) or (len(cons) > 512):
+        return (0 - 1)
     let atoms = []
-    for each c in cons:
+    for c in cons:
         if vf_s(c, 0) == "unknown":
-            return 0 - 1
+            return (0 - 1)
         let lin = vf_l(c, 1)
         let ti = 1
-        while ti < (length of lin) bounded 1000:
+        while ti < len(lin) bounded 1000:
             let aname = vf_s(vf_l(lin, ti), 1)
             if vf_has_atom(atoms, aname) == 0:
                 list_push(atoms, aname)
-            set ti to ti + 1
-    if (length of atoms) == 0:
+            ti += 1
+    if len(atoms) == 0:
         let contra = vf_const_contradiction(cons)
         if contra == 1:
             return 1
-        if contra == 0 - 1:
-            return 0 - 1
+        if contra == (0 - 1):
+            return (0 - 1)
         return 0
     let x = vf_s(atoms, 0)
     let low = []
     let high = []
     let keep = []
-    for each c in cons:
+    for c in cons:
         let a = vf_lin_coef(vf_l(c, 1), x)
         if a > 0:
             list_push(low, c)
-        otherwise:
-            if a < 0:
-                list_push(high, c)
-            otherwise:
-                list_push(keep, c)
-    if (length of low) > 64 or (length of high) > 64:
-        return 0 - 1
+        elif a < 0:
+            list_push(high, c)
+        else:
+            list_push(keep, c)
+    if (len(low) > 64) or (len(high) > 64):
+        return (0 - 1)
     let combined = keep
-    for each l in low:
-        for each h in high:
+    for l in low:
+        for h in high:
             let al = vf_lin_coef(vf_l(l, 1), x)
             let ah = vf_lin_coef(vf_l(h, 1), x)
             let rl = vf_lin_rest(vf_l(l, 1), x)
             let rh = vf_lin_rest(vf_l(h, 1), x)
             # L: al*x + rl <= 0 ; U: ah*x + rh <= 0 with ah < 0
             # multiply L by (-ah) > 0 and U by al > 0, then add:
-            let comb = vf_lin_add(vf_lin_scale(rl, 0 - ah), vf_lin_scale(rh, al))
-            let strict = vf_s(l, 0) == "<" or vf_s(h, 0) == "<"
+            let comb = vf_lin_add(vf_lin_scale(rl, (0 - ah)), vf_lin_scale(rh, al))
+            let strict = ((vf_s(l, 0) == "<") or (vf_s(h, 0) == "<"))
             if strict:
                 list_push(combined, ["<", comb])
-            otherwise:
+            else:
                 list_push(combined, ["<=", comb])
-            if (length of combined) > 512:
-                return 0 - 1
-    return vf_fm(combined, depth + 1)
+            if len(combined) > 512:
+                return (0 - 1)
+    return vf_fm(combined, (depth + 1))
 
 # ── proof engine ───────────────────────────────────────────────────────
 #
@@ -985,21 +1144,21 @@ action vf_fm(cons: list, depth: num) -> num:
 # context forces the difference to be exactly zero, the disequality contradicts it.
 # That is the pattern behind every division proof (guard d != 0, then divide).
 
-action vf_prove(ctx: list, goal: list) -> str:
+action vf_prove(ctx: list, goal: list) -> text:
     if vf_s(goal, 0) == "true":
         return "proven"
     # Unknown facts are dropped (weakened to true): a proof that survives losing
     # assumptions is still sound under the real context.
     let facts = []
-    for each c in ctx:
+    for c in ctx:
         list_push(facts, vf_sanitize_fact(c))
     let f = vf_and(vf_facts_formula(facts), vf_not(goal))
     let disj = vf_dnf(f)
-    if (length of disj) == 0:
+    if len(disj) == 0:
         return "proven"
-    if (length of disj) > 64:
+    if len(disj) > 64:
         return "unknown"
-    for each conj in disj:
+    for conj in disj:
         let r = vf_fm(conj, 0)
         if r != 1:
             return "unproven"
@@ -1007,58 +1166,55 @@ action vf_prove(ctx: list, goal: list) -> str:
 
 action vf_apply_prover(obls: list) -> list:
     let out = []
-    for each o in obls:
-        list_push(out, VfObl(kind: o.kind, line: o.line, routine: o.routine,
-                              context: o.context, goal: o.goal,
-                              status: vf_prove(o.context, o.goal)))
+    for o in obls:
+        list_push(out, VfObl(kind: (o).kind, line: (o).line, routine: (o).routine, context: (o).context, goal: (o).goal, status: vf_prove((o).context, (o).goal)))
     return out
 
 action vf_apply_results(results: list) -> list:
     let out = []
-    for each r in results:
-        list_push(out, VfResult(name: r.name, obls: vf_apply_prover(r.obls),
-                                 loops: r.loops, bounded: r.bounded))
+    for r in results:
+        list_push(out, VfResult(name: (r).name, obls: vf_apply_prover((r).obls), loops: (r).loops, bounded: (r).bounded))
     return out
 
 # ── summaries, report, JSON, SMT-LIB2 ─────────────────────────────────
 
-action vf_count_kind(obls: list, kind: str) -> num:
+action vf_count_kind(obls: list, kind: text) -> num:
     let n = 0
-    for each o in obls:
-        if o.kind == kind:
-            set n to n + 1
+    for o in obls:
+        if (o).kind == kind:
+            n += 1
     return n
 
-action vf_count_status(obls: list, status: str) -> num:
+action vf_count_status(obls: list, status: text) -> num:
     let n = 0
-    for each o in obls:
-        if o.status == status:
-            set n to n + 1
+    for o in obls:
+        if (o).status == status:
+            n += 1
     return n
 
 action vf_count_nonfallback_unproven(obls: list) -> num:
     let n = 0
-    for each o in obls:
-        if o.status != "proven":
-            if o.kind != "fallback-index" and o.kind != "fallback-div":
-                set n to n + 1
+    for o in obls:
+        if (o).status != "proven":
+            if ((o).kind != "fallback-index") and ((o).kind != "fallback-div"):
+                n += 1
     return n
 
 action vf_count_fallback_proven(obls: list) -> num:
     let n = 0
-    for each o in obls:
-        if o.status == "proven":
-            if o.kind == "fallback-index" or o.kind == "fallback-div":
-                set n to n + 1
+    for o in obls:
+        if (o).status == "proven":
+            if ((o).kind == "fallback-index") or ((o).kind == "fallback-div"):
+                n += 1
     return n
 
 action vf_count_fallback(obls: list) -> num:
-    return vf_count_kind(obls, "fallback-index") + vf_count_kind(obls, "fallback-div")
+    return (vf_count_kind(obls, "fallback-index") + vf_count_kind(obls, "fallback-div"))
 
 action vf_routine_certified(r: VfResult) -> num:
-    if vf_count_nonfallback_unproven(r.obls) > 0:
+    if vf_count_nonfallback_unproven((r).obls) > 0:
         return 0
-    if r.loops != r.bounded:
+    if (r).loops != (r).bounded:
         return 0
     return 1
 
@@ -1071,68 +1227,67 @@ action vf_totals(results: list) -> list:
     let loops = 0
     let bounded = 0
     let certified = 0
-    for each r in results:
-        set total to total + (length of r.obls)
-        set proven to proven + vf_count_status(r.obls, "proven")
-        set bad to bad + vf_count_nonfallback_unproven(r.obls)
-        set fb to fb + vf_count_fallback(r.obls)
-        set fb_proven to fb_proven + vf_count_fallback_proven(r.obls)
-        set loops to loops + r.loops
-        set bounded to bounded + r.bounded
-        set certified to certified + vf_routine_certified(r)
-    return [total, proven, bad, fb, fb_proven, loops, bounded, certified,
-            length of results]
+    for r in results:
+        total += len((r).obls)
+        proven += vf_count_status((r).obls, "proven")
+        bad += vf_count_nonfallback_unproven((r).obls)
+        fb += vf_count_fallback((r).obls)
+        fb_proven += vf_count_fallback_proven((r).obls)
+        loops += (r).loops
+        bounded += (r).bounded
+        certified += vf_routine_certified(r)
+    return [total, proven, bad, fb, fb_proven, loops, bounded, certified, len(results)]
 
-action vf_report(results: list) -> str:
+action vf_report(results: list) -> text:
     let t = vf_totals(results)
-    let out = "kaze-verify: " + (vf_n(t,8)) + " routine(s), " + (vf_n(t,0)) + " obligation(s)\n"
-    set out to out + "  proven: " + (vf_n(t,1)) + "   unproven: " + (vf_n(t,2)) + "\n"
-    set out to out + "  loops: " + (vf_n(t,5)) + " bounded: " + (vf_n(t,6)) + "\n"
-    set out to out + "  fallbacks: " + (vf_n(t,3)) + " proven redundant: " + (vf_n(t,4)) + "\n"
-    set out to out + "  certified routines: " + (vf_n(t,7)) + "/" + (vf_n(t,8)) + "\n"
-    for each r in results:
+    let out = ("kaze-verify: " + vf_n(t, 8) + " routine(s), " + vf_n(t, 0) + " obligation(s)\n")
+    out = (out + "  proven: " + vf_n(t, 1) + "   unproven: " + vf_n(t, 2) + "\n")
+    out = (out + "  loops: " + vf_n(t, 5) + " bounded: " + vf_n(t, 6) + "\n")
+    out = (out + "  fallbacks: " + vf_n(t, 3) + " proven redundant: " + vf_n(t, 4) + "\n")
+    out = (out + "  certified routines: " + vf_n(t, 7) + "/" + vf_n(t, 8) + "\n")
+    for r in results:
         let cert = "NOT-CERTIFIED"
         if vf_routine_certified(r) == 1:
-            set cert to "certified"
-        set out to out + "  " + r.name + ": " + cert + "  obls=" + (length of r.obls) + " proven=" + (vf_count_status(r.obls, "proven")) + " unproven=" + (vf_count_nonfallback_unproven(r.obls)) + " loops=" + r.loops + "/" + r.bounded + "\n"
-        for each o in r.obls:
-            if o.status != "proven":
-                set out to out + "    unproven " + o.kind + " at line " + o.line + "\n"
+            cert = "certified"
+        out = (out + "  " + (r).name + ": " + cert + "  obls=" + len((r).obls) + " proven=" + vf_count_status((r).obls, "proven") + " unproven=" + vf_count_nonfallback_unproven((r).obls) + " loops=" + (r).loops + "/" + (r).bounded + "\n")
+        for o in (r).obls:
+            if (o).status != "proven":
+                out = (out + "    unproven " + (o).kind + " at line " + (o).line + "\n")
     return out
 
-action vf_json(results: list) -> str:
+action vf_json(results: list) -> text:
     let t = vf_totals(results)
-    let out = "{\"routines\":" + (vf_n(t,8)) + ",\"obligations\":" + (vf_n(t,0)) + ",\"proven\":" + (vf_n(t,1)) + ",\"unproven\":" + (vf_n(t,2)) + ",\"fallbacks\":" + (vf_n(t,3)) + ",\"fallbacks_proven\":" + (vf_n(t,4)) + ",\"loops\":" + (vf_n(t,5)) + ",\"loops_bounded\":" + (vf_n(t,6)) + ",\"certified\":" + (vf_n(t,7)) + ",\"routines_detail\":["
+    let out = ("{\"routines\":" + vf_n(t, 8) + ",\"obligations\":" + vf_n(t, 0) + ",\"proven\":" + vf_n(t, 1) + ",\"unproven\":" + vf_n(t, 2) + ",\"fallbacks\":" + vf_n(t, 3) + ",\"fallbacks_proven\":" + vf_n(t, 4) + ",\"loops\":" + vf_n(t, 5) + ",\"loops_bounded\":" + vf_n(t, 6) + ",\"certified\":" + vf_n(t, 7) + ",\"routines_detail\":[")
     let first = 1
-    for each r in results:
+    for r in results:
         if first == 0:
-            set out to out + ","
-        set first to 0
-        set out to out + "{\"name\":\"" + r.name + "\",\"certified\":" + (vf_routine_certified(r)) + ",\"obligations\":" + (length of r.obls) + ",\"proven\":" + (vf_count_status(r.obls, "proven")) + ",\"loops\":" + r.loops + ",\"bounded\":" + r.bounded + "}"
-    return out + "]}\n"
+            out += ","
+        first = 0
+        out = (out + "{\"name\":\"" + (r).name + "\",\"certified\":" + vf_routine_certified(r) + ",\"obligations\":" + len((r).obls) + ",\"proven\":" + vf_count_status((r).obls, "proven") + ",\"loops\":" + (r).loops + ",\"bounded\":" + (r).bounded + "}")
+    return (out + "]}\n")
 
-action vf_smt2_all(results: list) -> str:
+action vf_smt2_all(results: list) -> text:
     let obls = vf_all_obls(results)
     let atoms = vf_atoms_of_obls(obls)
     # Real arithmetic: a proof over the reals is a sound proof for the machines'
     # integer indices and lengths; an integer-only proof would not be.
     let out = "; generated by kaze-verify (Phase 16)\n(set-logic QF_LRA)\n"
-    set out to out + vf_smt_declares(atoms)
+    out += vf_smt_declares(atoms)
     let idx = 0
-    for each o in obls:
-        set out to out + "; OBLIGATION " + idx + " " + o.kind + " " + o.routine + " " + o.line + " " + o.status + "\n"
-        set out to out + "(echo \"OBLIGATION " + idx + " " + o.kind + " " + o.routine + " " + o.line + " " + o.status + "\")\n"
-        set out to out + "(push 1)\n"
-        for each f in o.context:
-            set out to out + "(assert " + vf_smt_formula(f) + ")\n"
-        if vf_s(o.goal, 0) == "unknown":
+    for o in obls:
+        out = (out + "; OBLIGATION " + idx + " " + (o).kind + " " + (o).routine + " " + (o).line + " " + (o).status + "\n")
+        out = (out + "(echo \"OBLIGATION " + idx + " " + (o).kind + " " + (o).routine + " " + (o).line + " " + (o).status + "\")\n")
+        out += "(push 1)\n"
+        for f in (o).context:
+            out = (out + "(assert " + vf_smt_formula(f) + ")\n")
+        if vf_s((o).goal, 0) == "unknown":
             # no negation is asserted: the query stays satisfiable for a goal the
             # verifier could not linearise, so Z3 cannot certify it by accident
-            set out to out + "(assert true)\n"
-        otherwise:
-            set out to out + "(assert (not " + vf_smt_formula(o.goal) + "))\n"
-        set out to out + "(check-sat)\n(pop 1)\n"
-        set idx to idx + 1
+            out += "(assert true)\n"
+        else:
+            out = (out + "(assert (not " + vf_smt_formula((o).goal) + "))\n")
+        out += "(check-sat)\n(pop 1)\n"
+        idx += 1
     return out
 
 # ── interval merge for path-sensitive proves ───────────────────────────
@@ -1161,13 +1316,13 @@ action vf_sanitize_fact(f: list) -> list:
         return vf_or(vf_sanitize_fact(vf_l(f, 1)), vf_sanitize_fact(vf_l(f, 2)))
     return f
 
-action vf_assignment_fact(name: str, lin: list) -> list:
-    if (length of lin) == 0:
+action vf_assignment_fact(name: text, lin: list) -> list:
+    if len(lin) == 0:
         return vf_true()
     return vf_cmp("==", vf_lin_atom(name), lin)
 
-action vf_bound(f: list, name: str) -> list:
-    # [lo, hi] from one formula; 1e9 sentinel means "no bound".
+action vf_bound(f: list, name: text) -> list:
+# [lo, hi] from one formula; 1e9 sentinel means "no bound".
     recursion bounded 64
     let kind = vf_s(f, 0)
     if kind == "and":
@@ -1175,26 +1330,26 @@ action vf_bound(f: list, name: str) -> list:
         let b = vf_bound(vf_l(f, 2), name)
         let lo = vf_n(a, 0)
         if vf_n(b, 0) > lo:
-            set lo to vf_n(b, 0)
+            lo = vf_n(b, 0)
         let hi = vf_n(a, 1)
         if vf_n(b, 1) < hi:
-            set hi to vf_n(b, 1)
+            hi = vf_n(b, 1)
         return [lo, hi]
     if kind == "not":
         let inner = vf_l(f, 1)
         if vf_s(inner, 0) == "unknown":
-            return [0 - 1000000000, 1000000000]
+            return [(0 - 1000000000), 1000000000]
         let nf = vf_not(inner)
         if vf_s(nf, 0) == "not":
-            return [0 - 1000000000, 1000000000]
+            return [(0 - 1000000000), 1000000000]
         return vf_bound(nf, name)
     if kind == "cmp":
         let op = vf_s(f, 1)
         let diff = vf_lin_sub(vf_l(f, 2), vf_l(f, 3))
         let coef = vf_lin_coef(diff, name)
         let rest = vf_lin_rest(diff, name)
-        if (length of rest) > 1 or coef == 0:
-            return [0 - 1000000000, 1000000000]
+        if (len(rest) > 1) or (coef == 0):
+            return [(0 - 1000000000), 1000000000]
         let c = vf_n(rest, 0)
         # Every comparison direction has to be readable, not just '<' and '<='.
         # The merge below writes its joined bounds as '>=', and the counter facts
@@ -1203,45 +1358,45 @@ action vf_bound(f: list, name: str) -> list:
         # dropped - which is why a clamped index lost its lower bound.
         if coef == 1:
             if op == "<=":
-                return [0 - 1000000000, 0 - c]
+                return [(0 - 1000000000), (0 - c)]
             if op == "<":
-                return [0 - 1000000000, 0 - c - 1]
+                return [(0 - 1000000000), (0 - c - 1)]
             if op == ">=":
-                return [0 - c, 1000000000]
+                return [(0 - c), 1000000000]
             if op == ">":
-                return [1 - c, 1000000000]
+                return [(1 - c), 1000000000]
             if op == "==":
-                return [0 - c, 0 - c]
-        if coef == 0 - 1:
+                return [(0 - c), (0 - c)]
+        if coef == (0 - 1):
             if op == "<=":
                 return [c, 1000000000]
             if op == "<":
-                return [c + 1, 1000000000]
+                return [(c + 1), 1000000000]
             if op == ">=":
-                return [0 - 1000000000, c]
+                return [(0 - 1000000000), c]
             if op == ">":
-                return [0 - 1000000000, c - 1]
+                return [(0 - 1000000000), (c - 1)]
             if op == "==":
                 return [c, c]
-        return [0 - 1000000000, 1000000000]
-    return [0 - 1000000000, 1000000000]
+        return [(0 - 1000000000), 1000000000]
+    return [(0 - 1000000000), 1000000000]
 
-action vf_interval_of(facts: list, name: str) -> list:
-    let lo = 0 - 1000000000
+action vf_interval_of(facts: list, name: text) -> list:
+    let lo = (0 - 1000000000)
     let hi = 1000000000
-    for each f in facts:
+    for f in facts:
         let b = vf_bound(f, name)
         if vf_n(b, 0) > lo:
-            set lo to vf_n(b, 0)
+            lo = vf_n(b, 0)
         if vf_n(b, 1) < hi:
-            set hi to vf_n(b, 1)
+            hi = vf_n(b, 1)
     return [lo, hi]
 
 action vf_union_names(a: list, b: list) -> list:
     let out = a
-    for each x in b:
+    for x in b:
         if vf_has_atom(out, x) == 0:
-            set out to out + [x]
+            out += [x]
     return out
 
 # ── proof-carrying certificate ─────────────────────────────────────────
@@ -1255,33 +1410,33 @@ action vf_digest(source: text) -> num:
     # certificate header to the text the verifier actually read.
     let h = 5381
     let i = 0
-    let n = length of source
+    let n = len(source)
     while i < n bounded 10000000:
-        let c = code(source[i]) otherwise 0
-        set h to h * 131 + c
+        let c = (code((source)[i]) otherwise 0)
+        h = ((h * 131) + c)
         while h >= 65521 bounded 100000:
-            set h to h - 65521
-        set i to i + 1
+            h -= 65521
+        i += 1
     return h
 
-action vf_proof(results: list, source: text) -> str:
+action vf_proof(results: list, source: text) -> text:
     let t = vf_totals(results)
     let out = "kaze-proof 1\n"
-    set out to out + "digest " + vf_num_text(vf_digest(source)) + "\n"
-    set out to out + "routines " + vf_num_text(vf_n(t,8)) + "\n"
-    set out to out + "obligations " + vf_num_text(vf_n(t,0)) + "\n"
-    set out to out + "proven " + vf_num_text(vf_n(t,1)) + "\n"
-    set out to out + "unproven " + vf_num_text(vf_n(t,2)) + "\n"
-    set out to out + "fallbacks " + vf_num_text(vf_n(t,3)) + "\n"
-    set out to out + "fallbacks_proven " + vf_num_text(vf_n(t,4)) + "\n"
-    set out to out + "loops " + vf_num_text(vf_n(t,5)) + "\n"
-    set out to out + "loops_bounded " + vf_num_text(vf_n(t,6)) + "\n"
-    set out to out + "certified " + vf_num_text(vf_n(t,7)) + "\n"
+    out = (out + "digest " + vf_num_text(vf_digest(source)) + "\n")
+    out = (out + "routines " + vf_num_text(vf_n(t, 8)) + "\n")
+    out = (out + "obligations " + vf_num_text(vf_n(t, 0)) + "\n")
+    out = (out + "proven " + vf_num_text(vf_n(t, 1)) + "\n")
+    out = (out + "unproven " + vf_num_text(vf_n(t, 2)) + "\n")
+    out = (out + "fallbacks " + vf_num_text(vf_n(t, 3)) + "\n")
+    out = (out + "fallbacks_proven " + vf_num_text(vf_n(t, 4)) + "\n")
+    out = (out + "loops " + vf_num_text(vf_n(t, 5)) + "\n")
+    out = (out + "loops_bounded " + vf_num_text(vf_n(t, 6)) + "\n")
+    out = (out + "certified " + vf_num_text(vf_n(t, 7)) + "\n")
     let idx = 0
-    for each r in results:
-        for each o in r.obls:
-            set out to out + "obligation " + vf_num_text(idx) + " " + o.kind + " " + o.routine + " " + vf_num_text(o.line) + " " + o.status + "\n"
-            set idx to idx + 1
+    for r in results:
+        for o in (r).obls:
+            out = (out + "obligation " + vf_num_text(idx) + " " + (o).kind + " " + (o).routine + " " + vf_num_text((o).line) + " " + (o).status + "\n")
+            idx += 1
     return out
 
 # ── Horn-clause certificate ────────────────────────────────────────────
@@ -1293,47 +1448,47 @@ action vf_horn_atoms(f: list) -> list:
     recursion bounded 64
     let kind = vf_s(f, 0)
     if kind == "cmp":
-        return ["(" + vf_s(f, 1) + " " + vf_smt_lin(vf_l(f, 2)) + " " + vf_smt_lin(vf_l(f, 3)) + ")"]
+        return [("(" + vf_s(f, 1) + " " + vf_smt_lin(vf_l(f, 2)) + " " + vf_smt_lin(vf_l(f, 3)) + ")")]
     if kind == "and":
-        return vf_horn_atoms(vf_l(f, 1)) + vf_horn_atoms(vf_l(f, 2))
+        return (vf_horn_atoms(vf_l(f, 1)) + vf_horn_atoms(vf_l(f, 2)))
     if kind == "or":
-        return ["(or " + vf_smt_formula(f) + ")"]
+        return [("(or " + vf_smt_formula(f) + ")")]
     if kind == "not":
-        return ["(not " + vf_smt_formula(f) + ")"]
+        return [("(not " + vf_smt_formula(f) + ")")]
     if kind == "true":
         return []
     return ["unknown"]
 
-action vf_horn_body(ctx: list) -> str:
+action vf_horn_body(ctx: list) -> text:
     let lits = []
-    for each f in ctx:
-        for each a in vf_horn_atoms(vf_sanitize_fact(f)):
-            set lits to lits + [a]
-    if (length of lits) == 0:
+    for f in ctx:
+        for a in vf_horn_atoms(vf_sanitize_fact(f)):
+            lits += [a]
+    if len(lits) == 0:
         return "true"
     let out = vf_s(lits, 0)
     let i = 1
-    while i < (length of lits) bounded 1000:
-        set out to out + " & " + vf_s(lits, i)
-        set i to i + 1
+    while i < len(lits) bounded 1000:
+        out = (out + " & " + vf_s(lits, i))
+        i += 1
     return out
 
-action vf_horn_all(results: list) -> str:
+action vf_horn_all(results: list) -> text:
     let out = "; kaze-horn 1\n"
     let idx = 0
     let clauses = 0
-    for each r in results:
-        for each o in r.obls:
-            let body = vf_horn_body(o.context)
-            let goals = vf_horn_atoms(o.goal)
-            if (length of goals) == 0:
+    for r in results:
+        for o in (r).obls:
+            let body = vf_horn_body((o).context)
+            let goals = vf_horn_atoms((o).goal)
+            if len(goals) == 0:
                 # A trivially-true obligation (a certified loop bound) still gets
                 # one nullary Horn fact so every obligation has a clause.
-                set goals to ["safety_" + o.kind + "_" + vf_num_text(idx)]
+                goals = [("safety_" + (o).kind + "_" + vf_num_text(idx))]
             let j = 0
-            for each g in goals:
-                set out to out + "goal_" + vf_num_text(idx) + "_" + vf_num_text(j) + " :- " + body + ".  ; " + o.kind + " " + o.routine + ":" + vf_num_text(o.line) + " " + o.status + "\n"
-                set j to j + 1
-                set clauses to clauses + 1
-            set idx to idx + 1
-    return out + "; clauses " + vf_num_text(clauses) + "\n"
+            for g in goals:
+                out = (out + "goal_" + vf_num_text(idx) + "_" + vf_num_text(j) + " :- " + body + ".  ; " + (o).kind + " " + (o).routine + ":" + vf_num_text((o).line) + " " + (o).status + "\n")
+                j += 1
+                clauses += 1
+            idx += 1
+    return (out + "; clauses " + vf_num_text(clauses) + "\n")

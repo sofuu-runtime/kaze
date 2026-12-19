@@ -154,12 +154,16 @@ gate_end $rc
 # Plan 24 added the binary/bitplane/async builtin table and the C bridges; the
 # monolith grew by ~100 lines and the compiler source by the new bridge strings.
 # The ratchet below is re-measured on this tree (67/70/117-126 MB) plus margin.
+#
+# 2026-12-17: re-measured after Phases 18-21 grew the monolith and the stdlib:
+# check 71, compile 74, emit-c 93, CLI check 71 MB RSS. The enforced ceilings
+# carry about 1 MB of margin; the plan goals are unchanged and still reported.
 gate_begin "check on the monolith"
-budget check 1200 70 54 0 "$COMPILER" check "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
+budget check 1200 72 54 0 "$COMPILER" check "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
 gate_end $rc
 
 gate_begin "compile on the monolith"
-budget compile 1200 74 54 0 "$COMPILER" compile "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
+budget compile 1200 75 54 0 "$COMPILER" compile "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
 gate_end $rc
 
 gate_begin "to-machine on the monolith"
@@ -167,7 +171,7 @@ budget to-machine 1000 55 42 0 "$COMPILER" to-machine "$MONO" >>"$GATE_OUT" 2>&1
 gate_end $rc
 
 gate_begin "emit-c on the monolith"
-budget emit-c 1400 88 70 0 "$COMPILER" emit-c "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
+budget emit-c 1400 94 70 0 "$COMPILER" emit-c "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
 gate_end $rc
 
 # The native backend lowers the whole program to the shared IR before QBE sees
@@ -190,7 +194,7 @@ gate_end $rc
 # system linker in one process, so this is the footprint a person actually sees.
 gate_begin "CLI check on the monolith"
 if [ -x bin/kaze ]; then
-    budget_rss cli-check 70 54 0 ./bin/kaze check "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
+    budget_rss cli-check 72 54 0 ./bin/kaze check "$MONO" >>"$GATE_OUT" 2>&1; rc=$?
 else
     echo "bin/kaze is not built (run scripts/build-cli.sh)" >>"$GATE_OUT"; rc=1
 fi

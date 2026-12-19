@@ -245,6 +245,10 @@ action emit_contracts_machine(item: AstNode):
             parts = (parts + " (needs " + quoted((c).name) + ")")
         elif (c).kind == "FUEL":
             parts = (parts + " (fuel " + (c).val_str + ")")
+        elif (c).kind == "DEADLINE":
+            parts = (parts + " (deadline " + (c).val_str + " " + (c).name + ")")
+        elif (c).kind == "WCET":
+            parts = (parts + " (wcet " + (c).val_str + ")")
         else:
             parts += " (unknown_contract)"
     let _kzret5 = ("(contracts" + parts + ")")
@@ -492,13 +496,16 @@ action lower_contracts(form: AstNode):
         let h = m_head(c)
         if (h == "requires") or (h == "ensures"):
             out += [make_contract(h, lower_expr(m_arg(c, 0)), (c).line)]
-        else:
-            if h == "recursion":
-                out += [make_recursion_bound(m_text(m_arg(c, 0)), (c).line)]
-            elif h == "needs":
-                out += [make_routine_need(m_text(m_arg(c, 0)), (c).line)]
-            if h == "fuel":
-                out += [make_fuel(m_text(m_arg(c, 0)), (c).line)]
+        elif h == "recursion":
+            out += [make_recursion_bound(m_text(m_arg(c, 0)), (c).line)]
+        elif h == "needs":
+            out += [make_routine_need(m_text(m_arg(c, 0)), (c).line)]
+        elif h == "fuel":
+            out += [make_fuel(m_text(m_arg(c, 0)), (c).line)]
+        elif h == "deadline":
+            out += [make_deadline(m_text(m_arg(c, 0)), m_text(m_arg(c, 1)), (c).line)]
+        elif h == "wcet":
+            out += [make_wcet(m_text(m_arg(c, 0)), (c).line)]
     return out
 
 action lower_item(form: AstNode):
@@ -1063,6 +1070,10 @@ action emit_contracts_m2(item: AstNode):
             out = (out + m2_pad(2) + "(fuel " + (c).val_str + ")\n")
         elif (c).kind == "ROUTINE_NEED":
             out = (out + m2_pad(2) + "(needs " + m2_atom((c).name) + ")\n")
+        elif (c).kind == "DEADLINE":
+            out = (out + m2_pad(2) + "(deadline " + (c).val_str + " " + m2_atom((c).name) + ")\n")
+        elif (c).kind == "WCET":
+            out = (out + m2_pad(2) + "(wcet " + (c).val_str + ")\n")
     return out
 
 action emit_item_core_m2(item: AstNode):
@@ -1568,6 +1579,10 @@ action lower_contract2(form: AstNode):
         return [make_fuel(m_text(m2_arg(form, 0)), (form).line)]
     if h == "needs":
         return [make_routine_need(m_text(m2_arg(form, 0)), (form).line)]
+    if h == "deadline":
+        return [make_deadline(m_text(m2_arg(form, 0)), m_text(m2_arg(form, 1)), (form).line)]
+    if h == "wcet":
+        return [make_wcet(m_text(m2_arg(form, 0)), (form).line)]
     return []
 
 action lower_block_forms2(form: AstNode, skip_head: num):
@@ -1766,7 +1781,7 @@ action lower_item2(form: AstNode):
         while i < n bounded 100000:
             let part = m2_arg(form, i)
             let ph = m2_head(part)
-            if (ph == "require") or (ph == "ensure") or (ph == "recursion") or (ph == "fuel") or (ph == "needs"):
+            if (ph == "require") or (ph == "ensure") or (ph == "recursion") or (ph == "fuel") or (ph == "needs") or (ph == "deadline") or (ph == "wcet"):
                 contracts += lower_contract2(part)
             elif ph == "contracts":
                 for c in drop_first((part).children):
@@ -1791,7 +1806,7 @@ action lower_item2(form: AstNode):
             if ((part).kind == "A") and (m_text(part) == "->"):
                 i += 1
                 result = m_text(m2_arg(form, i))
-            elif (ph == "require") or (ph == "ensure") or (ph == "recursion") or (ph == "fuel") or (ph == "needs"):
+            elif (ph == "require") or (ph == "ensure") or (ph == "recursion") or (ph == "fuel") or (ph == "needs") or (ph == "deadline") or (ph == "wcet"):
                 contracts += lower_contract2(part)
             elif ph == "contracts":
                 for c in drop_first((part).children):
@@ -2700,6 +2715,10 @@ action emit_decls_human(item: AstNode, ind, ctx: FmtCtx):
                 out = (out + pre + ind + "fuel " + (c).val_str + f_trail(ctx, (c).line) + "\n")
             elif (c).kind == "ROUTINE_NEED":
                 out = (out + pre + ind + "needs " + (c).name + f_trail(ctx, (c).line) + "\n")
+            elif (c).kind == "DEADLINE":
+                out = (out + pre + ind + "@deadline(" + (c).val_str + " " + (c).name + ")" + f_trail(ctx, (c).line) + "\n")
+            elif (c).kind == "WCET":
+                out = (out + pre + ind + "@wcet(" + (c).val_str + " cycles)" + f_trail(ctx, (c).line) + "\n")
     return out
 
 action emit_item_human(item: AstNode, depth, ctx: FmtCtx):

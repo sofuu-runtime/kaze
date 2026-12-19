@@ -63,7 +63,7 @@ fi
 # every question by exiting 0 with no output — it was installed, and the compiler
 # it replaced could no longer check a program. Ask the candidate to do the one
 # thing a compiler must do before it is allowed near $OUT.
-printf 'agent main:\n    print(1)\n' > "$NEW.probe.kaze"
+printf 'action main() -> num:\n    return 1\n' > "$NEW.probe.kaze"
 if ! "$NEW.bin" check "$NEW.probe.kaze" 2>/dev/null | grep -q '^check: ok$'; then
     echo "regen-dist: the emitted C builds but does not compile; dist/kaze.c left untouched" >&2
     rm -f "$NEW" "$NEW.bin" "$NEW.err" "$NEW.probe.kaze"

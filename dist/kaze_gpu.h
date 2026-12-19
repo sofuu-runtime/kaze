@@ -17,6 +17,7 @@
 #define KAZE_GPU_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -69,6 +70,18 @@ typedef struct kaze_gpu_hooks_t {
                             int64_t b, int64_t c, int64_t h, int64_t w,
                             int64_t k, int64_t stride, int64_t oh, int64_t ow);
     bool (*available)(void);
+    /* Phase 18: named backend identity and the inference kernels shared by
+     * Metal/WebGPU/Vulkan. `name` is "metal", "wgpu" or "vulkan"; KAZE_GPU may
+     * request a backend by name. matmul_quant receives the f32 activation
+     * [m,k], the raw weight bytes and logical weight shape [n,k]. */
+    const char *name;
+    int (*matmul_quant)(const float *x, int64_t m, int64_t k,
+                        const uint8_t *wdata, int w_dtype, int64_t n,
+                        size_t w_row_bytes, float *out);
+    int (*rope)(float *v, int64_t heads, int64_t head_dim, int64_t rope_dims,
+                int64_t pos, float theta);
+    int (*silu)(const float *x, float *y, int64_t n);
+    int (*silu_mul)(const float *gate, const float *up, float *out, int64_t n);
 } kaze_gpu_hooks_t;
 
 /* Zero until a GPU backend registers itself. */
@@ -78,8 +91,15 @@ extern kaze_gpu_hooks_t kaze_gpu_hooks;
 void kaze_gpu_register(const kaze_gpu_hooks_t *hooks);
 
 /* True when a backend is registered, reports itself usable, and the operator
- * asked for it with KAZE_GPU=1. */
+ * asked for it with KAZE_GPU=1 (any backend) or KAZE_GPU=metal|wgpu|vulkan
+ * (that named backend). KAZE_GPU=cpu (or unset/0) keeps the CPU path. */
 bool kaze_gpu_active(void);
+
+/* The registered backend name, or NULL when no backend registered one. */
+const char *kaze_gpu_backend_name(void);
+
+/* True when the environment explicitly selects the CPU path. */
+bool kaze_gpu_cpu_requested(void);
 
 /* Announces the first dispatch of an operation on stderr when KAZE_GPU_TRACE is
  * set, so a parity gate can prove the GPU path was taken and not merely idle. */

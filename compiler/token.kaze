@@ -7,12 +7,15 @@
 # stream keeps the source and two numbers per token: where it starts and how long
 # it is. They carry more than they look like:
 #
-#   meta = kind * 2^38 + line * 2^20 + offset
-#   lens = override * 2^20 + length
+#   meta = kind * 2^48 + line * 2^24 + offset
+#   lens = override * 2^24 + length
 #
-# Offsets and lines stay under 2^20 (a megabyte of source, a million lines), the
+# Offsets and lines stay under 2^24 (16 MB of source, 16 million lines), the
 # kind is a small code, and the override is a 1-based index into `strs` for the
 # literals that are not a window into the source because they carry escapes.
+# The packed value is an exactly-representable double: the largest field
+# combination stays below 2^53. The older 2^38/2^20/2^20 packing overflowed
+# into the kind at 262,144 lines and at one megabyte of source.
 record TokenStream:
     src: str
     meta: num
@@ -73,7 +76,7 @@ action token_kind_name(c):
 
 # A token whose text is a window into the source at (at, at + len(t)).
 action token_push(meta, lens, k, t, l, at):
-    nums_add(meta, ((token_kind_code(k) * 274877906944) + (l * 1048576) + at))
+    nums_add(meta, ((token_kind_code(k) * 281474976710656) + (l * 16777216) + at))
     nums_add(lens, len(t))
     return 0
 
@@ -82,9 +85,9 @@ action token_push(meta, lens, k, t, l, at):
 # is a value, so appending to one through a routine call copies it every time —
 # 41,000 literals did that and cost 1.7 GB before the buffer replaced it.
 action token_push_text(meta, lens, strs, k, t, l, at):
-    nums_add(meta, ((token_kind_code(k) * 274877906944) + (l * 1048576) + at))
+    nums_add(meta, ((token_kind_code(k) * 281474976710656) + (l * 16777216) + at))
     vbuf_add(strs, t)
-    nums_add(lens, ((vbuf_len(strs) * 1048576) + len(t)))
+    nums_add(lens, ((vbuf_len(strs) * 16777216) + len(t)))
     return 0
 
 action tok_count(ts: TokenStream):
@@ -92,24 +95,24 @@ action tok_count(ts: TokenStream):
 
 action tok_at(ts: TokenStream, pos):
     let m = nums_at((ts).meta, pos)
-    return (m - (floor(((m / 1048576) otherwise 0)) * 1048576))
+    return (m - (floor(((m / 16777216) otherwise 0)) * 16777216))
 
 action tok_line(ts: TokenStream, pos):
     let m = nums_at((ts).meta, pos)
-    return (floor(((m / 1048576) otherwise 0)) - (floor(((m / 274877906944) otherwise 0)) * 262144))
+    return (floor(((m / 16777216) otherwise 0)) - (floor(((m / 281474976710656) otherwise 0)) * 16777216))
 
 action tok_kind(ts: TokenStream, pos):
     let m = nums_at((ts).meta, pos)
-    return token_kind_name(floor(((m / 274877906944) otherwise 0)))
+    return token_kind_name(floor(((m / 281474976710656) otherwise 0)))
 
 action tok_len(ts: TokenStream, pos):
     let x = nums_at((ts).lens, pos)
-    return (x - (floor(((x / 1048576) otherwise 0)) * 1048576))
+    return (x - (floor(((x / 16777216) otherwise 0)) * 16777216))
 
 action tok_text(ts: TokenStream, pos):
     let x = nums_at((ts).lens, pos)
-    let ov = floor(((x / 1048576) otherwise 0))
+    let ov = floor(((x / 16777216) otherwise 0))
     if ov > 0:
         return (((ts).strs)[(ov - 1)] otherwise "")
     let a = tok_at(ts, pos)
-    return slice((ts).src, a, (a + (x - (ov * 1048576))))
+    return slice((ts).src, a, (a + (x - (ov * 16777216))))

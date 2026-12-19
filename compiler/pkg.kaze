@@ -1,0 +1,615 @@
+# pkg.kaze -- the hermetic package manager engine (Phase 20).
+#
+# Everything that decides what a package is lives here, in pure Kaze:
+# `kaze.toml` and `kaze.lock` parsing, the reachable-module scan over the
+# module loader's own `use` graph, content digests (SHA-256 from
+# lib/sha256.kaze), and the capability audit that refuses a dependency which
+# asks for authority the root manifest did not grant.
+#
+# The C host (dist/kaze_cli.c `cmd_pkg`) owns only the filesystem writes and
+# process launching: it hands this engine the manifest text and the project
+# path, and receives either the generated lock text or the rendered
+# diagnostics on stdout. No network path exists in this module at all; a
+# dependency that names a URL is refused with E_KAZE_PKG_UNVERIFIED.
+use "./module.kaze"
+use "./ast.kaze"
+use "./checker.kaze"
+use "../lib/sha256.kaze"
+record PkgDep:
+    name: str
+    path: str
+    network: num
+    raw: str
+
+record PkgManifest:
+    name: str
+    version: str
+    entry: str
+    deps: list
+    allow: list
+    backend: str
+    release: num
+    output: str
+
+record PkgLockEntry:
+    path: str
+    sha256: str
+    needs: list
+
+record PkgMod:
+    path: str
+    file: str
+    src: str
+    sha256: str
+    needs: list
+
+action pkg_empty_manifest() -> PkgManifest:
+    return PkgManifest(name: "", version: "", entry: "", deps: [], allow: [], backend: "c99", release: 0, output: "")
+
+action pkg_trim(s: text) -> text:
+    let n = len(s)
+    let start = 0
+    let going = 1
+    while (start < n) and (going == 1) bounded 100000:
+        let c = ((s)[start] otherwise "")
+        if (c == " ") or (c == "\t") or (c == "r"):
+            start += 1
+        else:
+            going = 0
+    let stop = n
+    let going2 = 1
+    while (stop > start) and (going2 == 1) bounded 100000:
+        let c = ((s)[(stop - 1)] otherwise "")
+        if (c == " ") or (c == "\t") or (c == "r") or (c == "\n"):
+            stop -= 1
+        else:
+            going2 = 0
+    return mz_slice(s, start, stop)
+
+action pkg_slice(s: text, start: num, stop: num) -> text:
+    return mz_slice(s, start, stop)
+
+action pkg_has(s: text, needle: text) -> num:
+    let n = len(s)
+    let m = len(needle)
+    if (m == 0) or (m > n):
+        return 0
+    let i = 0
+    let found = 0
+    while ((i + m) <= n) and (found == 0) bounded 1000000:
+        let ok = 1
+        let j = 0
+        while (j < m) and (ok == 1) bounded 100000:
+            if ((s)[(i + j)] otherwise "") != ((needle)[j] otherwise ""):
+                ok = 0
+            j += 1
+        if ok == 1:
+            found = 1
+        else:
+            i += 1
+    return found
+
+# Remove a trailing # comment that is not inside a quoted string.
+action pkg_strip_comment(line: text) -> text:
+    let n = len(line)
+    let i = 0
+    let quoted = 0
+    while i < n bounded 1000000:
+        let c = ((line)[i] otherwise "")
+        if c == "\"":
+            if quoted == 0:
+                quoted = 1
+            else:
+                quoted = 0
+        elif (c == "#") and (quoted == 0):
+            return mz_slice(line, 0, i)
+        i += 1
+    return line
+
+action pkg_unquote(v: text) -> text:
+    let t = pkg_trim(v)
+    let n = len(t)
+    if (n >= 2) and (((t)[0] otherwise "") == "\"") and (((t)[(n - 1)] otherwise "") == "\""):
+        return mz_slice(t, 1, (n - 1))
+    return t
+
+action pkg_ident_char(c: text) -> num:
+    if (c == "") or (len(c) > 1):
+        return 0
+    if (c >= "a") and (c <= "z"):
+        return 1
+    if (c >= "A") and (c <= "Z"):
+        return 1
+    if (c >= "0") and (c <= "9"):
+        return 1
+    if (c == "_") or (c == "-") or (c == ".") or (c == "/") or (c == ":") or (c == "+") or (c == "@"):
+        return 1
+    return 0
+
+# Words in a TOML-style inline array: quoted strings or bare identifiers.
+action pkg_array_words(v: text) -> list:
+    let n = len(v)
+    let i = 0
+    let out = []
+    let cur = ""
+    let quoted = 0
+    let going = 1
+    while (i < n) and (going == 1) bounded 1000000:
+        let c = ((v)[i] otherwise "")
+        if quoted == 1:
+            if c == "\"":
+                if cur != "":
+                    out += [cur]
+                cur = ""
+                quoted = 0
+            else:
+                cur += c
+        elif c == "\"":
+            quoted = 1
+            cur = ""
+        elif c == "[":
+            cur = ""
+        elif (c == ",") or (c == "]") or (c == " ") or (c == "\t"):
+            if cur != "":
+                out += [cur]
+                cur = ""
+        else:
+            cur += c
+        i += 1
+    if cur != "":
+        out += [cur]
+    return out
+
+action pkg_list_has(items: list, want: text) -> num:
+    for it in items:
+        if it == want:
+            return 1
+    return 0
+
+action pkg_add_unique(items: list, want: text) -> list:
+    let out = items
+    if pkg_list_has(out, want) == 0:
+        out += [want]
+    return out
+
+action pkg_dep_value(name: text, val: text) -> PkgDep:
+    let raw = pkg_trim(val)
+    let network = 0
+    if (pkg_has(raw, "http://") == 1) or (pkg_has(raw, "https://") == 1) or (pkg_has(raw, "git+") == 1) or (pkg_has(raw, "registry:") == 1):
+        network = 1
+    if (pkg_has(raw, "url =") == 1) or (pkg_has(raw, "url=") == 1):
+        network = 1
+    let path = ""
+    if network == 1:
+        path = ""
+    elif ((raw)[0] otherwise "") == "{":
+        # { path = "vendor/kit" }
+        let p = pkg_has(raw, "path =")
+        let at = 0
+        if p == 0:
+            at = pkg_sub(raw, "path=")
+        else:
+            at = pkg_sub(raw, "path =")
+        if at >= 0:
+            let rest = pkg_trim(mz_slice(raw, (at + 5), len(raw)))
+            if (len(rest) > 0) and (((rest)[0] otherwise "") == "="):
+                rest = pkg_trim(mz_slice(rest, 1, len(rest)))
+            path = pkg_unquote(rest)
+            if (len(path) > 0) and (((path)[(len(path) - 1)] otherwise "") == "}"):
+                path = pkg_unquote(mz_slice(path, 0, (len(path) - 1)))
+        if (len(path) > 0) and (((path)[(len(path) - 1)] otherwise "") == "}"):
+            path = pkg_unquote(mz_slice(path, 0, (len(path) - 1)))
+    else:
+        path = pkg_unquote(raw)
+    return PkgDep(name: name, path: path, network: network, raw: raw)
+
+action pkg_sub(s: text, needle: text) -> num:
+    let n = len(s)
+    let m = len(needle)
+    if m == 0:
+        return 0
+    if m > n:
+        return (0 - 1)
+    let i = 0
+    let found = (0 - 1)
+    while ((i + m) <= n) and (found < 0) bounded 1000000:
+        let ok = 1
+        let j = 0
+        while (j < m) and (ok == 1) bounded 100000:
+            if ((s)[(i + j)] otherwise "") != ((needle)[j] otherwise ""):
+                ok = 0
+            j += 1
+        if ok == 1:
+            found = i
+        else:
+            i += 1
+    return found
+
+action pkg_line_end(s: text, from: num) -> num:
+    let n = len(s)
+    let i = from
+    let found = (0 - 1)
+    while (i < n) and (found < 0) bounded 1000000:
+        if ((s)[i] otherwise "") == "\n":
+            found = i
+        else:
+            i += 1
+    if found < 0:
+        return n
+    return found
+
+# Parse kaze.toml. Result: [PkgManifest, diags].
+action pkg_manifest_parse(text: text) -> list:
+    ensure len(result) == 2
+    let name = ""
+    let version = ""
+    let entry = ""
+    let deps = []
+    let allow = []
+    let backend = "c99"
+    let release = 0
+    let output = ""
+    let section = ""
+    let diags = []
+    let n = len(text)
+    let i = 0
+    let guard = 0
+    while (i <= n) and (guard < 10000) bounded 10002:
+        guard += 1
+        let nl = pkg_line_end(text, i)
+        let raw = mz_slice(text, i, nl)
+        let line = pkg_trim(pkg_strip_comment(raw))
+        i = (nl + 1)
+        if (len(line) > 0) and (((line)[0] otherwise "") != "#"):
+            if ((line)[0] otherwise "") == "[":
+                let close = mz_index(line, "]", 0)
+                if close > 0:
+                    section = pkg_trim(mz_slice(line, 1, close))
+            else:
+                let eq = mz_index(line, "=", 0)
+                if eq > 0:
+                    let key = pkg_trim(mz_slice(line, 0, eq))
+                    let val = pkg_trim(mz_slice(line, (eq + 1), len(line)))
+                    if section == "package":
+                        if key == "name":
+                            name = pkg_unquote(val)
+                        elif key == "version":
+                            version = pkg_unquote(val)
+                        elif key == "entry":
+                            entry = pkg_unquote(val)
+                    elif section == "dependencies":
+                        let d = pkg_dep_value(key, val)
+                        deps += [d]
+                    elif section == "capabilities":
+                        if key == "allow":
+                            allow = pkg_array_words(val)
+                    elif section == "target":
+                        if key == "backend":
+                            backend = pkg_unquote(val)
+                        elif key == "release":
+                            let b = pkg_unquote(val)
+                            if (b == "true") or (b == "1"):
+                                release = 1
+                        elif key == "output":
+                            output = pkg_unquote(val)
+    let mf = PkgManifest(name: name, version: version, entry: entry, deps: deps, allow: allow, backend: backend, release: release, output: output)
+    return [mf, diags]
+
+action pkg_parse_lock(text: text) -> list:
+    let entries = []
+    let path = ""
+    let sha = ""
+    let needs = []
+    let in_mod = 0
+    let n = len(text)
+    let i = 0
+    let guard = 0
+    while (i <= n) and (guard < 200000) bounded 200002:
+        guard += 1
+        let nl = pkg_line_end(text, i)
+        let raw = mz_slice(text, i, nl)
+        let line = pkg_trim(pkg_strip_comment(raw))
+        i = (nl + 1)
+        if line == "[[module]]":
+            if (in_mod == 1) and (path != ""):
+                entries += [PkgLockEntry(path: path, sha256: sha, needs: needs)]
+            path = ""
+            sha = ""
+            needs = []
+            in_mod = 1
+        elif (len(line) > 0) and (((line)[0] otherwise "") != "["):
+            let eq = mz_index(line, "=", 0)
+            if (eq > 0) and (in_mod == 1):
+                let key = pkg_trim(mz_slice(line, 0, eq))
+                let val = pkg_trim(mz_slice(line, (eq + 1), len(line)))
+                if key == "path":
+                    path = pkg_unquote(val)
+                elif key == "sha256":
+                    sha = pkg_unquote(val)
+                elif key == "needs":
+                    needs = pkg_array_words(val)
+    if (in_mod == 1) and (path != ""):
+        entries += [PkgLockEntry(path: path, sha256: sha, needs: needs)]
+    return entries
+
+action pkg_module_needs(prog: AstNode) -> list:
+    let out = []
+    for nd in (program_needs(prog)).children:
+        if (nd).kind == "NEED":
+            out = pkg_add_unique(out, (nd).name)
+    for item in program_items(prog):
+        let k = (item).kind
+        if (k == "ACTION") or (k == "CHECK") or (k == "FILTER") or (k == "FIBER") or (k == "TEST"):
+            let contracts = child_at(item, 1)
+            if (contracts).kind == "CONTRACTS":
+                for c in (contracts).children:
+                    if (c).kind == "ROUTINE_NEED":
+                        out = pkg_add_unique(out, (c).name)
+    return out
+
+action pkg_relpath(path: text, root: text) -> text:
+    if (root == "") or (root == "."):
+        return path
+    let pre = (root + "/")
+    if mz_starts(path, pre) == 1:
+        return mz_slice(path, len(pre), len(path))
+    return path
+
+action pkg_family(word: text) -> text:
+    let head = word
+    let dot = mz_index(word, ".", 0)
+    if (dot > 0) and (dot < len(word)):
+        head = mz_slice(word, 0, dot)
+    if head == "tools":
+        return "tool"
+    if (head == "agent") or (head == "model") or (head == "llm"):
+        return "ai"
+    if (head == "lidar") or (head == "camera") or (head == "thermostat") or (head == "probe"):
+        return "sensor"
+    if (head == "fan") or (head == "mister") or (head == "pump") or (head == "relay") or (head == "valve") or (head == "motor") or (head == "light"):
+        return "device"
+    return head
+
+action pkg_allow_families(words: list) -> list:
+    let out = []
+    for w in words:
+        out = pkg_add_unique(out, pkg_family(w))
+    return out
+
+# Depth-first scan of every module reachable from `filepath`.
+# Result: [mods, diags].
+action pkg_scan_mod(filepath: text, root: text, visited: list, diags: list) -> list:
+    recursion bounded 256
+    let norm = mz_normalize(filepath)
+    let rel = pkg_relpath(norm, root)
+    let seen = 0
+    for m in visited:
+        if (m).path == rel:
+            seen = 1
+    if seen == 1:
+        return [visited, diags]
+    if not source_exists(norm):
+        let out_d = diags
+        out_d += [diag_in("E_KAZE_MODULE_NOT_FOUND", 1, ("module not found: " + rel), rel)]
+        return [visited, out_d]
+    let src = source_read(norm)
+    let prog = mz_parse_source(src)
+    let needs = pkg_module_needs(prog)
+    let digest = sha256_hex(src)
+    let mod = PkgMod(path: rel, file: norm, src: src, sha256: digest, needs: needs)
+    let next_visited = (visited + [mod])
+    let next_diags = diags
+    let base = mz_dirname(norm)
+    for u in (program_uses(prog)).children:
+        let spec = (u).name
+        if (spec != "") and (mz_starts(spec, "std/") == 0):
+            let target = ""
+            if mz_starts(spec, "@/") == 1:
+                let rest = mz_with_extension(mz_slice(spec, 2, len(spec)))
+                let proj = mz_project_root(base)
+                if proj == "":
+                    proj = root
+                target = mz_normalize(mz_join(proj, rest))
+            elif mz_starts(spec, "/") == 1:
+                target = mz_normalize(mz_with_extension(spec))
+            else:
+                target = mz_normalize(mz_join(base, mz_with_extension(spec)))
+            if target != "":
+                let r = pkg_scan_mod(target, root, next_visited, next_diags)
+                next_visited = ((r)[0] otherwise next_visited)
+                next_diags = ((r)[1] otherwise next_diags)
+    return [next_visited, next_diags]
+
+action pkg_dep_candidates(depdir: text, depname: text) -> list:
+    return [(depdir + "/src/lib.kaze"), (depdir + "/lib.kaze"), (depdir + "/src/main.kaze"), (depdir + "/" + depname + ".kaze")]
+
+# Process one dependency directory: its kaze.toml (if any), its transitive
+# dependencies, and the module closure rooted at its entry module.
+# Result: [mods, diags, visited_dirs].
+action pkg_scan_dep(depdir: text, depname: text, root: text, allow_fams: list, visited_dirs: list, mods: list, diags: list) -> list:
+    recursion bounded 64
+    let norm = mz_normalize(depdir)
+    let seen = 0
+    for d in visited_dirs:
+        if d == norm:
+            seen = 1
+    if seen == 1:
+        return [mods, diags, visited_dirs]
+    let next_dirs = (visited_dirs + [norm])
+    let next_mods = mods
+    let next_diags = diags
+    let dmfile = (norm + "/kaze.toml")
+    let entry = ""
+    let dm = pkg_empty_manifest()
+    if source_exists(dmfile):
+        let dmtext = source_read(dmfile)
+        let parsed = pkg_manifest_parse(dmtext)
+        dm = ((parsed)[0] otherwise pkg_empty_manifest())
+        entry = (dm).entry
+        # A dependency may not ask for authority the root did not grant.
+        let want_fams = pkg_allow_families((dm).allow)
+        for f in want_fams:
+            if pkg_list_has(allow_fams, f) == 0:
+                next_diags += [diag_in("E_KAZE_CAP_DENIED", 1, ("dependency '" + depname + "' requests capability '" + f + "' not allowed by root kaze.toml [capabilities] allow"), dmfile)]
+        for sub in (dm).deps:
+            if (sub).network == 1:
+                next_diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("dependency '" + (sub).name + "' of '" + depname + "' needs ambient network access (" + (sub).raw + "); kaze pkg is offline-only"), dmfile)]
+            elif (sub).path == "":
+                next_diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("dependency '" + (sub).name + "' of '" + depname + "' has no path"), dmfile)]
+            else:
+                let childdir = mz_normalize(mz_join(norm, (sub).path))
+                if not source_exists(childdir):
+                    next_diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("dependency path missing for '" + (sub).name + "': " + (sub).path), dmfile)]
+                else:
+                    let rr = pkg_scan_dep(childdir, (sub).name, root, allow_fams, next_dirs, next_mods, next_diags)
+                    next_mods = ((rr)[0] otherwise next_mods)
+                    next_diags = ((rr)[1] otherwise next_diags)
+                    next_dirs = ((rr)[2] otherwise next_dirs)
+    let entry_path = ""
+    if entry != "":
+        entry_path = mz_normalize(mz_join(norm, entry))
+    else:
+        for cand in pkg_dep_candidates(norm, depname):
+            if (entry_path == "") and source_exists(cand):
+                entry_path = mz_normalize(cand)
+    if (entry != "") and (not source_exists(entry_path)):
+        next_diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("dependency '" + depname + "' entry '" + entry + "' does not exist"), dmfile)]
+        entry_path = ""
+    if entry_path == "":
+        if (entry == "") and (not source_exists(dmfile)):
+            next_diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("dependency '" + depname + "' has no entry module under '" + norm + "'"), "kaze.toml")]
+    else:
+        let sr = pkg_scan_mod(entry_path, root, next_mods, next_diags)
+        next_mods = ((sr)[0] otherwise next_mods)
+        next_diags = ((sr)[1] otherwise next_diags)
+    return [next_mods, next_diags, next_dirs]
+
+# Collect the whole project closure and audit every module's needs against
+# the root manifest's [capabilities] allow list.
+# Result: [mods, diags].
+action pkg_collect(mf: PkgManifest, root: text) -> list:
+    ensure len(result) == 2
+    let mods = []
+    let diags = []
+    if (mf).name == "":
+        diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, "kaze.toml [package] is missing name", "kaze.toml")]
+    if (mf).version == "":
+        diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, "kaze.toml [package] is missing version", "kaze.toml")]
+    if (mf).entry == "":
+        diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, "kaze.toml [package] is missing entry", "kaze.toml")]
+    else:
+        let entry_abs = mz_normalize(mz_join(root, (mf).entry))
+        if not source_exists(entry_abs):
+            diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("entry '" + (mf).entry + "' does not exist"), "kaze.toml")]
+        else:
+            let sr = pkg_scan_mod(entry_abs, root, mods, diags)
+            mods = ((sr)[0] otherwise mods)
+            diags = ((sr)[1] otherwise diags)
+    let allow_fams = pkg_allow_families((mf).allow)
+    let visited_dirs = []
+    for d in (mf).deps:
+        if (d).network == 1:
+            diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("dependency '" + (d).name + "' needs ambient network access (" + (d).raw + "); kaze pkg is offline-only"), "kaze.toml")]
+        elif (d).path == "":
+            diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("dependency '" + (d).name + "' has no path"), "kaze.toml")]
+        else:
+            let depdir = mz_normalize(mz_join(root, (d).path))
+            if not source_exists(depdir):
+                diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("dependency path missing for '" + (d).name + "': " + (d).path), "kaze.toml")]
+            else:
+                let rr = pkg_scan_dep(depdir, (d).name, root, allow_fams, visited_dirs, mods, diags)
+                mods = ((rr)[0] otherwise mods)
+                diags = ((rr)[1] otherwise diags)
+                visited_dirs = ((rr)[2] otherwise visited_dirs)
+    # Capability audit over every reachable module.
+    for m in mods:
+        for w in (m).needs:
+            let fam = pkg_family(w)
+            if pkg_list_has(allow_fams, fam) == 0:
+                diags += [diag_in("E_KAZE_CAP_DENIED", 1, ("module '" + (m).path + "' needs capability '" + fam + "' (from '" + w + "') not declared in root kaze.toml [capabilities] allow"), (m).file)]
+    return [mods, diags]
+
+action pkg_quote(s: text) -> text:
+    return ("\"" + s + "\"")
+
+action pkg_lock_emit(mods: list) -> text:
+    let out = "# kaze.lock -- content-addressed module digests. Generated by `kaze pkg lock`.\nversion = 1\n"
+    for m in mods:
+        let needs_text = ""
+        let first = 1
+        for nd in (m).needs:
+            if first == 1:
+                needs_text = pkg_quote(nd)
+                first = 0
+            else:
+                needs_text = (needs_text + ", " + pkg_quote(nd))
+        out = (out + "\n[[module]]\npath = " + pkg_quote((m).path) + "\nsha256 = " + pkg_quote((m).sha256) + "\nneeds = [" + needs_text + "]\n")
+    return out
+
+action pkg_find_lock(entries: list, path: text) -> PkgLockEntry:
+    let out = PkgLockEntry(path: "", sha256: "", needs: [])
+    for e in entries:
+        if (e).path == path:
+            out = e
+    return out
+
+action pkg_join_diags(diags: list) -> text:
+    let out = ""
+    for d in diags:
+        out = (out + render_diag(d) + "\n")
+    return out
+
+action pkg_verify_entries(mods: list, entries: list) -> list:
+    let diags = []
+    for m in mods:
+        let e = pkg_find_lock(entries, (m).path)
+        if (e).path == "":
+            diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("module '" + (m).path + "' is not recorded in kaze.lock; run kaze pkg lock"), (m).file)]
+        elif (e).sha256 != (m).sha256:
+            diags += [diag_in("E_KAZE_PKG_CHECKSUM_MISMATCH", 1, ("module '" + (m).path + "' digest " + (m).sha256 + " does not match kaze.lock " + (e).sha256), (m).file)]
+    for e in entries:
+        let found = 0
+        for m in mods:
+            if (m).path == (e).path:
+                found = 1
+        if found == 0:
+            diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("locked module '" + (e).path + "' is not reachable from the project entry"), "kaze.lock")]
+    return diags
+
+# The entry point of compiler mode `pkg`: src is the kaze.toml contents
+# (the host read it from the path in source_path()), backend is the
+# subcommand ("verify" or "lock").
+action pkg_dispatch(src: text, sub: text, extra: text) -> text:
+    let mpath = source_path()
+    let root = "."
+    if mpath != "":
+        root = mz_dirname(mz_normalize(mpath))
+        if root == "":
+            root = "."
+    let parsed = pkg_manifest_parse(src)
+    let mf = ((parsed)[0] otherwise pkg_empty_manifest())
+    let collected = pkg_collect(mf, root)
+    let mods = ((collected)[0] otherwise [])
+    let diags = ((collected)[1] otherwise [])
+    if sub == "lock":
+        if len(diags) > 0:
+            let status = exit_code(1)
+            return pkg_join_diags(diags)
+        return pkg_lock_emit(mods)
+    # Default and `verify`: the lock must exist and agree with every module.
+    if sub == "verify":
+        let lockpath = mz_normalize(mz_join(root, "kaze.lock"))
+        if not source_exists(lockpath):
+            diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, "kaze.lock is missing; run kaze pkg lock", "kaze.toml")]
+        else:
+            let locktext = source_read(lockpath)
+            let entries = pkg_parse_lock(locktext)
+            let more = pkg_verify_entries(mods, entries)
+            for d in more:
+                diags += [d]
+        if len(diags) > 0:
+            let status = exit_code(1)
+            return pkg_join_diags(diags)
+        return ("kaze pkg verify: ok (" + len(mods) + " module(s), " + len((mf).deps) + " dependency(ies), " + len((mf).allow) + " capability word(s))\n")
+    let status = exit_code(1)
+    return ("E_KAZE_PKG_UNVERIFIED: unknown pkg subcommand '" + sub + "'\n")

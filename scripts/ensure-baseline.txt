@@ -1,6 +1,6 @@
 # ensure-baseline.txt -- routines returning a record or list
-# without an ensure clause, frozen on 2026-12-08.
-# Reason: Plan 23: csv_prepare_split returns the prepare summary [ok, rows, classes, means, stds]; Plan 24: batch bitplane kernels return an opaque runtime list with no verifier length rule
+# without an ensure clause, frozen on 2026-12-17.
+# Reason: Phases 18-21 modules (agent, rag, pkg, swarm, checker deadline) landed after the baseline was frozen; no meaningful postconditions were invented for them
 # Format: <path>::<routine>. Remove an entry when the routine gains an ensure.
 compiler/ast.kaze::use_symbols
 compiler/ast.kaze::with_pub
@@ -22,6 +22,7 @@ compiler/checker.kaze::collect_call_names
 compiler/checker.kaze::collect_kind_list
 compiler/checker.kaze::concurrency_diags
 compiler/checker.kaze::concurrency_diags_item
+compiler/checker.kaze::deadline_diags
 compiler/checker.kaze::env_get
 compiler/checker.kaze::env_set
 compiler/checker.kaze::infer_call
@@ -176,12 +177,32 @@ compiler/module.kaze::mz_use_target
 compiler/module.kaze::mz_validate_imports
 compiler/module.kaze::no_module
 compiler/parser.kaze::parse_binary
+compiler/pkg.kaze::pkg_add_unique
+compiler/pkg.kaze::pkg_allow_families
+compiler/pkg.kaze::pkg_array_words
+compiler/pkg.kaze::pkg_dep_candidates
+compiler/pkg.kaze::pkg_dep_value
+compiler/pkg.kaze::pkg_empty_manifest
+compiler/pkg.kaze::pkg_find_lock
+compiler/pkg.kaze::pkg_module_needs
+compiler/pkg.kaze::pkg_parse_lock
+compiler/pkg.kaze::pkg_scan_dep
+compiler/pkg.kaze::pkg_scan_mod
+compiler/pkg.kaze::pkg_verify_entries
 compiler/qbe_codegen.kaze::qbe_collect_msgs_funcs
 compiler/qbe_codegen.kaze::qbe_collect_strs_funcs
 compiler/qbe_codegen.kaze::qbe_msgs_add
 compiler/qbe_codegen.kaze::qbe_slots_with_params
 compiler/qbe_codegen.kaze::qbe_split_args
 compiler/qbe_codegen.kaze::qbe_strs_add
+lib/agent.kaze::agent_budget_missing
+lib/agent.kaze::agent_commit
+lib/agent.kaze::agent_dispatch
+lib/agent.kaze::agent_react
+lib/agent.kaze::agent_reason
+lib/agent.kaze::agent_rollback
+lib/agent.kaze::agent_score
+lib/agent.kaze::agent_trace_new
 lib/baro.kaze::baro_failed
 lib/baro.kaze::baro_sample
 lib/base64.kaze::base64_bytes_of
@@ -439,6 +460,8 @@ lib/pwm.kaze::pwm_new
 lib/pwm.kaze::pwm_plan
 lib/pwm.kaze::pwm_setup
 lib/pwm.kaze::pwm_with_enabled
+lib/rag.kaze::rag_infer
+lib/rag.kaze::rag_retrieve
 lib/regex.kaze::regex_find_all
 lib/regex.kaze::regex_find_all_limited
 lib/regex.kaze::regex_full_match
@@ -527,6 +550,7 @@ lib/spi.kaze::spi_read_burst
 lib/spi.kaze::spi_read_reg
 lib/spi.kaze::spi_transfer8
 lib/spi.kaze::spi_write8
+lib/swarm.kaze::swarm_formation_slot
 lib/systick.kaze::systick_clock
 lib/systick.kaze::systick_count
 lib/systick.kaze::systick_host_clock

@@ -473,6 +473,35 @@ KZ_MAYBE_UNUSED static KzValue kz_sitl_call(const char* recv, const char* op, in
         if (n > 0 && args[0].kind == KZ_VAL_STR) kz_sitl_telemetry_answer(args[0].as.str.data, &out);
         return out;
     }
+    if (strcmp(op, "formation_slot") == 0) {
+        /* Fleet-compiled missions pass their assigned slot as KAZE_SITL_SLOT; a
+           single-vehicle run keeps the legacy default (slot 0). The make-up
+           arithmetic is mirrored here so the mission source stays portable
+           between the host and a bare-metal target. */
+        double slot = (n > 0) ? kz_arg_num(args[0], 0.0) : 0.0;
+        double count = (n > 1) ? kz_arg_num(args[1], 4.0) : 4.0;
+        double radius_m = (n > 2) ? kz_arg_num(args[2], 10.0) : 10.0;
+        double center_lat = (n > 3) ? kz_arg_num(args[3], 47.6) : 47.6;
+        double center_lon = (n > 4) ? kz_arg_num(args[4], 8.5) : 8.5;
+        double pi = 3.14159265358979323846;
+        double rad = pi / 180.0;
+        double step, angle, denom, dlat, dlon, lat, lon;
+        if (count < 1.0) count = 1.0;
+        if (radius_m < 0.0) radius_m = 0.0;
+        step = (2.0 * pi) / count;
+        angle = step * slot;
+        denom = 6371008.8 * cos(center_lat * rad);
+        if (denom == 0.0 || rad == 0.0) {
+            lat = center_lat;
+            lon = center_lon;
+        } else {
+            dlat = ((radius_m * cos(angle)) / 6371008.8) / rad;
+            dlon = ((radius_m * sin(angle)) / denom) / rad;
+            lat = center_lat + dlat;
+            lon = center_lon + dlon;
+        }
+        return kz_point(kz_num(lat), kz_num(lon), kz_num((n > 5) ? kz_arg_num(args[5], 15.0) : 15.0));
+    }
     fprintf(stderr, "E_KAZE_CAP_OP: the SITL link does not implement drone.%s\n", op);
     exit(70);
 }

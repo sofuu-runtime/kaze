@@ -241,6 +241,16 @@ bool kaze_file_write(const char *path, const char *data, size_t len)
         fs_error("file_write: flushing %s failed: %s", tmp, fs_errno_text(errno));
         ok = false;
     }
+#ifndef _WIN32
+    /* Rename is atomic, but it is not durable by itself: without an fsync the
+     * new name can point at unwritten pages after a power loss. Sync the temp
+     * before the directory entry moves. The parent directory is not synced, so
+     * a crash can still revert the rename, never expose a torn file. */
+    if (ok && fsync(fileno(fp)) != 0) {
+        fs_error("file_write: syncing %s failed: %s", tmp, fs_errno_text(errno));
+        ok = false;
+    }
+#endif
     if (fclose(fp) != 0 && ok) {
         fs_error("file_write: closing %s failed: %s", tmp, fs_errno_text(errno));
         ok = false;

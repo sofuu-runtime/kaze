@@ -105,8 +105,12 @@ run 'json vs cpython (rfc 8259)' python3 scripts/json-conformance-diff.py
 run 'hardware buses (phase 14)' bash scripts/phase14-gates.sh
 run 'formal verification (phase 16)' bash scripts/phase16-gates.sh
 run 'unboxing, views, dce (phase 17)' env KAZE_P17_SKIP_FIXPOINT=1 bash scripts/phase17-gates.sh
+run 'pkg, DAP, registries (phase 20)' bash scripts/phase20-gates.sh
+run 'agents, ffi, gpu (phase 18)' bash scripts/phase18-gates.sh
+run 'wasm target + playground (phase 21)' bash scripts/phase21-gates.sh
 run 'memory budgets (plan 17)' bash scripts/memory-gates.sh
 run 'python parity (plan 19)' bash scripts/phase19/phase19-gates.sh
+run 'swarm, silicon, TTA (phase 19)' bash scripts/phase19-gates.sh
 run 'dataset prep + file I/O (plan 23)' bash scripts/phase23/phase23-gates.sh
 run 'binary I/O + bitplanes (plan 24)' bash scripts/phase24/phase24-gates.sh
 run 'ML surface' bash scripts/ml-surface-check.sh

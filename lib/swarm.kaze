@@ -1,0 +1,141 @@
+# lib/swarm.kaze -- pure-Kaze swarm framing, authentication and consensus.
+#
+# The native swarm host (dist/kaze_swarm.c) carries the wire protocol over UDP
+# multicast and the Ed25519 verifier in C for hosts without the Kaze runtime.
+# This module is the portable reference the properties are proven against: a
+# frame codec, the authentication check against lib/ed25519.kaze, the bounded
+# rendezvous predicate, deterministic lowest-id leader election and the
+# separation floor a formation must keep. Every action here is pure: no clock,
+# no socket, no ambient capability, so the checker can prove loops bounded and
+# a mission can call them inside its own cap-gated routines.
+#
+# Frame boundary: a frame is KZSM1|node|boot|seq|kind|x|y|z|payload with the
+# payload escaped so a delimiter cannot be smuggled into a field. The C host
+# uses the binary layout for the wire; the text form is what tests and cross
+# implementations check against.
+use "./ed25519.kaze"
+action swarm_frame_magic() -> text:
+    return "KZSM1"
+
+action swarm_escape(text_value) -> text:
+    let out = ""
+    let i = 0
+    let n = len(text_value)
+    while i < n bounded 4096:
+        let c = ((text_value)[i] otherwise "x")
+        if c == "|":
+            out += "%7C"
+        else:
+            out += c
+        i += 1
+    return out
+
+action swarm_frame_build(node_id, boot, seq, kind, x, y, z, payload) -> text:
+    return (swarm_frame_magic() + "|" + ("" + node_id) + "|" + ("" + boot) + "|" + ("" + seq) + "|" + ("" + kind) + "|" + ("" + x) + "|" + ("" + y) + "|" + ("" + z) + "|" + swarm_escape(payload))
+
+action swarm_frame_escape_count(frame) -> num:
+    let count = 0
+    let i = 0
+    let n = len(frame)
+    while i < n bounded 4096:
+        if ((frame)[i] otherwise "x") == "|":
+            count += 1
+        i += 1
+    return count
+
+# A well-formed frame starts with the KZSM1 magic, carries exactly the eight
+# field separators of the header (nine fields) and is long enough to hold them.
+# Anything else is truncation or a payload that was not escaped, and is
+# rejected before any signature check.
+action swarm_frame_well_formed(frame) -> bool:
+    if len(frame) < 6:
+        return false
+    let magic = swarm_frame_magic()
+    let i = 0
+    let ok = true
+    while i < 5 bounded 16:
+        if ((frame)[i] otherwise "x") != ((magic)[i] otherwise "y"):
+            ok = false
+        i += 1
+    if not ok:
+        return false
+    if ((frame)[5] otherwise "x") != "|":
+        return false
+    return (swarm_frame_escape_count(frame) == 8)
+
+# The frame body is authenticated with the verifier from lib/ed25519.kaze.
+# Signing happens outside the mission (a secure element or the host runtime);
+# a program can only verify, which is the direction a vehicle needs.
+action swarm_frame_verify(public_key_hex, frame, signature_hex) -> bool:
+    if ed25519_verify(public_key_hex, frame, signature_hex) == 1:
+        return true
+    return false
+
+action swarm_quorum(live_ids, quorum) -> bool:
+    if quorum < 1:
+        return false
+    return (len(live_ids) >= quorum)
+
+# Deterministic Raft-lite leader: the lowest live node id. Reading the list in
+# order and keeping the minimum makes the result independent of message arrival
+# order, so any two nodes with the same authenticated view agree.
+action swarm_leader(live_ids) -> num:
+    if len(live_ids) == 0:
+        return 0
+    let best = ((live_ids)[0] otherwise 0)
+    for id in live_ids:
+        if id < best:
+            best = id
+    return best
+
+action swarm_wait_satisfied(peer_count, want) -> bool:
+    return (peer_count >= want)
+
+action swarm_separation_ok(min_distance_m, floor_m) -> bool:
+    return (min_distance_m >= floor_m)
+
+# Ground distance between two lat/lon fixes in metres using the equirectangular
+# approximation; valid for the metre-scale separation checks of a formation and
+# pure arithmetic, unlike the host's haversine. The vertical gap is added in
+# quadrature.
+action swarm_separation_m(lat1, lon1, alt1, lat2, lon2, alt2) -> num:
+    let rad = 0.017453292519943295
+    let mid = ((lat1 + lat2) / 2 * rad)
+    let dlat = ((lat2 - lat1) * rad)
+    let dlon = ((lon2 - lon1) * rad)
+    let north = (dlat * 6371008.8)
+    let east = (dlon * 6371008.8 * cos(mid))
+    let up = (alt2 - alt1)
+    return sqrt(((north * north) + (east * east) + (up * up)))
+
+# Formation slot for drone `slot` in a ring of `count` around a centre. Slots
+# are spaced on a circle of `radius_m`, with the slot offset so changing count
+# keeps the leader near the centre and every pair at least 2*radius*sin(pi/n).
+action swarm_formation_slot(slot, count, center_lat, center_lon, radius_m) -> list:
+    let rad = 0.017453292519943295
+    let n = count
+    if n < 1:
+        n = 1
+    let step = ((6.283185307179586 / n) otherwise 0)
+    let angle = (step * slot)
+    let denom = (6371008.8 * cos((center_lat * rad)))
+    if (denom == 0) or (rad == 0) or (6371008.8 == 0):
+        return [center_lat, center_lon]
+    let dlat = ((radius_m * cos(angle) / 6371008.8) otherwise 0)
+    let dlon = ((radius_m * sin(angle) / denom) otherwise 0)
+    let dlat_deg = ((dlat / rad) otherwise 0)
+    let dlon_deg = ((dlon / rad) otherwise 0)
+    return [(center_lat + dlat_deg), (center_lon + dlon_deg)]
+
+action swarm_payload_safe(payload) -> bool:
+    let n = len(payload)
+    if n > 144:
+        return false
+    let i = 0
+    let ok = true
+    while i < n bounded 256:
+        let c = ((payload)[i] otherwise "x")
+        if (c == "|") or (c == "\n") or (c == "r"):
+            ok = false
+        i += 1
+    return ok

@@ -1,0 +1,9 @@
+# Quorum rendezvous probe: a lone node asks the mesh for one peer and must fail
+# closed with E_KAZE_SWARM_QUORUM_LOST when none appears inside the timeout.
+needs: swarm, log
+
+action main():
+    swarm.start()
+    swarm.wait_for_peers(1, 300)
+    log.info("unexpected: quorum reached with no peer")
+    return 0

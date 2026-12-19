@@ -1,0 +1,63 @@
+use "../../lib/swarm.kaze"
+use "../../lib/ed25519.kaze"
+# tests/stdlib/swarm_test.kaze -- the pure-Kaze swarm reference model.
+#
+# The C host (dist/kaze_swarm.c) owns the socket and wire format; this suite
+# pins the portable side: frame shape and escaping, Ed25519 authentication
+# through lib/ed25519.kaze, deterministic leader election, quorum and the
+# separation floor.
+
+needs log, memory
+record Tally:
+    failures: number
+    checks: number
+
+action expect(t: Tally, label: text, ok: bool) -> Tally:
+    if ok:
+        return Tally(failures: (t).failures, checks: ((t).checks + 1))
+    log.info(("FAIL " + label))
+    return Tally(failures: ((t).failures + 1), checks: ((t).checks + 1))
+
+action main() -> num:
+    let t = Tally(failures: 0, checks: 0)
+    let frame = swarm_frame_build(1, 2, 7, "pose", 47.6, 8.5, 15, "hello")
+    t = expect(t, "frame starts with the magic", ((((frame)[0] otherwise "x") == "K") and (((frame)[4] otherwise "x") == "1")))
+    t = expect(t, "frame is well formed", swarm_frame_well_formed(frame))
+    t = expect(t, "a truncated frame is rejected", (not swarm_frame_well_formed("KZSM1|1|2")))
+    t = expect(t, "a missing magic is rejected", (not swarm_frame_well_formed("XXXXX|1|2|3|4|5|6|7|8")))
+    t = expect(t, "a payload with a separator is escaped", swarm_frame_well_formed(swarm_frame_build(1, 2, 7, "pose", 47.6, 8.5, 15, "a|b")))
+    t = expect(t, "escaping replaces the delimiter", (swarm_escape("a|b") == "a%7Cb"))
+    t = expect(t, "safe payloads pass", swarm_payload_safe("pose:47.6,8.5"))
+    t = expect(t, "separator payloads fail safety", (not swarm_payload_safe("pose|inject")))
+    t = expect(t, "leader is the lowest live id", (swarm_leader([4, 2, 9, 1]) == 1))
+    t = expect(t, "leader is order independent", (swarm_leader([9, 1, 4, 2]) == 1))
+    t = expect(t, "an empty live set has no leader", (swarm_leader([]) == 0))
+    t = expect(t, "quorum met", swarm_quorum([1, 2, 3], 3))
+    t = expect(t, "quorum lost with one node", (not swarm_quorum([1], 2)))
+    t = expect(t, "wait satisfied at the boundary", swarm_wait_satisfied(3, 3))
+    t = expect(t, "wait not satisfied below", (not swarm_wait_satisfied(2, 3)))
+    t = expect(t, "separation floor accepts at the boundary", swarm_separation_ok(5.0, 5.0))
+    t = expect(t, "separation floor rejects below", (not swarm_separation_ok(4.9, 5.0)))
+    let d = swarm_separation_m(47.6, 8.5, 15, 47.6001, 8.5, 15)
+    t = expect(t, "0.0001 deg latitude is about 11 m", ((d > 10) and (d < 12.5)))
+    let slot = swarm_formation_slot(0, 4, 47.6, 8.5, 10)
+    let lat = ((slot)[0] otherwise 0)
+    let lon = ((slot)[1] otherwise 0)
+    let gap = swarm_separation_m(lat, lon, 15, 47.6, 8.5, 15)
+    t = expect(t, "formation slot is at the radius", ((gap > 8.5) and (gap < 11.5)))
+    let a = swarm_formation_slot(0, 4, 47.6, 8.5, 10)
+    let b = swarm_formation_slot(1, 4, 47.6, 8.5, 10)
+    let pair = swarm_separation_m(((a)[0] otherwise 0), ((a)[1] otherwise 0), 15, ((b)[0] otherwise 0), ((b)[1] otherwise 0), 15)
+    t = expect(t, "adjacent slots clear the ring floor", (pair > 12.5))
+    # RFC 8032 test 1: the empty message under the standard test key.
+    let pk = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    let sig = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+    t = expect(t, "a signed frame verifies through the swarm wrapper", swarm_frame_verify(pk, "", sig))
+    t = expect(t, "the RFC vector verifies", (ed25519_verify(pk, "", sig) == 1))
+    let bad_sig = "f5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+    t = expect(t, "a tampered signature is rejected", (not swarm_frame_verify(pk, "", bad_sig)))
+    t = expect(t, "a tampered message is rejected", (not swarm_frame_verify(pk, "KZSM1|x", sig)))
+    log.info(("OK swarm: " + ("" + (t).checks) + " checks"))
+    if (t).failures == 0:
+        return 0
+    return 1

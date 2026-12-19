@@ -1,0 +1,15 @@
+# A bounded hover controller. The playground calls main once per animation
+# frame with the current altitude, the target altitude and the frame time; the
+# returned list is [roll, pitch, thrust, next altitude] and drives the 3D twin.
+action main(altitude: num, target: num, dt: num) -> list:
+    let error = (target - altitude)
+    let thrust = (0.5 + (error * 2.0))
+    if thrust < 0:
+        thrust = 0
+    if thrust > 1:
+        thrust = 1
+    let climb = ((thrust - 0.5) * 4.0)
+    let next = (altitude + (climb * dt))
+    let roll = (error * 0.04)
+    let pitch = ((0 - error) * 0.02)
+    return [roll, pitch, thrust, next]

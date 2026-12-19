@@ -1,0 +1,73 @@
+#version 450
+// kaze_matmul_quant: F32 activation [M,K] times Q8_0 weight [N,K].
+// Quantises each 32-element activation block to Q8_1 exactly as
+// kaze_quantize_q8_1 does, then dots integer blocks against the on-disk
+// Q8_0 bytes and scales with the two f16 block scales. Matches the CPU
+// q8_1 path bit-for-bit barring GPU FMA contraction.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(std430, binding = 0) readonly buffer X { float x[]; };
+layout(std430, binding = 1) readonly buffer W { uint w[]; };
+layout(std430, binding = 2) writeonly buffer OUT { float outv[]; };
+layout(push_constant) uniform PC {
+    int M;
+    int N;
+    int K;
+    int pad0;
+} pc;
+
+uint byte_at(uint off) {
+    return (w[off >> 2u] >> ((off & 3u) * 8u)) & 255u;
+}
+
+float f16_from_bits(uint bits) {
+    // The first component of unpackHalf2x16 comes from the low 16 bits, so
+    // placing the half in the low 16 bits and masking is sufficient.
+    return unpackHalf2x16(bits & 0xffffu).x;
+}
+
+float round_to_f16(float v) {
+    return unpackHalf2x16(packHalf2x16(vec2(v, 0.0))).x;
+}
+
+int round_away(float v) {
+    if (v >= 0.0) return int(floor(v + 0.5));
+    return -int(floor(-v + 0.5));
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (int(idx) >= pc.M * pc.N) return;
+    int i = int(idx) / pc.N;
+    int j = int(idx) - i * pc.N;
+    int blocks = pc.K / 32;
+    uint row_bytes = uint(blocks) * 34u;
+    uint wbase = uint(j) * row_bytes;
+    uint xbase = uint(i) * uint(pc.K);
+    float acc = 0.0;
+    for (int blk = 0; blk < blocks; ++blk) {
+        uint xb = xbase + uint(blk) * 32u;
+        float amax = 0.0;
+        for (int t = 0; t < 32; ++t) {
+            float v = abs(x[xb + uint(t)]);
+            if (v > amax) amax = v;
+        }
+        float d = amax / 127.0;
+        float id = (d != 0.0) ? 1.0 / d : 0.0;
+        float ad = round_to_f16(d);
+        uint wblk = wbase + uint(blk) * 34u;
+        uint lo = byte_at(wblk);
+        uint hi = byte_at(wblk + 1u);
+        float wd = f16_from_bits(lo | (hi << 8u));
+        int sumi = 0;
+        for (int t = 0; t < 32; ++t) {
+            int aq = round_away(x[xb + uint(t)] * id);
+            if (aq > 127) aq = 127;
+            if (aq < -127) aq = -127;
+            int wq = int(byte_at(wblk + 2u + uint(t)));
+            if (wq >= 128) wq -= 256;
+            sumi += wq * aq;
+        }
+        acc += wd * ad * float(sumi);
+    }
+    outv[idx] = acc;
+}

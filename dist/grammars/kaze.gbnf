@@ -3,87 +3,116 @@
 # This grammar is the constrained-decoding and editor-tooling view of the
 # language.  The parser and checker remain the authority for indentation,
 # scopes and types.  The grammar is line-oriented: a top-level declaration
-# starts in column zero, and a block body is one or more indented lines.  It
-# deliberately does not try to match indentation widths -- only "indented" and
-# "not indented" -- because the parser accepts any consistent step.
+# starts in column zero, and a block body is one or more indented lines.
+#
+# Indentation: the parser is offside-sensitive, and GBNF has no captures, so it
+# cannot compare one line's indent with the next.  The top-level `line` rule
+# therefore uses the s-* rules, which enumerate exact four-space levels up to
+# level 10 (`s-bodyK` is the body of a header at level K, so its lines are at
+# exactly level K+1).  This is the canonical formatter's style.  The older
+# permissive `body`/`if-stmt` family stays defined for tooling compatibility but
+# is not reachable from `root`.
+#
+# scripts/grammar-check.py extracts the parser's keyword and unit vocabulary
+# from compiler/parser.kaze and compiler/ast.kaze and fails with
+# E_KAZE_GRAMMAR_DRIFT when this file diverges.  Every rule stays on one line
+# because llama.cpp's grammar reader treats a leading "|" on the next line as
+# the start of a new rule.
 #
 # GBNF terminals: "text", [char-class], rule refs, ?, *, + and |.
-# Every rule is written on one line because llama.cpp's grammar reader treats
-# a leading "|" on the next line as the start of a new rule.
 
 root ::= (line)*
-line ::= blank | comment-line | use-decl | needs-decl | tasks-decl | record-decl | routine-decl | test-decl | when-decl | every-decl | stmt-line
+line ::= blank | comment-line | use-decl | needs-decl | tasks-decl | pragma-decl | record-decl | s-routine-decl | s-test-decl | s-when-decl | s-every-decl
 
 # ------------------------------------------------------------------ layout
-sp ::= [ \t]*
-indent ::= [ \t]+
-ib ::= [ \t\r\n]*
+sp ::= " "*
+# A keyword is a whole word: at least one separator must follow it before an
+# identifier, or "func" would prefix-match "functor_main" and "record" would
+# prefix-match "recordSet1". The parser tokenizes words; the grammar must too.
+sp1 ::= [ \t]+
+indent ::= ("    ")+
+ib ::= (" " | "\r" | "\n")*
 eol ::= sp comment? "\r"? "\n"
 blank ::= sp "\r"? "\n"
 comment-line ::= sp comment eol
 comment ::= "#" [^\n]*
 
 # ----------------------------------------------------------------- headers
-use-decl ::= "use" sp use-target eol
-use-target ::= selective-use | string (sp "as" sp lower-ident)?
-selective-use ::= "{" sp (lower-ident (sp "," sp lower-ident)*)? sp "}" sp "from" sp string
-needs-decl ::= "needs" sp (":" sp)? (cap (sp "," sp cap)*)? eol
-cap ::= ident (sp "." sp ident)? (sp "(" ib args? ib ")")?
-tasks-decl ::= "tasks" sp "bounded" sp number eol
+use-decl ::= "use" sp1 use-target eol
+use-target ::= selective-use | string (sp1 "as" sp1 lower-ident)?
+selective-use ::= "{" sp (ident (sp "," sp ident)*)? sp "}" sp1 "from" sp1 string
+needs-decl ::= "needs" (sp ":" sp caps? | sp1 caps | sp) eol
+caps ::= ident (sp "," sp ident)*
+tasks-decl ::= "tasks" sp1 ("bounded" sp1)? number eol
+pragma-decl ::= "requires_check" sp ":" sp number eol
 
 # ------------------------------------------------------------ declarations
-record-decl ::= (pub-kw)? "record" sp type-ident sp ":" eol record-body
-pub-kw ::= "pub" sp
-record-body ::= (blank | indent record-line)*
+record-decl ::= (pub-kw)? "record" sp1 type-ident sp ":" eol record-body
+pub-kw ::= "pub" sp1
+record-body ::= blank* indent field-line (blank | indent record-line)*
+field-line ::= field sp comment? eol
 record-line ::= field sp comment? eol | comment eol
 field ::= lower-ident (sp ":" sp type)?
-routine-decl ::= (pub-kw)? routine-kw sp lower-ident sp "(" ib params? ib ")" (sp "->" sp type)? sp (":" sp)? eol body
-routine-kw ::= "action" | "routine" | "func" | "task" | "check" | "filter" | "fiber"
+routine-decl ::= (pub-kw)? routine-kw sp1 lower-ident sp "(" ib params? ib ")" (sp "->" sp type)? sp (":" sp)? eol body
+routine-kw ::= "action" | "routine" | "func" | "check" | "filter" | "fiber"
 params ::= param (sp "," sp param)* (sp ",")?
 param ::= lower-ident (sp ":" sp type)? (sp "=" sp expression)?
-test-decl ::= (pub-kw)? "test" sp string sp (":" sp)? eol body
-when-decl ::= (pub-kw)? "when" sp expression sp (":" sp)? eol body
-every-decl ::= (pub-kw)? "every" sp expression sp (":" sp)? eol body
-body ::= (blank | indent body-line)*
-body-line ::= stmt-line | recursion-decl | fuel-decl | routine-needs | comment eol
-recursion-decl ::= "recursion" sp "bounded" sp (number | "?") eol
-fuel-decl ::= "fuel" sp number eol
-routine-needs ::= "needs" sp (":" sp)? (cap (sp "," sp cap)*)? eol
+test-decl ::= (pub-kw)? "test" sp1 string sp (":" sp)? eol body
+when-decl ::= (pub-kw)? "when" sp1 expression sp (":" sp)? eol body
+every-decl ::= (pub-kw)? "every" sp1 expression sp (":" sp)? eol body
+body ::= blank* indent body-line (blank | indent body-line)*
+body-line ::= stmt-line | recursion-decl | fuel-decl | routine-needs | deadline-decl | wcet-decl | comment eol
+recursion-decl ::= "recursion" sp1 "bounded" sp1 (number | "?") eol
+fuel-decl ::= "fuel" sp1 number eol
+routine-needs ::= "needs" (sp ":" sp caps? | sp1 caps | sp) eol
+deadline-decl ::= "@" sp "deadline" sp "(" sp number sp ("us" | "ms" | "cycles") sp ")" eol
+wcet-decl ::= "@" sp "wcet" sp "(" sp number (sp "cycles")? sp ")" eol
 
 # -------------------------------------------------------------- statements
-stmt-line ::= let-stmt | set-stmt | assign-stmt | return-stmt | guard-stmt | contract-stmt | break-stmt | continue-stmt | if-stmt | while-stmt | for-stmt | parallel-stmt | repeat-stmt | try-stmt | spawn-stmt | yield-stmt | join-stmt | cancel-stmt | send-stmt | log-stmt | alert-stmt | spawn-verb-stmt | expression eol
-let-stmt ::= "let" sp lower-ident (sp "=" sp expression | sp "to" sp expression)? eol
-set-stmt ::= "set" sp lower-ident sp ("to" sp expression | "=" sp expression) eol
+stmt-line ::= let-stmt | set-stmt | assign-stmt | return-stmt | guard-stmt | contract-stmt | break-stmt | continue-stmt | if-stmt | while-stmt | for-stmt | parallel-stmt | repeat-stmt | try-stmt | spawn-stmt | yield-stmt | join-stmt | cancel-stmt | send-alert-stmt | send-stmt | log-stmt | spawn-verb-stmt | expression eol
+let-stmt ::= "let" sp1 lower-ident sp ("=" | "to") sp expression eol
+set-stmt ::= "set" sp1 lower-ident sp ("to" | "=") sp expression eol
 assign-stmt ::= lower-ident sp ("=" | "+=" | "-=" | "*=" | "/=" | "%=") sp expression eol
-return-stmt ::= "return" (sp "to" sp lower-ident | sp expression)? eol
-guard-stmt ::= "guard" sp expression (sp "otherwise" sp exit-stmt)? eol
-exit-stmt ::= "return" (sp expression)? | "break" | "continue"
-contract-stmt ::= ("require" | "requires" | "ensure" | "ensures") sp expression eol
+return-stmt ::= "return" (sp1 "to" sp1 "launch" | sp1 expression)? eol
+guard-stmt ::= "guard" sp1 or-expr (sp "otherwise" sp1 exit-stmt)? eol
+exit-stmt ::= "return" (sp1 expression)? | "break" | "continue"
+contract-stmt ::= ("require" | "requires" | "ensure" | "ensures") sp1 expression eol
 break-stmt ::= "break" eol
 continue-stmt ::= "continue" eol
-if-stmt ::= "if" sp expression sp ":" eol body elif-arm* else-arm?
-elif-arm ::= indent "elif" sp expression sp ":" eol body
+if-stmt ::= "if" sp1 expression sp ":" eol body elif-arm* else-arm?
+elif-arm ::= indent "elif" sp1 expression sp ":" eol body
 else-arm ::= indent ("else" | "otherwise") sp ":"? eol body
-while-stmt ::= "while" sp expression (sp "bounded" sp (number | "?"))? sp ":" eol body
-for-stmt ::= "for" (sp "each")? sp lower-ident sp "in" sp expression sp ":" eol body
-parallel-stmt ::= "parallel" sp "for" (sp "each")? sp lower-ident sp "in" sp expression sp ":" eol body
-repeat-stmt ::= "repeat" sp expression (sp "times")? sp ":" eol body
+while-stmt ::= "while" sp1 expression sp ("bounded" sp1 (number | "?"))? sp ":" eol body
+for-stmt ::= "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression (sp "bounded" sp1 (number | "?"))? sp ":" eol body
+parallel-stmt ::= "parallel" sp1 "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression sp ":" eol body
+repeat-stmt ::= "repeat" sp1 expression (sp "times")? sp ":" eol body
 try-stmt ::= "try" sp ":" eol body (indent "otherwise" (sp "with" sp lower-ident)? sp ":" eol body)?
-spawn-stmt ::= "spawn" sp lower-ident (sp "(" ib args? ib ")")? (sp "as" sp lower-ident)? eol
+spawn-stmt ::= "spawn" sp1 lower-ident sp ("(" ib args? ib ")")? (sp1 "as" sp1 lower-ident)? eol
 yield-stmt ::= "yield" eol
-join-stmt ::= "join" sp expression eol
-cancel-stmt ::= "cancel" sp expression eol
-send-stmt ::= "send" sp expression (sp "to" sp expression)? eol
-log-stmt ::= "log" (sp ("info" | "warn" | "warning" | "error" | "debug"))? sp expression eol
-alert-stmt ::= "alert" sp expression eol
-spawn-verb-stmt ::= ("arm" | "takeoff" | "fly" | "stop" | "hold" | "land" | "drive" | "turn" | "pulse" | "reject" | "allow" | "remember" | "recall") (sp expression)* eol
+join-stmt ::= "join" sp1 or-expr eol
+cancel-stmt ::= "cancel" sp1 or-expr eol
+send-alert-stmt ::= "send" sp1 "alert" sp1 expression eol
+send-stmt ::= "send" sp1 or-expr sp1 "to" sp1 or-expr eol
+log-stmt ::= "log" sp1 (("info" | "warn" | "warning" | "error" | "debug") sp)? expression eol
+spawn-verb-stmt ::= arm-stmt | takeoff-stmt | fly-stmt | stop-stmt | hold-stmt | land-stmt | turn-stmt | drive-stmt | pulse-stmt | reject-stmt | allow-stmt | remember-stmt | recall-stmt
+arm-stmt ::= "arm" sp1 ident eol
+takeoff-stmt ::= "takeoff" sp1 ("to" sp1)? expression eol
+fly-stmt ::= "fly" sp1 ("to" sp1)? expression (sp1 "at" sp1 expression)? eol
+stop-stmt ::= "stop" sp (("drone" | "rover") sp)? eol
+hold-stmt ::= "hold" sp1 ("position" sp)? eol
+land-stmt ::= "land" sp1 ("drone" sp)? eol
+turn-stmt ::= "turn" sp1 (("on" | "off") sp1 ident | ("left" | "right") sp1 ("by" sp1)? expression) eol
+drive-stmt ::= "drive" sp1 (("forward" | "backward") sp1)? ("at" sp1 expression)? eol
+pulse-stmt ::= "pulse" sp1 ident (sp1 "for" sp1 expression)? eol
+reject-stmt ::= "reject" sp1 ("with" sp1)? expression eol
+allow-stmt ::= "allow" (sp1 expression)? eol
+remember-stmt ::= "remember" sp1 expression (sp1 "as" sp1 expression)? eol
+recall-stmt ::= "recall" sp1 ("memories" sp1)? ("matching" sp1)? expression eol
 
 # ------------------------------------------------------------- expressions
-expression ::= or-expr (sp "otherwise" sp fallback-expr)?
-fallback-expr ::= "return" (sp or-expr)? | "break" | "continue" | or-expr
+expression ::= or-expr (sp "otherwise" sp expression)?
 or-expr ::= and-expr (sp "or" sp and-expr)*
-and-expr ::= not-expr (sp "and" sp not-expr)*
-not-expr ::= ("not" sp)* bitor-expr
+and-expr ::= bitor-expr (sp "and" sp bitor-expr)*
 bitor-expr ::= bitxor-expr (sp "|" sp bitxor-expr)*
 bitxor-expr ::= bitand-expr (sp "^" sp bitand-expr)*
 bitand-expr ::= relational (sp "&" sp relational)*
@@ -91,23 +120,175 @@ relational ::= shift (sp ("==" | "!=" | "<=" | ">=" | "<" | ">") sp shift | sp "
 shift ::= additive (sp ("<<" | ">>") sp additive)*
 additive ::= multiplicative (sp ("+" | "-") sp multiplicative)*
 multiplicative ::= unary (sp ("*" | "/" | "%") sp unary)*
-unary ::= ("-" | "~") sp unary | postfix
+unary ::= ("not" sp-word | "-" sp | "~" sp)* postfix
+sp-word ::= " "+
 postfix ::= primary (postfix-op)*
-postfix-op ::= sp "." sp ident | sp "[" ib expression ib "]" | sp "(" ib args? ib ")" | sp "in" sp ("radians" | "degrees")
-primary ::= number unit? | string | "true" | "false" | "nothing" | "nil" | "?" | "length" sp "of" sp unary | "link" sp "lost" (sp "for" sp unary)? | "distance" sp "between" sp unary sp "and" sp unary | "slant" sp "distance" sp "between" sp unary sp "and" sp unary | "bearing" sp "from" sp unary sp "to" sp unary | "bearing" sp "of" sp unary | "policy" sp ("detects" | "detect") sp ident (sp "in" sp unary)? | "receive" sp "from" sp unary | "(" ib expression ib ")" | list-literal | ident
+postfix-op ::= sp "." sp ident | sp "[" ib expression ib "]" | sp1 "in" sp1 ("radians" | "degrees")
+primary ::= number unit? | string | "true" | "false" | "?" | todo-hole | list-literal | "(" ib expression ib ")" | len-call | "length" sp1 "of" sp1 unary | distance-expr | slant-expr | bearing-expr | link-expr | policy-expr | receive-expr | join-expr | capability-call | ident call-tail?
+todo-hole ::= "todo" sp "(" ib todo-arg ib ")"
+todo-arg ::= string | todo-type (ib "," ib string)?
+todo-type ::= (ident | number | "?") (ib "/" ib (ident | number))*
+len-call ::= "len" sp "(" ib expression ib ")"
+distance-expr ::= "distance" sp1 "between" sp1 unary (sp1 "and" sp1 unary)?
+slant-expr ::= "slant" sp1 "distance" sp1 "between" sp1 unary (sp1 "and" sp1 unary)?
+bearing-expr ::= "bearing" sp1 ("from" sp1 unary sp1 "to" sp1 unary | "of" sp1 unary)
+link-expr ::= "link" sp1 "lost" (sp1 "for" sp1 unary)?
+policy-expr ::= "policy" sp1 ("detects" | "detect") sp1 ident (sp1 "in" sp1 unary)?
+receive-expr ::= "receive" sp1 "from" sp1 or-expr
+join-expr ::= "join" sp1 or-expr
+capability-call ::= ident sp "." sp ident sp "(" ib args? ib ")"
+call-tail ::= sp "(" ib args? ib ")"
 list-literal ::= "[" ib (expression (ib "," ib expression)* (ib ",")?)? ib "]"
 args ::= arg (ib "," ib arg)* (ib ",")?
 arg ::= (lower-ident sp ":" sp)? expression
 
 # ------------------------------------------------------------------- types
-type ::= ident (ib "<" ib type-arg (ib "," ib type-arg)* ib ">")?
-type-arg ::= type | "[" ib (type-arg (ib "," ib type-arg)*)? ib "]" | number
+type ::= ident (sp "<" sp type-arg (sp "," sp type-arg)* sp ">")?
+type-arg ::= type | "[" sp (type-arg (sp "," sp type-arg)*)? sp "]" | number
 
 # --------------------------------------------------------------- terminals
 type-ident ::= [A-Z][A-Za-z0-9_]*
 lower-ident ::= [a-z_][A-Za-z0-9_]*
 ident ::= [A-Za-z_][A-Za-z0-9_]*
 number ::= [0-9]+ ("." [0-9]+)?
-unit ::= sp ("%" | unit-name (sp "/" sp [A-Za-z0-9_]+)? )
-unit-name ::= "milliseconds" | "millimeters" | "centimeters" | "kilometers" | "kilograms" | "hectopascals" | "Celsius" | "Kelvin" | "Pascal" | "seconds" | "meters" | "minutes" | "hours" | "grams" | "ampere" | "degrees" | "radians" | "mbar" | "hPa" | "km" | "cm" | "mm" | "ms" | "kg" | "min" | "Pa" | "C" | "K" | "A" | "m" | "s" | "h" | "g"
+unit ::= sp ("%" | unit-name (sp "/" sp per)? )
+unit-name ::= "meters" | "meter" | "metre" | "metres" | "kilometers" | "kilometer" | "kilometre" | "kilometres" | "centimeters" | "centimeter" | "centimetre" | "centimetres" | "millimeters" | "millimeter" | "millimetre" | "millimetres" | "seconds" | "second" | "sec" | "milliseconds" | "millisecond" | "hours" | "hour" | "minutes" | "minute" | "kilograms" | "kilogram" | "grams" | "gram" | "celsius" | "Celsius" | "kelvin" | "Kelvin" | "pascal" | "Pascal" | "millibars" | "millibar" | "hectopascals" | "hectopascal" | "amperes" | "ampere" | "amp" | "percent" | "degrees" | "degree" | "deg" | "radians" | "radian" | "rad" | "mbar" | "hPa" | "km" | "cm" | "mm" | "ms" | "kg" | "min" | "Pa" | "C" | "K" | "A" | "m" | "s" | "h" | "g"
+per ::= "s2" | "seconds" | "second" | "sec" | "s" | "hours" | "hour" | "h"
 string ::= "\"" ([^"\\\n] | "\\" [^\n])* "\""
+# ------------------------------------------------ indentation levels
+# The parser is offside-sensitive: a line belongs to the innermost block
+# whose indent it still reaches. GBNF has no captures, so it cannot
+# compare one line's indent with the next. It can enumerate the levels:
+# indentK is exactly K four-space steps, and s-bodyK is the body of a
+# header at level K, so every line in it starts at exactly level K+1.
+# Deeper nesting than level 10 is rejected (the completion is cut there).
+indent1 ::= "    "
+indent2 ::= indent1 indent1
+indent3 ::= indent2 indent1
+indent4 ::= indent3 indent1
+indent5 ::= indent4 indent1
+indent6 ::= indent5 indent1
+indent7 ::= indent6 indent1
+indent8 ::= indent7 indent1
+indent9 ::= indent8 indent1
+indent10 ::= indent9 indent1
+indent11 ::= indent10 indent1
+
+s-simple ::= let-stmt | set-stmt | assign-stmt | return-stmt | guard-stmt | contract-stmt | break-stmt | continue-stmt | spawn-stmt | yield-stmt | join-stmt | cancel-stmt | send-alert-stmt | send-stmt | log-stmt | spawn-verb-stmt | expression eol
+s-body0 ::= blank* indent1 s-body-line0 (blank | indent1 s-body-line0)*
+s-body-line0 ::= s-stmt1 | recursion-decl | fuel-decl | routine-needs | deadline-decl | wcet-decl | comment eol
+s-body1 ::= blank* indent2 s-body-line1 (blank | indent2 s-body-line1)*
+s-body-line1 ::= s-stmt2 | recursion-decl | fuel-decl | routine-needs | deadline-decl | wcet-decl | comment eol
+s-body2 ::= blank* indent3 s-body-line2 (blank | indent3 s-body-line2)*
+s-body-line2 ::= s-stmt3 | recursion-decl | fuel-decl | routine-needs | deadline-decl | wcet-decl | comment eol
+s-body3 ::= blank* indent4 s-body-line3 (blank | indent4 s-body-line3)*
+s-body-line3 ::= s-stmt4 | recursion-decl | fuel-decl | routine-needs | deadline-decl | wcet-decl | comment eol
+s-body4 ::= blank* indent5 s-body-line4 (blank | indent5 s-body-line4)*
+s-body-line4 ::= s-stmt5 | recursion-decl | fuel-decl | routine-needs | deadline-decl | wcet-decl | comment eol
+s-body5 ::= blank* indent6 s-body-line5 (blank | indent6 s-body-line5)*
+s-body-line5 ::= s-stmt6 | recursion-decl | fuel-decl | routine-needs | deadline-decl | wcet-decl | comment eol
+s-body6 ::= blank* indent7 s-body-line6 (blank | indent7 s-body-line6)*
+s-body-line6 ::= s-stmt7 | recursion-decl | fuel-decl | routine-needs | deadline-decl | wcet-decl | comment eol
+s-body7 ::= blank* indent8 s-body-line7 (blank | indent8 s-body-line7)*
+s-body-line7 ::= s-stmt8 | recursion-decl | fuel-decl | routine-needs | deadline-decl | wcet-decl | comment eol
+s-body8 ::= blank* indent9 s-body-line8 (blank | indent9 s-body-line8)*
+s-body-line8 ::= s-stmt9 | recursion-decl | fuel-decl | routine-needs | deadline-decl | wcet-decl | comment eol
+s-body9 ::= blank* indent10 s-body-line9 (blank | indent10 s-body-line9)*
+s-body-line9 ::= s-stmt10 | recursion-decl | fuel-decl | routine-needs | deadline-decl | wcet-decl | comment eol
+s-body10 ::= blank* indent11 s-body-line10 (blank | indent11 s-body-line10)*
+s-body-line10 ::= s-simple | recursion-decl | fuel-decl | routine-needs | deadline-decl | wcet-decl | comment eol
+s-stmt1 ::= s-simple | s-if1 | s-while1 | s-for1 | s-parallel1 | s-repeat1 | s-try1
+s-stmt2 ::= s-simple | s-if2 | s-while2 | s-for2 | s-parallel2 | s-repeat2 | s-try2
+s-stmt3 ::= s-simple | s-if3 | s-while3 | s-for3 | s-parallel3 | s-repeat3 | s-try3
+s-stmt4 ::= s-simple | s-if4 | s-while4 | s-for4 | s-parallel4 | s-repeat4 | s-try4
+s-stmt5 ::= s-simple | s-if5 | s-while5 | s-for5 | s-parallel5 | s-repeat5 | s-try5
+s-stmt6 ::= s-simple | s-if6 | s-while6 | s-for6 | s-parallel6 | s-repeat6 | s-try6
+s-stmt7 ::= s-simple | s-if7 | s-while7 | s-for7 | s-parallel7 | s-repeat7 | s-try7
+s-stmt8 ::= s-simple | s-if8 | s-while8 | s-for8 | s-parallel8 | s-repeat8 | s-try8
+s-stmt9 ::= s-simple | s-if9 | s-while9 | s-for9 | s-parallel9 | s-repeat9 | s-try9
+s-stmt10 ::= s-simple | s-if10 | s-while10 | s-for10 | s-parallel10 | s-repeat10 | s-try10
+s-stmt11 ::= s-simple
+s-if1 ::= "if" sp1 expression sp ":" eol s-body1 s-elif-arm1* s-else-arm1?
+s-elif-arm1 ::= indent1 "elif" sp1 expression sp ":" eol s-body1
+s-else-arm1 ::= indent1 ("else" | "otherwise") sp ":"? eol s-body1
+s-while1 ::= "while" sp1 expression sp ("bounded" sp1 (number | "?"))? sp ":" eol s-body1
+s-for1 ::= "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression (sp "bounded" sp1 (number | "?"))? sp ":" eol s-body1
+s-parallel1 ::= "parallel" sp1 "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression sp ":" eol s-body1
+s-repeat1 ::= "repeat" sp1 expression (sp "times")? sp ":" eol s-body1
+s-try1 ::= "try" sp ":" eol s-body1 (indent1 "otherwise" (sp "with" sp lower-ident)? sp ":" eol s-body1)?
+s-if2 ::= "if" sp1 expression sp ":" eol s-body2 s-elif-arm2* s-else-arm2?
+s-elif-arm2 ::= indent2 "elif" sp1 expression sp ":" eol s-body2
+s-else-arm2 ::= indent2 ("else" | "otherwise") sp ":"? eol s-body2
+s-while2 ::= "while" sp1 expression sp ("bounded" sp1 (number | "?"))? sp ":" eol s-body2
+s-for2 ::= "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression (sp "bounded" sp1 (number | "?"))? sp ":" eol s-body2
+s-parallel2 ::= "parallel" sp1 "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression sp ":" eol s-body2
+s-repeat2 ::= "repeat" sp1 expression (sp "times")? sp ":" eol s-body2
+s-try2 ::= "try" sp ":" eol s-body2 (indent2 "otherwise" (sp "with" sp lower-ident)? sp ":" eol s-body2)?
+s-if3 ::= "if" sp1 expression sp ":" eol s-body3 s-elif-arm3* s-else-arm3?
+s-elif-arm3 ::= indent3 "elif" sp1 expression sp ":" eol s-body3
+s-else-arm3 ::= indent3 ("else" | "otherwise") sp ":"? eol s-body3
+s-while3 ::= "while" sp1 expression sp ("bounded" sp1 (number | "?"))? sp ":" eol s-body3
+s-for3 ::= "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression (sp "bounded" sp1 (number | "?"))? sp ":" eol s-body3
+s-parallel3 ::= "parallel" sp1 "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression sp ":" eol s-body3
+s-repeat3 ::= "repeat" sp1 expression (sp "times")? sp ":" eol s-body3
+s-try3 ::= "try" sp ":" eol s-body3 (indent3 "otherwise" (sp "with" sp lower-ident)? sp ":" eol s-body3)?
+s-if4 ::= "if" sp1 expression sp ":" eol s-body4 s-elif-arm4* s-else-arm4?
+s-elif-arm4 ::= indent4 "elif" sp1 expression sp ":" eol s-body4
+s-else-arm4 ::= indent4 ("else" | "otherwise") sp ":"? eol s-body4
+s-while4 ::= "while" sp1 expression sp ("bounded" sp1 (number | "?"))? sp ":" eol s-body4
+s-for4 ::= "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression (sp "bounded" sp1 (number | "?"))? sp ":" eol s-body4
+s-parallel4 ::= "parallel" sp1 "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression sp ":" eol s-body4
+s-repeat4 ::= "repeat" sp1 expression (sp "times")? sp ":" eol s-body4
+s-try4 ::= "try" sp ":" eol s-body4 (indent4 "otherwise" (sp "with" sp lower-ident)? sp ":" eol s-body4)?
+s-if5 ::= "if" sp1 expression sp ":" eol s-body5 s-elif-arm5* s-else-arm5?
+s-elif-arm5 ::= indent5 "elif" sp1 expression sp ":" eol s-body5
+s-else-arm5 ::= indent5 ("else" | "otherwise") sp ":"? eol s-body5
+s-while5 ::= "while" sp1 expression sp ("bounded" sp1 (number | "?"))? sp ":" eol s-body5
+s-for5 ::= "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression (sp "bounded" sp1 (number | "?"))? sp ":" eol s-body5
+s-parallel5 ::= "parallel" sp1 "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression sp ":" eol s-body5
+s-repeat5 ::= "repeat" sp1 expression (sp "times")? sp ":" eol s-body5
+s-try5 ::= "try" sp ":" eol s-body5 (indent5 "otherwise" (sp "with" sp lower-ident)? sp ":" eol s-body5)?
+s-if6 ::= "if" sp1 expression sp ":" eol s-body6 s-elif-arm6* s-else-arm6?
+s-elif-arm6 ::= indent6 "elif" sp1 expression sp ":" eol s-body6
+s-else-arm6 ::= indent6 ("else" | "otherwise") sp ":"? eol s-body6
+s-while6 ::= "while" sp1 expression sp ("bounded" sp1 (number | "?"))? sp ":" eol s-body6
+s-for6 ::= "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression (sp "bounded" sp1 (number | "?"))? sp ":" eol s-body6
+s-parallel6 ::= "parallel" sp1 "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression sp ":" eol s-body6
+s-repeat6 ::= "repeat" sp1 expression (sp "times")? sp ":" eol s-body6
+s-try6 ::= "try" sp ":" eol s-body6 (indent6 "otherwise" (sp "with" sp lower-ident)? sp ":" eol s-body6)?
+s-if7 ::= "if" sp1 expression sp ":" eol s-body7 s-elif-arm7* s-else-arm7?
+s-elif-arm7 ::= indent7 "elif" sp1 expression sp ":" eol s-body7
+s-else-arm7 ::= indent7 ("else" | "otherwise") sp ":"? eol s-body7
+s-while7 ::= "while" sp1 expression sp ("bounded" sp1 (number | "?"))? sp ":" eol s-body7
+s-for7 ::= "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression (sp "bounded" sp1 (number | "?"))? sp ":" eol s-body7
+s-parallel7 ::= "parallel" sp1 "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression sp ":" eol s-body7
+s-repeat7 ::= "repeat" sp1 expression (sp "times")? sp ":" eol s-body7
+s-try7 ::= "try" sp ":" eol s-body7 (indent7 "otherwise" (sp "with" sp lower-ident)? sp ":" eol s-body7)?
+s-if8 ::= "if" sp1 expression sp ":" eol s-body8 s-elif-arm8* s-else-arm8?
+s-elif-arm8 ::= indent8 "elif" sp1 expression sp ":" eol s-body8
+s-else-arm8 ::= indent8 ("else" | "otherwise") sp ":"? eol s-body8
+s-while8 ::= "while" sp1 expression sp ("bounded" sp1 (number | "?"))? sp ":" eol s-body8
+s-for8 ::= "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression (sp "bounded" sp1 (number | "?"))? sp ":" eol s-body8
+s-parallel8 ::= "parallel" sp1 "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression sp ":" eol s-body8
+s-repeat8 ::= "repeat" sp1 expression (sp "times")? sp ":" eol s-body8
+s-try8 ::= "try" sp ":" eol s-body8 (indent8 "otherwise" (sp "with" sp lower-ident)? sp ":" eol s-body8)?
+s-if9 ::= "if" sp1 expression sp ":" eol s-body9 s-elif-arm9* s-else-arm9?
+s-elif-arm9 ::= indent9 "elif" sp1 expression sp ":" eol s-body9
+s-else-arm9 ::= indent9 ("else" | "otherwise") sp ":"? eol s-body9
+s-while9 ::= "while" sp1 expression sp ("bounded" sp1 (number | "?"))? sp ":" eol s-body9
+s-for9 ::= "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression (sp "bounded" sp1 (number | "?"))? sp ":" eol s-body9
+s-parallel9 ::= "parallel" sp1 "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression sp ":" eol s-body9
+s-repeat9 ::= "repeat" sp1 expression (sp "times")? sp ":" eol s-body9
+s-try9 ::= "try" sp ":" eol s-body9 (indent9 "otherwise" (sp "with" sp lower-ident)? sp ":" eol s-body9)?
+s-if10 ::= "if" sp1 expression sp ":" eol s-body10 s-elif-arm10* s-else-arm10?
+s-elif-arm10 ::= indent10 "elif" sp1 expression sp ":" eol s-body10
+s-else-arm10 ::= indent10 ("else" | "otherwise") sp ":"? eol s-body10
+s-while10 ::= "while" sp1 expression sp ("bounded" sp1 (number | "?"))? sp ":" eol s-body10
+s-for10 ::= "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression (sp "bounded" sp1 (number | "?"))? sp ":" eol s-body10
+s-parallel10 ::= "parallel" sp1 "for" sp1 ("each" sp1)? lower-ident sp1 "in" sp1 expression sp ":" eol s-body10
+s-repeat10 ::= "repeat" sp1 expression (sp "times")? sp ":" eol s-body10
+s-try10 ::= "try" sp ":" eol s-body10 (indent10 "otherwise" (sp "with" sp lower-ident)? sp ":" eol s-body10)?
+s-routine-decl ::= (pub-kw)? routine-kw sp1 lower-ident sp "(" ib params? ib ")" (sp "->" sp type)? sp (":" sp)? eol s-body0
+s-test-decl ::= (pub-kw)? "test" sp1 string sp (":" sp)? eol s-body0
+s-when-decl ::= (pub-kw)? "when" sp1 expression sp (":" sp)? eol s-body0
+s-every-decl ::= (pub-kw)? "every" sp1 expression sp (":" sp)? eol s-body0

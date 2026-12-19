@@ -1069,6 +1069,18 @@ kaze_tensor_t *kaze_tensor_matmul_quant(kaze_arena_t *arena,
     if (out == NULL) {
         return NULL;
     }
+    if (kaze_gpu_want(m * n * k)) {
+        if (kaze_gpu_hooks.matmul_quant != NULL) {
+            size_t row_bytes = kaze_tensor_bytes(w) / (size_t)(n > 0 ? n : 1);
+            if (kaze_gpu_hooks.matmul_quant((const float *)a->data, m, k,
+                                             (const uint8_t *)w->data, (int)w->dtype,
+                                             n, row_bytes, (float *)out->data) == 0) {
+                kaze_gpu_trace("matmul_quant");
+                return out;
+            }
+        }
+        kaze_gpu_fallback("matmul_quant");
+    }
     {
         const char *act_mode = getenv("KAZE_MATMUL_ACT");
         bool use_q8_1 = (act_mode == NULL) || (strcmp(act_mode, "q8_1") == 0);
@@ -1533,6 +1545,17 @@ kaze_tensor_t *kaze_tensor_rope(kaze_arena_t *arena, const kaze_tensor_t *t,
     out = kaze_tensor_alloc(arena, KAZE_DTYPE_F32, x->rank, x->shape);
     if (out == NULL) {
         return NULL;
+    }
+    if (kaze_gpu_want(kaze_tensor_numel(x))) {
+        if (kaze_gpu_hooks.rope != NULL) {
+            memcpy(out->data, x->data, (size_t)kaze_tensor_numel(x) * sizeof(float));
+            if (kaze_gpu_hooks.rope((float *)out->data, heads, head_dim, head_dim,
+                                     (int64_t)pos0, theta) == 0) {
+                kaze_gpu_trace("rope");
+                return out;
+            }
+        }
+        kaze_gpu_fallback("rope");
     }
     seq = x->shape[0];
     row = x->shape[1];

@@ -32,12 +32,18 @@ use "./codegen.kaze"
 use "./ir.kaze"
 use "./qbe_codegen.kaze"
 use "./lsp.kaze"
+use "./pkg.kaze"
+use "./dap.kaze"
 action mode_of(word):
     if (word == "check") or (word == "emit-c") or (word == "to-machine") or (word == "to-human"):
         return word
     if (word == "emit-ir") or (word == "emit-qbe") or (word == "emit-ir-c"):
         return word
     if (word == "fmt") or (word == "compile") or (word == "lsp") or (word == "surface") or (word == "test-c") or (word == "migrate"):
+        return word
+    if word == "pkg":
+        return word
+    if word == "dap":
         return word
     if (word == "holes") or (word == "ast-hash"):
         return word
@@ -315,6 +321,16 @@ action main(mode, src, backend, extra):
             let program = ((prepared)[0] otherwise parse_source(src))
             return (report_all(check_program(program)) + native_diag_text(program))
         return check_source(src)
+    if selected == "pkg":
+        # The host passes the manifest path as the second argument (so
+        # kz_read_file_or_string fills source_path()) and the subcommand
+        # ("lock" or "verify") as the third.
+        return pkg_dispatch(src, backend, extra)
+    if selected == "dap":
+        # The host passes the emitted C file as the second argument (whose
+        # contents arrive in `src`) and the operation ("debug-c" or "expr") as
+        # the third.
+        return dap_dispatch(src, backend, extra)
     if selected == "module-manifest":
         let path = root_path()
         if path == "":

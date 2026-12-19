@@ -46,7 +46,9 @@ bool kaze_file_read(const char *path, kaze_arena_t *arena,
                     const char **out_data, size_t *out_len);
 #endif
 
-/* Atomic whole-file write: `<path>.tmp.<pid>` then rename(). */
+/* Atomic whole-file write: `<path>.tmp.<pid>`, fsync, then rename(). The parent
+ * directory is not fsynced, so a power loss can revert the rename but never
+ * expose a partially written file under the final name. */
 bool kaze_file_write(const char *path, const char *data, size_t len);
 /* Append in place, with ferror/fclose checked before reporting success. */
 bool kaze_file_append(const char *path, const char *data, size_t len);

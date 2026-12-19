@@ -1,0 +1,163 @@
+# Four-drone formation survey flown against four digitally-twin vehicles.
+#
+# Each instance is compiled from this one source and told which slot it owns:
+#   KAZE_MISSION_SLOT (0..count-1), KAZE_MISSION_COUNT, centre, ring radius and
+#   the survey square in metres. The twin for slot N is homed at that slot's
+#   ring point, so the four pads are the formation. The survey translates the
+#   whole ring as a rigid body around a small square: every drone flies the same
+#   four-leg square offset by its own slot, the relative geometry stays fixed,
+#   and the authenticated minimum separation between swarm peers is sampled and
+#   logged before and after every leg. A peer that disappears past its lease
+#   makes swarm.leader() report quorum loss, and the drone commands an emergency
+#   return to launch instead of continuing alone.
+needs: drone, swarm, log
+
+action has_text(xs, want):
+    let found = 0
+    for x in xs:
+        if x == want:
+            found = 1
+    return found
+
+action is_prefix(msg, pfx):
+    let n = len(pfx)
+    if len(msg) < n:
+        return 0
+    let i = 0
+    let ok = 1
+    while i < n bounded 64:
+        if (msg[i] otherwise "x") != (pfx[i] otherwise "y"):
+            set ok to 0
+        set i to i + 1
+    return ok
+
+action tail_after(msg, pfx):
+    let n = len(pfx)
+    return slice(msg, n, len(msg))
+
+# Barrier for leg k: announce our position, broadcast the leg tag with our
+# node id, and wait until every other node's tag arrives. Tracking sender ids
+# (rather than counting messages) means a duplicate or a retry from a fast
+# node cannot stand in for a slow one.
+action barrier(k, count):
+    let me = float_text(swarm.id())
+    let tag = "sync " + float_text(k) + " " + me
+    let seen = []
+    let attempt = 0
+    while (len(seen) < count - 1) and (attempt < 12) bounded 16:
+        swarm.send(0, tag)
+        let round = 0
+        while (len(seen) < count - 1) and (round < 3) bounded 6:
+            let msg = swarm.wait(200)
+            if msg != "":
+                let pfx = "sync " + float_text(k) + " "
+                if is_prefix(msg, pfx) == 1:
+                    let sender = tail_after(msg, pfx)
+                    if (sender != me) and (has_text(seen, sender) == 0):
+                        seen += [sender]
+            set round to round + 1
+        set attempt to attempt + 1
+    return seen
+
+
+action main():
+    let slot = env_num("KAZE_MISSION_SLOT", 0)
+    let count = env_num("KAZE_MISSION_COUNT", 4)
+    let center_lat = env_num("KAZE_MISSION_CENTER_LAT", 47.6)
+    let center_lon = env_num("KAZE_MISSION_CENTER_LON", 8.5)
+    let radius = env_num("KAZE_MISSION_RADIUS_M", 25)
+    let floor_m = env_num("KAZE_MISSION_SEP_FLOOR_M", 12)
+    let legs = env_num("KAZE_MISSION_LEGS", 4)
+    let hold_rounds = env_num("KAZE_MISSION_HOLD_ROUNDS", 20)
+    let square_m = env_num("KAZE_MISSION_SQUARE_M", 40)
+
+    log.info("formation survey slot " + float_text(slot) + " of " + float_text(count))
+    swarm.start()
+    swarm.wait_for_peers(count - 1, 20000)
+    let leader = swarm.elect_leader()
+    log.info("swarm leader " + float_text(leader) + " self " + float_text(swarm.id()))
+
+    arm drone
+    takeoff to 15 meters
+    swarm.announce(drone.telemetry("latitude"), drone.telemetry("longitude"), drone.telemetry("altitude"))
+    swarm.wait(100)
+
+    let bad = 0
+    let k = 0
+    while k < legs bounded 16:
+        # Rigid-body translation of the ring: corner k of the square, with the
+        # drone's own slot offset applied around the translated centre.
+        let lat0 = center_lat
+        let lon0 = center_lon
+        if k == 1:
+            set lat0 to center_lat + ((square_m / 111320.0) otherwise 0)
+        if k == 2:
+            set lat0 to center_lat + ((square_m / 111320.0) otherwise 0)
+            set lon0 to center_lon + ((square_m / (111320.0 * cos(center_lat * 0.017453292519943295))) otherwise 0)
+        if k == 3:
+            set lon0 to center_lon + ((square_m / (111320.0 * cos(center_lat * 0.017453292519943295))) otherwise 0)
+
+        let min_d = swarm.min_distance(drone.telemetry("latitude"), drone.telemetry("longitude"), drone.telemetry("altitude"))
+        let waited = 0
+        while (min_d < floor_m) and (waited < 20) bounded 24:
+            swarm.wait(50)
+            set waited to waited + 1
+            set min_d to swarm.min_distance(drone.telemetry("latitude"), drone.telemetry("longitude"), drone.telemetry("altitude"))
+        if min_d < floor_m:
+            set bad to bad + 1
+            log.info("SEP VIOLATION " + float_text(min_d))
+        otherwise:
+            log.info("SEP OK " + float_text(min_d))
+        # A vehicle failsafe (motor cutout, GCS link loss) hands control to
+        # the twin's return-to-launch. Do not command another survey leg over
+        # it: abort the survey and let the vehicle land under failsafe RTL.
+        if drone.telemetry("failsafe"):
+            log.info("VEHICLE FAILSAFE during survey; emergency return to launch")
+            return to launch
+            return
+        let target = drone.formation_slot(slot, count, radius, lat0, lon0, 15)
+        fly to target at 15 meters
+        # Leg barrier: announce the new position and wait for every peer's
+        # authenticated sync, so the whole ring turns the corner together and
+        # the separation check compares fresh positions, not stale ones.
+        swarm.announce(drone.telemetry("latitude"), drone.telemetry("longitude"), drone.telemetry("altitude"))
+        let seen = barrier(k, count)
+        if len(seen) < count - 1:
+            log.info("BARRIER INCOMPLETE " + float_text(len(seen)))
+        let after_d = swarm.min_distance(drone.telemetry("latitude"), drone.telemetry("longitude"), drone.telemetry("altitude"))
+        if after_d < floor_m:
+            set bad to bad + 1
+            log.info("SEP VIOLATION " + float_text(after_d))
+        otherwise:
+            log.info("SEP OK " + float_text(after_d))
+        if swarm.leader() == 0:
+            log.info("QUORUM LOST during survey; emergency return to launch")
+            return to launch
+            return
+        if drone.telemetry("failsafe"):
+            log.info("VEHICLE FAILSAFE during survey; emergency return to launch")
+            return to launch
+            return
+        set k to k + 1
+
+    # Hold in formation: a partition must be noticed while still in the air, and
+    # every surviving node must command its own emergency RTL.
+    let round = 0
+    let live = swarm.poll()
+    while (swarm.leader() != 0) and (round < hold_rounds) and (drone.telemetry("failsafe") == false) bounded 32:
+        swarm.wait(150)
+        set live to swarm.poll()
+        set round to round + 1
+    if drone.telemetry("failsafe"):
+        log.info("VEHICLE FAILSAFE during hold; emergency return to launch")
+        return to launch
+        return
+    if swarm.leader() == 0:
+        log.info("QUORUM LOST " + float_text(live) + " live; emergency return to launch")
+        return to launch
+        return
+    if bad > 0:
+        log.info("FORMATION SURVEY COMPLETE with " + float_text(bad) + " separation warnings")
+    otherwise:
+        log.info("FORMATION SURVEY COMPLETE separation safe")
+    return to launch

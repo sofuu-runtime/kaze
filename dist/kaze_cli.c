@@ -179,7 +179,11 @@ static void svec_push(StrVec *v, const char *s) {
         v->items = (char **)xrealloc(v->items, cap * sizeof(char *));
         v->cap = cap;
     }
-    v->items[v->len++] = xstrdup(s);
+    /* A NULL push is the argv terminator, not an empty argument. Storing ""
+     * here left execvp reading past the end of the vector for a NULL, which
+     * only survived because the following heap word was often zero; the ASan
+     * build's extra flags moved the allocation and made execvp fail EFAULT. */
+    v->items[v->len++] = s ? xstrdup(s) : NULL;
 }
 
 static void vec_push_owned(StrVec *v, char *s) {
@@ -1477,6 +1481,8 @@ typedef struct {
     int blas;
     int bit;
     int ioq;
+    int swarm;
+    int gpu;
 } Features;
 
 static void detect_features_merge(const char *c, Features *f) {
@@ -1490,6 +1496,8 @@ static void detect_features_merge(const char *c, Features *f) {
     if (strstr(c, "kaze_blas.h") != NULL) f->blas = 1;
     if (strstr(c, "kaze_bitfield.h") != NULL) f->bit = 1;
     if (strstr(c, "kaze_ioq.h") != NULL) f->ioq = 1;
+    if (strstr(c, "Swarm Mesh Host") != NULL || strstr(c, "kz_swarm_call(") != NULL) f->swarm = 1;
+    if (strstr(c, "kaze_gpu.h") != NULL || strstr(c, "kaze_gpu_hooks") != NULL) f->gpu = 1;
 }
 
 static void detect_features(const char *c, Features *f) {
@@ -1503,6 +1511,7 @@ typedef struct {
     int asan;
     int strict;
     int sitl;
+    int swarm;
     int metal;
     int blas;
     const char *backend;
@@ -1521,9 +1530,21 @@ static void build_opts_init(BuildOpts *o) {
     o->cc = NULL;
 }
 
+static int is_wasm_target(const BuildOpts *o) {
+    const char *t = o != NULL ? o->target : NULL;
+    if (t == NULL) return 0;
+    return strcmp(t, "wasm32") == 0 || strncmp(t, "wasm32-", 7) == 0;
+}
+
 static const char *compiler_cc(const BuildOpts *o) {
     const char *cc = o->cc;
     if (cc != NULL && cc[0] != 0) return cc;
+    if (is_wasm_target(o)) {
+        /* A wasm link is an Emscripten link; the host cc cannot produce it. */
+        cc = getenv("KAZE_WASM_CC");
+        if (cc != NULL && cc[0] != 0) return cc;
+        return "emcc";
+    }
     cc = getenv("KAZE_CC");
     if (cc != NULL && cc[0] != 0) return cc;
     return "cc";
@@ -1552,12 +1573,20 @@ static void argv_push_owned(StrVec *v, char *s) {
     vec_push_owned(v, s);
 }
 
-static int archives_ready(const char *libdir, Features *f, int want_sitl) {
+static int archives_ready(const char *libdir, Features *f, int want_sitl, const BuildOpts *opts) {
     char *rt;
     char *tensor;
     char *sitl;
     int ok = 1;
+    /* Prebuilt archives are host objects; a wasm link compiles the embedded
+     * sources with the wasm flags instead. */
+    if (is_wasm_target(opts)) return 0;
     if (libdir == NULL) return 0;
+    /* A named Phase 18 GPU backend compiles its own translation unit with
+     * KAZE_HAVE_* from the embedded sources; a prebuilt archive never carries
+     * that define. (f->gpu == 1 means the emitted C itself references the
+     * hook table, which the archive does carry.) */
+    if (f->gpu == 2) return 0;
     rt = path_join(libdir, "libkaze_rt.a");
     if (!is_regular(rt)) ok = 0;
     free(rt);
@@ -1581,12 +1610,12 @@ static int archives_ready(const char *libdir, Features *f, int want_sitl) {
 
 /* Write every runtime source named by the features into src_dir. */
 static int materialize_sources(const char *src_dir, Features *f, int want_sitl) {
-    static const char *rt_src[] = { "kaze_rt.c", "kaze_fs.c", NULL };
+    static const char *rt_src[] = { "kaze_rt.c", "kaze_fs.c", "kaze_wasm.c", NULL };
     static const char *tensor_src[] = {
         "kaze_tensor.c", "kaze_quant.c", "kaze_gguf.c", "kaze_llama.c",
         "kaze_tokenizer.c", "kaze_autograd.c",
         "kaze_gemm_avx2.c", "kaze_dataset.c", "kaze_safetensors.c",
-        "kaze_image.c", "kaze_gpu.c", NULL
+        "kaze_image.c", "kaze_gpu.c", "kaze_wgpu.c", "kaze_vulkan.c", NULL
     };
     static const char *sitl_src[] = { "kaze_mavlink.c", NULL };
     static const char *blas_src[] = { "kaze_blas.c", NULL };
@@ -1612,12 +1641,99 @@ static int materialize_sources(const char *src_dir, Features *f, int want_sitl) 
 static void print_argv(const StrVec *v) {
     size_t i;
     fputs("kaze: command:", stderr);
-    for (i = 0; i < v->len; i++) fprintf(stderr, " %s", v->items[i]);
+    for (i = 0; i < v->len && v->items[i] != NULL; i++) fprintf(stderr, " %s", v->items[i]);
     fputc('\n', stderr);
 }
 
+static int metal_supported(void);
+
+typedef enum {
+    KAZE_GPU_BACKEND_NONE = 0,
+    KAZE_GPU_BACKEND_METAL,
+    KAZE_GPU_BACKEND_WGPU,
+    KAZE_GPU_BACKEND_VULKAN
+} GpuBackend;
+
+/* The requested GPU backend, from --gpu=<name> (more specific) or KAZE_GPU.
+ * KAZE_GPU=1|on|true|yes keeps the pre-Phase-18 generic semantics: the
+ * platform backend (Metal on Apple hosts, Vulkan on Linux), with WGPU linked
+ * too so the named selection can still happen at run time. KAZE_GPU=cpu and
+ * unset/0 select the CPU path. */
+static GpuBackend gpu_requested_kind(const Features *f, const BuildOpts *opts) {
+    const char *want = opts->gpu;
+    if (opts->metal) return KAZE_GPU_BACKEND_METAL;
+    if (f->metal) return KAZE_GPU_BACKEND_METAL;
+    if (want == NULL || want[0] == 0) want = getenv("KAZE_GPU");
+    if (want == NULL || want[0] == 0) return KAZE_GPU_BACKEND_NONE;
+    if (strcmp(want, "metal") == 0) return KAZE_GPU_BACKEND_METAL;
+    if (strcmp(want, "wgpu") == 0) return KAZE_GPU_BACKEND_WGPU;
+    if (strcmp(want, "vulkan") == 0) return KAZE_GPU_BACKEND_VULKAN;
+    if (strcmp(want, "cpu") == 0 || (want[0] == '0' && want[1] == 0)) return KAZE_GPU_BACKEND_NONE;
+    /* Generic KAZE_GPU=1/on/true/yes: link every backend that can build on
+     * this host, so the generic request keeps its old meaning and a named
+     * selection still reaches the matching backend. */
+    return KAZE_GPU_BACKEND_METAL;
+}
+
+static int gpu_generic_on(void) {
+    const char *on = getenv("KAZE_GPU");
+    if (on == NULL || on[0] == 0 || (on[0] == '0' && on[1] == 0)) return 0;
+    if (strcmp(on, "cpu") == 0 || strcmp(on, "metal") == 0 ||
+        strcmp(on, "wgpu") == 0 || strcmp(on, "vulkan") == 0) return 0;
+    return 1;
+}
+
+static int host_has_vulkan(void) {
+#if defined(__APPLE__)
+    return access("/opt/homebrew/include/vulkan/vulkan.h", R_OK) == 0 ||
+           access("/usr/local/include/vulkan/vulkan.h", R_OK) == 0 ||
+           access("/usr/include/vulkan/vulkan.h", R_OK) == 0;
+#else
+    return access("/usr/include/vulkan/vulkan.h", R_OK) == 0 ||
+           access("/usr/local/include/vulkan/vulkan.h", R_OK) == 0;
+#endif
+}
+
+static int host_has_wgpu(void) {
+#if defined(__APPLE__)
+    return access("/opt/homebrew/opt/wgpu-native/include/webgpu.h", R_OK) == 0 ||
+           access("/opt/homebrew/include/webgpu.h", R_OK) == 0 ||
+           access("/usr/local/include/webgpu.h", R_OK) == 0;
+#else
+    return access("/usr/local/include/webgpu.h", R_OK) == 0 ||
+           access("/usr/include/webgpu.h", R_OK) == 0;
+#endif
+}
+
+/* The Phase 18 backend set the compiler/linker must carry for this build.
+ * Metal keeps its Phase 19 policy (linked whenever it can be built, which is
+ * why --gpu=metal and generic KAZE_GPU=1 both work). Vulkan and WGPU are
+ * linked only when selected by name, by unit feature detection, or by a
+ * generic KAZE_GPU request on a host that can build them. */
+static void gpu_link_set(const Features *f, const BuildOpts *opts,
+                         int *want_metal, int *want_wgpu, int *want_vulkan) {
+    GpuBackend k = gpu_requested_kind(f, opts);
+    int generic = gpu_generic_on();
+    *want_metal = metal_supported() && (k == KAZE_GPU_BACKEND_METAL || f->metal || opts->metal);
+    /* A generic KAZE_GPU=1 keeps the Phase 19 meaning (Metal on Apple hosts;
+     * Vulkan on hosts that cannot build Metal). Named requests link exactly
+     * one backend so its constructor fills the hook table unambiguously. */
+    if (generic && !metal_supported()) {
+        *want_vulkan = host_has_vulkan();
+    }
+    if (f->gpu == 1) {
+        /* The emitted program refers to the hook table directly and can use
+         * whichever backend the host can build. */
+        *want_wgpu = host_has_wgpu();
+        *want_vulkan = host_has_vulkan();
+    } else {
+        *want_wgpu = k == KAZE_GPU_BACKEND_WGPU && host_has_wgpu();
+        *want_vulkan = (k == KAZE_GPU_BACKEND_VULKAN || *want_vulkan) && host_has_vulkan();
+    }
+}
+
 static void push_cc_compile_flags(StrVec *args, const char *cc, const BuildOpts *opts,
-                                  const char *inc_dir, int want_sitl, int want_metal) {
+                                  const char *inc_dir, int want_sitl, int want_metal, int want_swarm) {
     argv_push(args, cc);
     argv_push(args, "-std=c99");
     if (opts->asan) {
@@ -1640,8 +1756,33 @@ static void push_cc_compile_flags(StrVec *args, const char *cc, const BuildOpts 
         argv_push(args, "-pedantic");
     }
     argv_push_owned(args, xasprintf("-I%s", inc_dir));
+    if (is_wasm_target(opts)) {
+        const char *mem = getenv("KAZE_WASM_MEMORY_BYTES");
+        const char *pool = getenv("KAZE_WASM_POOL_BYTES");
+        unsigned long long mem_bytes = 64ull * 1024ull * 1024ull;
+        unsigned long long pool_bytes = 32ull * 1024ull * 1024ull;
+        if (mem != NULL && mem[0] != 0) mem_bytes = strtoull(mem, NULL, 10);
+        if (pool != NULL && pool[0] != 0) pool_bytes = strtoull(pool, NULL, 10);
+        /* -DKAZE_NO_HEAP: the arena comes from kaze_wasm.c's static pool.
+         * -DKAZE_WASM lets the runtime pick JS-friendly paths. */
+        argv_push(args, "-DKAZE_NO_HEAP");
+        argv_push(args, "-DKAZE_WASM");
+        /* wasm32 has 32-bit pointers, so the runtime would pick f32; a browser
+         * CPU has f64, and the compiler stores every Kaze number in kaze_float_t. */
+        argv_push(args, "-DKAZE_USE_DOUBLE");
+        /* No POSIX signals in a WebAssembly reactor. */
+        argv_push(args, "-DKAZE_NO_SIGNALS");
+        argv_push(args, "-D_POSIX_C_SOURCE=200809L");
+        argv_push(args, "-sSTANDALONE_WASM=1");
+        argv_push(args, "-sALLOW_MEMORY_GROWTH=0");
+        argv_push(args, "-sERROR_ON_UNDEFINED_SYMBOLS=1");
+        argv_push_owned(args, xasprintf("-sINITIAL_MEMORY=%llu", mem_bytes));
+        argv_push(args, "-sSTACK_SIZE=1048576");
+        argv_push_owned(args, xasprintf("-DKAZE_STATIC_POOL_BYTES=%llu", pool_bytes));
+    }
     if (opts->debug || opts->asan) argv_push(args, "-g");
     if (want_sitl) argv_push(args, "-DKAZE_SITL_LINK");
+    if (want_swarm) argv_push(args, "-DKAZE_SWARM_LINK");
     if (want_metal || opts->metal) argv_push(args, "-DKAZE_GPU_METAL");
 }
 
@@ -1659,15 +1800,16 @@ static int metal_supported(void) {
  * the hook table to be filled, so a requested run counts as a request for the
  * Metal runtime wherever it can be built. */
 static int metal_requested(const Features *f, const BuildOpts *opts) {
-    const char *on = getenv("KAZE_GPU");
-    if (f->metal || opts->metal) return 1;
-    return on != NULL && on[0] != 0 && !(on[0] == '0' && on[1] == 0) && metal_supported();
+    int want_metal = 0, want_wgpu = 0, want_vulkan = 0;
+    gpu_link_set(f, opts, &want_metal, &want_wgpu, &want_vulkan);
+    return want_metal;
 }
 
 static void push_runtime_libs(StrVec *args, const char *libdir, const char *src_dir,
                               Features *features, int want_sitl, int use_archives,
                               const BuildOpts *opts) {
     size_t i;
+    int wasm = is_wasm_target(opts);
     if (use_archives) {
         argv_push_owned(args, xasprintf("-L%s", libdir));
         if (features->tensor) argv_push(args, "-lkaze_tensor");
@@ -1680,7 +1822,7 @@ static void push_runtime_libs(StrVec *args, const char *libdir, const char *src_
             "kaze_tensor.c", "kaze_quant.c", "kaze_gguf.c", "kaze_llama.c",
             "kaze_tokenizer.c", "kaze_autograd.c",
         "kaze_gemm_avx2.c", "kaze_dataset.c", "kaze_safetensors.c",
-        "kaze_image.c", "kaze_gpu.c", NULL
+        "kaze_image.c", "kaze_gpu.c", "kaze_wgpu.c", "kaze_vulkan.c", NULL
         };
         if (features->tensor) {
             for (i = 0; tensor_src[i] != NULL; i++) {
@@ -1694,27 +1836,58 @@ static void push_runtime_libs(StrVec *args, const char *libdir, const char *src_
         for (i = 0; rt_src[i] != NULL; i++) {
             argv_push_owned(args, path_join(src_dir, rt_src[i]));
         }
+        if (wasm) argv_push_owned(args, path_join(src_dir, "kaze_wasm.c"));
     }
     argv_push(args, "-lm");
+    if (!wasm) {
     if (features->http) argv_push(args, "-lcurl");
     if (features->parallel || features->tensor || features->ioq) argv_push(args, "-pthread");
-    if (metal_requested(features, opts)) {
-        argv_push(args, "-framework");
-        argv_push(args, "Metal");
-        argv_push(args, "-framework");
-        argv_push(args, "Foundation");
-        argv_push(args, "-framework");
-        argv_push(args, "MetalPerformanceShaders");
     }
-    if (features->blas) {
+    if (!wasm) {
+        int want_metal = 0, want_wgpu = 0, want_vulkan = 0;
+        gpu_link_set(features, opts, &want_metal, &want_wgpu, &want_vulkan);
+        if (want_wgpu) {
+            argv_push(args, "-DKAZE_HAVE_WGPU");
+#if defined(__APPLE__)
+            argv_push(args, "-I/opt/homebrew/opt/wgpu-native/include");
+            argv_push(args, "-L/opt/homebrew/opt/wgpu-native/lib");
+            argv_push(args, "-Wl,-rpath,/opt/homebrew/opt/wgpu-native/lib");
+#else
+            argv_push(args, "-I/usr/local/include");
+            argv_push(args, "-L/usr/local/lib");
+#endif
+            argv_push(args, "-lwgpu_native");
+        }
+        if (want_vulkan) {
+            argv_push(args, "-DKAZE_HAVE_VULKAN");
+#if defined(__APPLE__)
+            argv_push(args, "-I/opt/homebrew/include");
+            argv_push(args, "-L/opt/homebrew/lib");
+            argv_push(args, "-Wl,-rpath,/opt/homebrew/lib");
+#else
+            argv_push(args, "-I/usr/include");
+            argv_push(args, "-L/usr/lib");
+#endif
+            argv_push(args, "-lvulkan");
+        }
+        if (want_metal) {
+            argv_push(args, "-framework");
+            argv_push(args, "Metal");
+            argv_push(args, "-framework");
+            argv_push(args, "Foundation");
+            argv_push(args, "-framework");
+            argv_push(args, "MetalPerformanceShaders");
+        }
+        if (features->blas) {
 #if defined(__APPLE__)
         argv_push(args, "-framework");
         argv_push(args, "Accelerate");
 #endif
     }
+    }
 }
 
-static int prepare_include_dir(const char *tmpdir, int want_sitl, int want_metal, char **inc_out) {
+static int prepare_include_dir(const char *tmpdir, int want_sitl, int want_metal, int want_swarm, char **inc_out) {
     char *inc_dir = path_join(tmpdir, "include");
     if (mkdir_p(inc_dir) != 0) {
         fprintf(stderr, "kaze: cannot create %s\n", inc_dir);
@@ -1751,6 +1924,11 @@ static int prepare_include_dir(const char *tmpdir, int want_sitl, int want_metal
         free(inc_dir);
         return -1;
     }
+    if (want_swarm && embedded_write(inc_dir, "kaze_swarm.c") != 0) {
+        fprintf(stderr, "kaze: cannot materialise the swarm runtime\n");
+        free(inc_dir);
+        return -1;
+    }
     *inc_out = inc_dir;
     return 0;
 }
@@ -1763,6 +1941,7 @@ static int link_program_inputs(const StrVec *inputs, const char *tmpdir, const c
     char *libdir = find_lib_dir();
     int use_archives;
     int want_sitl = opts->sitl || getenv("KAZE_SITL") != NULL;
+    int want_swarm = opts->swarm || getenv("KAZE_SWARM") != NULL;
     /* KAZE_GPU=1 opts a run into the Metal kernels; the module has to be
      * linked for the hook table to be filled, so it is treated as a request
      * for the Metal runtime on the hosts that can build it. */
@@ -1772,9 +1951,20 @@ static int link_program_inputs(const StrVec *inputs, const char *tmpdir, const c
     size_t i;
     int rc;
     char *gpu_input = NULL;
+    /* GPU backend translation units live inside the tensor closure. The
+     * archives are only used when they were built with the selected backends,
+     * which the stock archive was not; selecting a backend therefore builds
+     * from the embedded sources so the backend's -D flags reach its unit. */
+    {
+        int gm = 0, gw = 0, gv = 0;
+        gpu_link_set(features, opts, &gm, &gw, &gv);
+        if (gw || gv) {
+            /* force source path below */
+        }
+    }
 
     if (inc_dir == NULL) {
-        if (prepare_include_dir(tmpdir, want_sitl, want_metal, &inc_dir) != 0) {
+        if (prepare_include_dir(tmpdir, want_sitl, want_metal, want_swarm, &inc_dir) != 0) {
             free(src_dir);
             free(libdir);
             return KAZE_EXIT_USAGE;
@@ -1801,7 +1991,7 @@ static int link_program_inputs(const StrVec *inputs, const char *tmpdir, const c
         }
     }
 
-    use_archives = archives_ready(libdir, features, want_sitl);
+    use_archives = archives_ready(libdir, features, want_sitl, opts);
     if (!use_archives) {
         if (mkdir_p(src_dir) != 0 || materialize_sources(src_dir, features, want_sitl) != 0) {
             fprintf(stderr, "kaze: cannot materialise the embedded runtime sources\n");
@@ -1813,7 +2003,7 @@ static int link_program_inputs(const StrVec *inputs, const char *tmpdir, const c
     }
 
     vec_init(&args);
-    push_cc_compile_flags(&args, cc, opts, inc_dir, want_sitl, features->metal);
+    push_cc_compile_flags(&args, cc, opts, inc_dir, want_sitl, features->metal, want_swarm);
     for (i = 0; i < inputs->len; i++) argv_push(&args, inputs->items[i]);
     if (gpu_input != NULL) argv_push(&args, gpu_input);
     push_runtime_libs(&args, libdir, src_dir, features, want_sitl, use_archives, opts);
@@ -1833,7 +2023,7 @@ static int link_program_inputs(const StrVec *inputs, const char *tmpdir, const c
             return KAZE_EXIT_USAGE;
         }
         vec_init(&args);
-        push_cc_compile_flags(&args, cc, opts, inc_dir, want_sitl, features->metal);
+        push_cc_compile_flags(&args, cc, opts, inc_dir, want_sitl, features->metal, want_swarm);
         for (i = 0; i < inputs->len; i++) argv_push(&args, inputs->items[i]);
         if (gpu_input != NULL) argv_push(&args, gpu_input);
         push_runtime_libs(&args, libdir, src_dir, features, want_sitl, 0, opts);
@@ -2034,8 +2224,14 @@ static int build_source_single(const char *source, const BuildOpts *opts, const 
     }
     detect_features(c.data, &features);
     if (opts->sitl || getenv("KAZE_SITL") != NULL) features.sitl = 1;
+    if (opts->swarm || getenv("KAZE_SWARM") != NULL) features.swarm = 1;
     if (opts->metal) features.metal = 1;
     if (opts->blas || getenv("KAZE_BLAS") != NULL) features.blas = 1;
+    {
+        const char *gk = opts->gpu != NULL ? opts->gpu : getenv("KAZE_GPU");
+        if (gk != NULL && (strcmp(gk, "wgpu") == 0 || strcmp(gk, "vulkan") == 0))
+            features.gpu = 2;
+    }
     buf_free(&c);
 
     vec_init(&inputs);
@@ -2061,6 +2257,7 @@ static int build_source_cached(const char *source, const BuildOpts *opts, const 
     char *opts_sig;
     const char *cc = compiler_cc(opts);
     int want_sitl = opts->sitl || getenv("KAZE_SITL") != NULL;
+    int want_swarm = opts->swarm || getenv("KAZE_SWARM") != NULL;
     uint64_t compiler_id = 1469598103934665603ULL;
     Features features;
     StrVec inputs;
@@ -2086,7 +2283,7 @@ static int build_source_cached(const char *source, const BuildOpts *opts, const 
     free(entry_dir);
 
     /* Materialise headers (and optional metal/sitl files) once for all units. */
-    if (prepare_include_dir(tmpdir, want_sitl, embedded_find("kaze_metal.h") != NULL, &inc_dir) != 0) {
+    if (prepare_include_dir(tmpdir, want_sitl, embedded_find("kaze_metal.h") != NULL, want_swarm, &inc_dir) != 0) {
         free(cache_dir);
         free_mod_units(mods, nmods);
         return KAZE_EXIT_USAGE;
@@ -2097,14 +2294,21 @@ static int build_source_cached(const char *source, const BuildOpts *opts, const 
     } else {
         compiler_id = fnv1a_str(compiler_id, KAZE_VERSION);
     }
-    opts_sig = xasprintf("%s|rel=%d|dbg=%d|asan=%d|strict=%d|sitl=%d|metal=%d|blas=%d",
+    opts_sig = xasprintf("%s|rel=%d|dbg=%d|asan=%d|strict=%d|sitl=%d|metal=%d|blas=%d|swarm=%d|gpu=%s",
                          cc, opts->release, opts->debug, opts->asan, opts->strict,
-                         want_sitl, opts->metal, opts->blas);
+                         want_sitl, opts->metal, opts->blas, want_swarm,
+                         opts->gpu != NULL ? opts->gpu : "");
 
     memset(&features, 0, sizeof features);
     if (want_sitl) features.sitl = 1;
+    if (want_swarm) features.swarm = 1;
     if (opts->metal) features.metal = 1;
     if (opts->blas || getenv("KAZE_BLAS") != NULL) features.blas = 1;
+    {
+        const char *gk = opts->gpu != NULL ? opts->gpu : getenv("KAZE_GPU");
+        if (gk != NULL && (strcmp(gk, "wgpu") == 0 || strcmp(gk, "vulkan") == 0))
+            features.gpu = 2;
+    }
 
     vec_init(&inputs);
     for (i = 0; i < nmods; i++) {
@@ -2211,7 +2415,7 @@ static int build_source_cached(const char *source, const BuildOpts *opts, const 
             buf_free(&unit_c);
 
             vec_init(&ccmd);
-            push_cc_compile_flags(&ccmd, cc, opts, inc_dir, want_sitl, unit_feat.metal);
+            push_cc_compile_flags(&ccmd, cc, opts, inc_dir, want_sitl, unit_feat.metal, want_swarm);
             argv_push(&ccmd, "-c");
             argv_push(&ccmd, c_path);
             argv_push(&ccmd, "-o");
@@ -2312,7 +2516,7 @@ static void usage(FILE *fp) {
         "    -o <path>                Output binary path (default: stripped file stem)\n"
         "    --release                Optimise (-O3)\n"
         "    --backend=<c99|native>   Select the emitter (c99 is the portable backend)\n"
-        "    --target=<triple>        Cross-target (native)\n"
+        "    --target=<triple>        Cross-target (native, wasm32 for Emscripten)\n"
         "    --asan                   Build with AddressSanitizer + UBSan\n"
         "    --debug, -g              Debug symbols, -O0\n"
         "  test [filter]            Discover and execute tests/**/*_test.kaze suites\n"
@@ -2336,9 +2540,9 @@ static void usage(FILE *fp) {
         "  to-human <file.kaze>     Convert machine S-expression -> canonical human syntax\n"
         "  patch <target> <patch>   Splice one top-level item into an existing source\n"
         "  ast-hash <file.kaze>     Print the semantic AST hash (comments ignored)\n"
-        "  lsp [--dap]              Start the Language Server Protocol daemon\n"
+        "  lsp [--dap]              Start the Language Server Protocol or Debug Adapter daemon\n"
         "  repl                     Start the interactive expression REPL\n"
-        "  pkg <subcmd>             Package manager (init, verify, add, lock)\n"
+        "  pkg <subcmd>             Package manager (init, add, lock, verify, build)\n"
         "  version                  Print the Kaze version, target and backend status\n"
         "\n"
         "GLOBAL:\n"
@@ -3440,6 +3644,7 @@ static int parse_build_opts(int argc, char **argv, BuildOpts *opts, const char *
         else if (strcmp(a, "--asan") == 0) opts->asan = 1;
         else if (strcmp(a, "--strict") == 0) opts->strict = 1;
         else if (strcmp(a, "--sitl") == 0) opts->sitl = 1;
+        else if (strcmp(a, "--swarm") == 0) opts->swarm = 1;
         else if (strcmp(a, "--gpu=metal") == 0) opts->metal = 1;
         else if (strcmp(a, "--metal") == 0) opts->metal = 1;
         else if (strcmp(a, "--blas") == 0) opts->blas = 1;
@@ -3483,6 +3688,12 @@ static int validate_backend(const char *backend) {
 static int validate_target(const BuildOpts *opts) {
     const char *target = opts->target;
     if (target == NULL || target[0] == 0 || strcmp(target, "native") == 0) return 1;
+    if (strcmp(target, "wasm32") == 0 || strncmp(target, "wasm32-", 7) == 0) {
+        if (opts->backend == NULL || strcmp(opts->backend, "c99") == 0) return 1;
+        fprintf(stderr, "kaze: --target=%s requires the c99 backend (native cannot emit wasm)\n",
+                target);
+        return 0;
+    }
     if (strcmp(target, "arm64_apple") == 0 || strcmp(target, "arm64") == 0 ||
         strcmp(target, "amd64_sysv") == 0 || strcmp(target, "amd64_apple") == 0 ||
         strcmp(target, "rv64") == 0) {
@@ -3492,7 +3703,7 @@ static int validate_target(const BuildOpts *opts) {
         return 0;
     }
     fprintf(stderr,
-            "kaze: unknown target '%s' (supported: native, arm64_apple, arm64, amd64_sysv, amd64_apple, rv64)\n",
+            "kaze: unknown target '%s' (supported: native, wasm32, arm64_apple, arm64, amd64_sysv, amd64_apple, rv64)\n",
             target);
     return 0;
 }
@@ -3574,6 +3785,12 @@ static int cmd_run(int argc, char **argv) {
         vec_free(&rest);
         return KAZE_EXIT_USAGE;
     }
+    if (is_wasm_target(&opts)) {
+        fprintf(stderr, "kaze: run --target=wasm32 is not supported; "
+                        "use 'kaze build --target=wasm32' and a WASI runner\n");
+        vec_free(&rest);
+        return KAZE_EXIT_USAGE;
+    }
     if (opts.backend != NULL && strcmp(opts.backend, "native") == 0) {
         rc = run_native_tool("run", source, &rest, &opts, NULL);
         vec_free(&rest);
@@ -3643,6 +3860,11 @@ static int cmd_build(int argc, char **argv) {
         return KAZE_EXIT_USAGE;
     }
     output = opts.output ? xstrdup(opts.output) : default_output_name(source);
+    if (opts.output == NULL && is_wasm_target(&opts)) {
+        char *with_ext = xasprintf("%s.wasm", output);
+        free(output);
+        output = with_ext;
+    }
     {
         char *dir = path_dirname(output);
         if (mkdir_p(dir) != 0) {
@@ -3921,7 +4143,20 @@ static int cmd_init(int argc, char **argv) {
     }
     path = path_join(root, "kaze.toml");
     {
-        char *body = xasprintf("[package]\nname = \"%s\"\nversion = \"0.1.0\"\nentry = \"src/main.kaze\"\n", name);
+        char *body = xasprintf(
+            "[package]\n"
+            "name = \"%s\"\n"
+            "version = \"0.1.0\"\n"
+            "entry = \"src/main.kaze\"\n"
+            "\n"
+            "[dependencies]\n"
+            "\n"
+            "[capabilities]\n"
+            "allow = []\n"
+            "\n"
+            "[target]\n"
+            "backend = \"c99\"\n",
+            name);
         if (write_file_raw(path, body, strlen(body), 0644) != 0) {
             fprintf(stderr, "kaze init: cannot write %s\n", path);
             free(body); free(path); free(cwd); free(root); free(src); free(tests);
@@ -3970,49 +4205,339 @@ static int cmd_init(int argc, char **argv) {
     return KAZE_EXIT_OK;
 }
 
-static int cmd_pkg(int argc, char **argv) {
-    if (argc < 1) {
-        fputs("usage: kaze pkg <init|verify|add|lock>\n", stderr);
-        return KAZE_EXIT_USAGE;
-    }
-    if (strcmp(argv[0], "init") == 0) return cmd_init(argc - 1, argv + 1);
-    if (strcmp(argv[0], "verify") == 0) {
-        FILE *fp;
-        char line[1024];
-        char entry[PATH_MAX] = "";
-        if (!is_regular("kaze.toml")) {
-            fputs("kaze pkg verify: no kaze.toml in this directory\n", stderr);
-            return KAZE_EXIT_USAGE;
-        }
-        fp = fopen("kaze.toml", "r");
-        if (fp == NULL) return KAZE_EXIT_USAGE;
-        while (fgets(line, sizeof line, fp) != NULL) {
-            char *eq = strchr(line, '=');
-            if (eq == NULL) continue;
-            if (strncmp(line, "entry", 5) == 0) {
-                char *q1 = strchr(eq, '"');
-                char *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
-                if (q1 && q2 && (size_t)(q2 - q1 - 1) < sizeof entry) {
-                    memcpy(entry, q1 + 1, (size_t)(q2 - q1 - 1));
-                    entry[q2 - q1 - 1] = 0;
+/* Read the value of `key` inside `[section]` from a kaze.toml text. Returns 1
+ * when found. The quoted string value is copied into out without quotes. */
+static int toml_section_string(const char *text, const char *section, const char *key,
+                               char *out, size_t cap) {
+    const char *p = text;
+    int in_section = 0;
+    size_t klen = strlen(key);
+    if (cap > 0) out[0] = 0;
+    while (p != NULL && *p != 0) {
+        const char *e = strchr(p, '\n');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        size_t i = 0;
+        while (i < len && (p[i] == ' ' || p[i] == '\t' || p[i] == '\r')) i++;
+        if (i < len && p[i] == '[') {
+            size_t j = i + 1;
+            while (j < len && p[j] != ']') j++;
+            in_section = (j - i - 1 == strlen(section) && strncmp(p + i + 1, section, j - i - 1) == 0);
+        } else if (in_section && len - i >= klen && strncmp(p + i, key, klen) == 0) {
+            size_t j = i + klen;
+            while (j < len && (p[j] == ' ' || p[j] == '\t')) j++;
+            if (j < len && p[j] == '=') {
+                const char *q1;
+                const char *q2;
+                j++;
+                while (j < len && (p[j] == ' ' || p[j] == '\t')) j++;
+                q1 = p + j;
+                if (q1 < p + len && *q1 == '"') {
+                    q2 = memchr(q1 + 1, '"', (size_t)((p + len) - (q1 + 1)));
+                    if (q2 != NULL) {
+                        size_t n = (size_t)(q2 - q1 - 1);
+                        if (n >= cap) n = cap - 1;
+                        memcpy(out, q1 + 1, n);
+                        out[n] = 0;
+                        return 1;
+                    }
                 }
             }
         }
-        fclose(fp);
-        if (entry[0] == 0) {
-            fputs("kaze pkg verify: kaze.toml has no entry\n", stderr);
-            return KAZE_EXIT_USAGE;
+        if (e == NULL) break;
+        p = e + 1;
+    }
+    return 0;
+}
+
+/* Run compiler mode `pkg` with manifest path and subcommand ("lock"/"verify").
+ * The compiler reads the manifest (setting source_path()), scans the module
+ * closure, digests every file and audits capabilities. */
+static int pkg_delegate(const char *manifest, const char *sub, Buf *out) {
+    char *av[5];
+    av[0] = (char *)"kaze";
+    av[1] = (char *)"pkg";
+    av[2] = (char *)manifest;
+    av[3] = (char *)sub;
+    av[4] = NULL;
+    buf_init(out);
+    return run_compiler(av, out);
+}
+
+/* Resolve the manifest path from pkg arguments: `--manifest <path>` or a bare
+ * trailing path that names a kaze.toml. Default is ./kaze.toml. */
+static int pkg_manifest_arg(int argc, char **argv, int *used, char *out, size_t cap) {
+    int i;
+    snprintf(out, cap, "kaze.toml");
+    for (i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--manifest") == 0 && i + 1 < argc) {
+            snprintf(out, cap, "%s", argv[i + 1]);
+            *used = i + 2;
+            return 0;
         }
-        if (!is_regular(entry)) {
-            fprintf(stderr, "kaze pkg verify: entry %s does not exist\n", entry);
+        if (strncmp(argv[i], "--manifest=", 11) == 0) {
+            snprintf(out, cap, "%s", argv[i] + 11);
+            *used = i + 1;
+            return 0;
+        }
+    }
+    *used = 0;
+    return 0;
+}
+
+static int pkg_manifest_root(const char *manifest, char *out, size_t cap) {
+    char *dir = path_dirname(manifest);
+    snprintf(out, cap, "%s", dir);
+    free(dir);
+    return 0;
+}
+
+/* `kaze pkg add <name> <path>` -- strictly local: a dependency that names a
+ * URL/registry is refused (no network path exists). Appends or replaces
+ * `name = { path = "..." }` under [dependencies]. */
+static int pkg_add(int argc, char **argv, const char *manifest) {
+    const char *name = NULL;
+    const char *dep = NULL;
+    int i;
+    char root[PATH_MAX];
+    Buf src;
+    Buf out;
+    char full[PATH_MAX];
+    char entry_line[2048];
+    int replaced = 0;
+    int in_deps = 0;
+    int saw_deps = 0;
+    const char *p;
+    for (i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--manifest") == 0 && i + 1 < argc) { i++; continue; }
+        if (strncmp(argv[i], "--manifest=", 11) == 0) continue;
+        if (strcmp(argv[i], "--path") == 0 && i + 1 < argc) { dep = argv[++i]; continue; }
+        if (strncmp(argv[i], "--path=", 7) == 0) { dep = argv[i] + 7; continue; }
+        if (strcmp(argv[i], "--url") == 0 && i + 1 < argc) {
+            fprintf(stderr, "E_KAZE_PKG_UNVERIFIED: dependency '%s' needs ambient network access (%s); kaze pkg is offline-only\n",
+                    name ? name : "?", argv[i + 1]);
             return KAZE_EXIT_DIAG;
         }
-        printf("kaze pkg verify: %s\n", entry);
-        return KAZE_EXIT_OK;
+        if (argv[i][0] == '-') continue;
+        if (name == NULL) name = argv[i];
+        else if (dep == NULL) dep = argv[i];
+        else {
+            fprintf(stderr, "kaze pkg add: unexpected argument %s\n", argv[i]);
+            return KAZE_EXIT_USAGE;
+        }
     }
-    if (strcmp(argv[0], "add") == 0 || strcmp(argv[0], "lock") == 0) {
-        fputs("kaze pkg: registry support is planned for Phase 20; kaze.toml is already authoritative\n", stderr);
+    if (name == NULL || dep == NULL) {
+        fputs("usage: kaze pkg add <name> <path> [--manifest kaze.toml]\n", stderr);
         return KAZE_EXIT_USAGE;
+    }
+    if (strstr(dep, "://") != NULL || strncmp(dep, "git+", 4) == 0 || strncmp(dep, "registry:", 9) == 0) {
+        fprintf(stderr, "E_KAZE_PKG_UNVERIFIED: dependency '%s' needs ambient network access (%s); kaze pkg is offline-only\n",
+                name, dep);
+        return KAZE_EXIT_DIAG;
+    }
+    if (!is_regular(manifest)) {
+        fprintf(stderr, "kaze pkg add: no manifest at %s\n", manifest);
+        return KAZE_EXIT_USAGE;
+    }
+    pkg_manifest_root(manifest, root, sizeof root);
+    snprintf(full, sizeof full, "%s/%s", root, dep);
+    if (!path_exists(full)) {
+        fprintf(stderr, "E_KAZE_PKG_UNVERIFIED: dependency path missing for '%s': %s\n", name, dep);
+        return KAZE_EXIT_DIAG;
+    }
+    buf_init(&src);
+    if (read_file(manifest, &src) != 0) {
+        buf_free(&src);
+        fprintf(stderr, "kaze pkg add: cannot read %s\n", manifest);
+        return KAZE_EXIT_USAGE;
+    }
+    snprintf(entry_line, sizeof entry_line, "%s = { path = \"%s\" }\n", name, dep);
+    buf_init(&out);
+    p = src.data;
+    while (p != NULL && (size_t)(p - src.data) < src.len) {
+        const char *e = strchr(p, '\n');
+        size_t len = e ? (size_t)(e - p + 1) : (src.len - (size_t)(p - src.data));
+        const char *q = p;
+        size_t j = 0;
+        while (j < len && (p[j] == ' ' || p[j] == '\t')) j++;
+        if (j < len && p[j] == '[') {
+            size_t k = j + 1;
+            while (k < len && p[k] != ']' && p[k] != '\n') k++;
+            in_deps = (k - j == 13 && strncmp(p + j, "[dependencies", 13) == 0 && k < len && p[k] == ']');
+            saw_deps = saw_deps || in_deps;
+        } else if (in_deps) {
+            size_t nlen = strlen(name);
+            if (j + nlen <= len && strncmp(p + j, name, nlen) == 0) {
+                size_t k = j + nlen;
+                while (k < len && (p[k] == ' ' || p[k] == '\t')) k++;
+                if (k < len && p[k] == '=') {
+                    buf_appends(&out, entry_line);
+                    replaced = 1;
+                    p = e ? e + 1 : p + len;
+                    continue;
+                }
+            }
+        }
+        buf_append(&out, q, len);
+        /* Insert the new entry right after the [dependencies] header line. */
+        if (in_deps && !replaced && j < len && p[j] == '[') {
+            if (out.len == 0 || out.data[out.len - 1] != '\n') buf_appendc(&out, '\n');
+            buf_appends(&out, entry_line);
+            replaced = 1;
+        }
+        p = e ? e + 1 : p + len;
+    }
+    if (!replaced) {
+        if (!saw_deps) buf_appends(&out, "\n[dependencies]\n");
+        buf_appends(&out, entry_line);
+    }
+    if (write_file_raw(manifest, out.data ? out.data : "", out.len, 0644) != 0) {
+        fprintf(stderr, "kaze pkg add: cannot write %s\n", manifest);
+        buf_free(&src);
+        buf_free(&out);
+        return KAZE_EXIT_USAGE;
+    }
+    buf_free(&src);
+    buf_free(&out);
+    printf("kaze pkg add: dependency '%s' -> %s (run 'kaze pkg lock' to pin its digest)\n", name, dep);
+    return KAZE_EXIT_OK;
+}
+
+static int cmd_pkg_build(int argc, char **argv, const char *manifest) {
+    char root[PATH_MAX];
+    char entry[1024];
+    char target_name[256];
+    char target_backend[128];
+    char target_output[1024];
+    Buf text;
+    Buf ver;
+    int rc;
+    int i;
+    int used = 0;
+    StrVec bargs;
+    char entry_path[PATH_MAX];
+    char out_path[PATH_MAX];
+    char *av[3];
+    int escaped = 0;
+
+    if (!is_regular(manifest)) {
+        fprintf(stderr, "kaze pkg build: no kaze.toml at %s\n", manifest);
+        return KAZE_EXIT_USAGE;
+    }
+    buf_init(&text);
+    if (read_file(manifest, &text) != 0) {
+        buf_free(&text);
+        fprintf(stderr, "kaze pkg build: cannot read %s\n", manifest);
+        return KAZE_EXIT_USAGE;
+    }
+    buf_appendc(&text, '\0');
+    if (!toml_section_string(text.data, "package", "entry", entry, sizeof entry) || entry[0] == 0) {
+        fputs("E_KAZE_PKG_UNVERIFIED: kaze.toml [package] is missing entry\n", stderr);
+        buf_free(&text);
+        return KAZE_EXIT_DIAG;
+    }
+    toml_section_string(text.data, "package", "name", target_name, sizeof target_name);
+    target_backend[0] = 0;
+    target_output[0] = 0;
+    toml_section_string(text.data, "target", "backend", target_backend, sizeof target_backend);
+    toml_section_string(text.data, "target", "output", target_output, sizeof target_output);
+    buf_free(&text);
+
+    rc = pkg_delegate(manifest, "verify", &ver);
+    if (rc != 0) {
+        if (ver.len > 0) fwrite(ver.data, 1, ver.len, stderr);
+        buf_free(&ver);
+        return rc;
+    }
+    buf_free(&ver);
+
+    pkg_manifest_root(manifest, root, sizeof root);
+    snprintf(entry_path, sizeof entry_path, "%s/%s", root, entry);
+    if (!is_regular(entry_path)) {
+        fprintf(stderr, "kaze pkg build: entry %s does not exist\n", entry_path);
+        return KAZE_EXIT_DIAG;
+    }
+    /* Build argument vector: source first, manifest defaults, then explicit
+     * user options so an explicit -o/--release wins. */
+    vec_init(&bargs);
+    svec_push(&bargs, entry_path);
+    for (i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--manifest") == 0 && i + 1 < argc) { i++; used = i; continue; }
+        if (strncmp(argv[i], "--manifest=", 11) == 0) { used = i; continue; }
+    }
+    if (target_backend[0] != 0 && strcmp(target_backend, "c99") != 0) {
+        svec_push(&bargs, xasprintf("--backend=%s", target_backend));
+    }
+    if (target_output[0] != 0) {
+        if (target_output[0] == '/') snprintf(out_path, sizeof out_path, "%s", target_output);
+        else snprintf(out_path, sizeof out_path, "%s/%s", root, target_output);
+        svec_push(&bargs, (char *)"-o");
+        svec_push(&bargs, xstrdup(out_path));
+        escaped = 1;
+    } else if (target_name[0] != 0) {
+        snprintf(out_path, sizeof out_path, "%s/%s", root, target_name);
+        svec_push(&bargs, (char *)"-o");
+        svec_push(&bargs, xstrdup(out_path));
+        escaped = 1;
+    }
+    for (i = 0; i < argc; i++) {
+        if (i == used) continue;
+        if (strcmp(argv[i], "--manifest") == 0 && i + 1 < argc) { i++; continue; }
+        if (strncmp(argv[i], "--manifest=", 11) == 0) continue;
+        svec_push(&bargs, argv[i]);
+    }
+    {
+        int n = (int)bargs.len;
+        char **bargv = (char **)xmalloc(((size_t)n + 1) * sizeof *bargv);
+        for (i = 0; i < n; i++) bargv[i] = bargs.items[i];
+        bargv[n] = NULL;
+        rc = cmd_build(n, bargv);
+        free(bargv);
+    }
+    vec_free(&bargs);
+    (void)av; (void)escaped;
+    return rc;
+}
+
+static int cmd_pkg(int argc, char **argv) {
+    char manifest[PATH_MAX];
+    int used = 0;
+    if (argc < 1) {
+        fputs("usage: kaze pkg <init|add|lock|verify|build>\n", stderr);
+        return KAZE_EXIT_USAGE;
+    }
+    if (strcmp(argv[0], "init") == 0) return cmd_init(argc - 1, argv + 1);
+    pkg_manifest_arg(argc - 1, argv + 1, &used, manifest, sizeof manifest);
+    (void)used;
+    if (strcmp(argv[0], "verify") == 0 || strcmp(argv[0], "lock") == 0) {
+        Buf out;
+        int rc;
+        if (!is_regular(manifest)) {
+            fprintf(stderr, "kaze pkg %s: no kaze.toml at %s\n", argv[0], manifest);
+            return KAZE_EXIT_USAGE;
+        }
+        rc = pkg_delegate(manifest, argv[0], &out);
+        if (strcmp(argv[0], "lock") == 0 && rc == 0) {
+            char root[PATH_MAX];
+            char lock_path[PATH_MAX];
+            pkg_manifest_root(manifest, root, sizeof root);
+            snprintf(lock_path, sizeof lock_path, "%s/kaze.lock", root);
+            if (write_file_raw(lock_path, out.data ? out.data : "", out.len, 0644) != 0) {
+                fprintf(stderr, "kaze pkg lock: cannot write %s\n", lock_path);
+                buf_free(&out);
+                return KAZE_EXIT_USAGE;
+            }
+            printf("kaze pkg lock: wrote %s (%lu bytes)\n", lock_path, (unsigned long)out.len);
+        } else if (out.len > 0) {
+            fwrite(out.data, 1, out.len, stdout);
+        }
+        buf_free(&out);
+        return rc;
+    }
+    if (strcmp(argv[0], "add") == 0) {
+        return pkg_add(argc - 1, argv + 1, manifest);
+    }
+    if (strcmp(argv[0], "build") == 0) {
+        return cmd_pkg_build(argc - 1, argv + 1, manifest);
     }
     fprintf(stderr, "kaze pkg: unknown subcommand %s\n", argv[0]);
     return KAZE_EXIT_USAGE;
@@ -4690,20 +5215,947 @@ static int more_input(int ms) {
     return poll(&pfd, 1, ms) > 0;
 }
 
+/* ------------------------------------------------------------------ */
+/* Debug Adapter Protocol (Phase 20)                                   */
+/*                                                                     */
+/* `kaze lsp --dap` speaks DAP on stdin/stdout and drives lldb-dap for */
+/* the compiled C99 debug binary. The pure-Kaze engine              */
+/* (compiler/dap.kaze) produces the `#line` debug C and translates    */
+/* telemetry expressions; this host owns the pipes, the launch        */
+/* translation, seq remapping and the `kaze/telemetry` aggregation.   */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    int internal_seq;
+    char client_seq[64];
+} DapSeq;
+
+typedef struct {
+    int in_fd;
+    int out_fd;
+    pid_t pid;
+    Buf in_buf;
+    int next_seq;
+    DapSeq map[4096];
+    int nmap;
+    Buf pending;   /* frames read while serving a synchronous telemetry request */
+    int child_eof;
+} DapConn;
+
+static int dap_json_string_span(const char *json, const char *key,
+                                size_t *start, size_t *len, size_t from);
+static char *dap_str_replace(const char *src, size_t start, size_t len, const char *repl);
+
+/* Find `"key"` at any depth (first match at or after `from`) and report the
+ * span of its value including quotes for strings. */
+static int dap_json_span_from(const char *json, const char *key, size_t *start,
+                              size_t *len, size_t from) {
+    size_t klen = strlen(key);
+    const char *p = json + from;
+    while ((p = strchr(p, '"')) != NULL) {
+        const char *q = p + 1;
+        while (*q != 0 && *q != '"') {
+            if (*q == '\\' && q[1] != 0) q++;
+            q++;
+        }
+        if (*q != '"') return 0;
+        if ((size_t)(q - p - 1) == klen && strncmp(p + 1, key, klen) == 0) {
+            const char *v = q + 1;
+            while (*v == ' ' || *v == '\t' || *v == '\r' || *v == '\n') v++;
+            if (*v == ':') {
+                v++;
+                while (*v == ' ' || *v == '\t' || *v == '\r' || *v == '\n') v++;
+                if (*v == '"') {
+                    const char *e = v + 1;
+                    while (*e != 0 && *e != '"') {
+                        if (*e == '\\' && e[1] != 0) e++;
+                        e++;
+                    }
+                    if (*e != '"') return 0;
+                    *start = (size_t)(v - json);
+                    *len = (size_t)(e - v + 1);
+                    return 1;
+                }
+                {
+                    const char *e = v;
+                    while (*e != 0 && *e != ',' && *e != '}' && *e != ']' &&
+                           *e != ' ' && *e != '\r' && *e != '\n' && *e != '\t') e++;
+                    if (e == v) return 0;
+                    *start = (size_t)(v - json);
+                    *len = (size_t)(e - v);
+                    return 1;
+                }
+            }
+        }
+        p = q + 1;
+    }
+    return 0;
+}
+
+static int dap_json_string_span(const char *json, const char *key,
+                                size_t *start, size_t *len, size_t from) {
+    if (!dap_json_span_from(json, key, start, len, from)) return 0;
+    return json[*start] == '"';
+}
+
+/* Find "key" only at the top level of the JSON object (depth 1), skipping
+ * strings and nested objects/arrays. lldb-dap emits keys alphabetically, so the
+ * body object precedes the top-level type/seq keys and a naive scan would
+ * match a nested "type" inside the body first. */
+static int dap_json_top_span(const char *json, const char *key, size_t *start,
+                             size_t *len) {
+    size_t klen = strlen(key);
+    const char *p = json;
+    int depth = 0;
+    while (*p != 0) {
+        char c = *p;
+        if (c == '"') {
+            const char *q = p + 1;
+            while (*q != 0 && *q != '"') {
+                if (*q == '\\' && q[1] != 0) q++;
+                q++;
+            }
+            if (*q != '"') return 0;
+            if (depth == 1 && (size_t)(q - p - 1) == klen && strncmp(p + 1, key, klen) == 0) {
+                const char *v = q + 1;
+                while (*v == ' ' || *v == '\t' || *v == '\r' || *v == '\n') v++;
+                if (*v == ':') {
+                    v++;
+                    while (*v == ' ' || *v == '\t' || *v == '\r' || *v == '\n') v++;
+                    if (*v == '"') {
+                        const char *e = v + 1;
+                        while (*e != 0 && *e != '"') {
+                            if (*e == '\\' && e[1] != 0) e++;
+                            e++;
+                        }
+                        if (*e != '"') return 0;
+                        *start = (size_t)(v - json);
+                        *len = (size_t)(e - v + 1);
+                        return 1;
+                    }
+                    {
+                        const char *e = v;
+                        while (*e != 0 && *e != ',' && *e != '}' && *e != ']' &&
+                               *e != ' ' && *e != '\r' && *e != '\n' && *e != '\t') e++;
+                        if (e == v) return 0;
+                        *start = (size_t)(v - json);
+                        *len = (size_t)(e - v);
+                        return 1;
+                    }
+                }
+                return 0;
+            }
+            p = q + 1;
+            continue;
+        }
+        if (c == '{' || c == '[') depth++;
+        else if (c == '}' || c == ']') depth--;
+        p++;
+    }
+    return 0;
+}
+
+static char *dap_str_replace(const char *src, size_t start, size_t len, const char *repl) {
+    size_t slen = strlen(src);
+    size_t rlen = strlen(repl);
+    size_t outlen = slen - len + rlen;
+    char *out = (char *)xmalloc(outlen + 1);
+    memcpy(out, src, start);
+    memcpy(out + start, repl, rlen);
+    memcpy(out + start + rlen, src + start + len, slen - start - len + 1);
+    return out;
+}
+
+/* Unescape a JSON string value span (including quotes) into out. */
+static void dap_json_unquote(const char *span, size_t len, char *out, size_t cap) {
+    size_t i = 0, o = 0;
+    if (len >= 2 && span[0] == '"') {
+        i = 1;
+        if (len >= 2 && span[len - 1] == '"') len -= 1;
+    }
+    while (i < len && o + 1 < cap) {
+        char c = span[i++];
+        if (c == '\\' && i < len) {
+            char e = span[i++];
+            if (e == 'n') c = '\n';
+            else if (e == 'r') c = '\r';
+            else if (e == 't') c = '\t';
+            else c = e;
+        }
+        out[o++] = c;
+    }
+    out[o] = 0;
+}
+
+static int dap_abs_path(const char *path, char *out, size_t cap) {
+    if (path[0] == '/') {
+        snprintf(out, cap, "%s", path);
+        return 0;
+    }
+    {
+        char *cwd = getcwd(NULL, 0);
+        if (cwd == NULL) cwd = xstrdup(".");
+        snprintf(out, cap, "%s/%s", cwd, path);
+        free(cwd);
+    }
+    return 0;
+}
+
+static int dap_write_frame(int fd, const char *body, size_t len) {
+    char hdr[64];
+    int n = snprintf(hdr, sizeof hdr, "Content-Length: %lu\r\n\r\n", (unsigned long)len);
+    if (n <= 0) return -1;
+    if (write_fd_all(fd, hdr, (size_t)n) != 0) return -1;
+    return write_fd_all(fd, body, len);
+}
+
+/* Read one frame from the connection, waiting up to timeout_ms (0 = block).
+ * Returns 1 when a frame is in out (caller frees), 0 on timeout, -1 on EOF. */
+static int dap_read_frame(DapConn *c, char **out, size_t *out_len, int timeout_ms) {
+    for (;;) {
+        char *hdr_end = NULL;
+        long cl = -1;
+        {
+            size_t i;
+            for (i = 0; i + 3 < c->in_buf.len; i++) {
+                if (memcmp(c->in_buf.data + i, "\r\n\r\n", 4) == 0) {
+                    hdr_end = c->in_buf.data + i;
+                    break;
+                }
+            }
+            if (hdr_end == NULL) {
+                for (i = 0; i + 1 < c->in_buf.len; i++) {
+                    if (c->in_buf.data[i] == '\n' && c->in_buf.data[i + 1] == '\n') {
+                        hdr_end = c->in_buf.data + i;
+                        break;
+                    }
+                }
+            }
+        }
+        if (hdr_end != NULL) {
+            const char *p = c->in_buf.data;
+            size_t body_off;
+            char hdr[1024];
+            size_t hlen;
+            const char *q = hdr_end;
+            while (q > c->in_buf.data && (q[-1] == '\n' || q[-1] == '\r')) q--;
+            hlen = (size_t)(q - c->in_buf.data);
+            if (hlen >= sizeof hdr) hlen = sizeof hdr - 1;
+            memcpy(hdr, p, hlen);
+            hdr[hlen] = 0;
+            {
+                size_t hi;
+                for (hi = 0; hi + 15 < hlen; hi++) {
+                    if (strncasecmp(hdr + hi, "Content-Length:", 15) == 0) {
+                        cl = strtol(hdr + hi + 15, NULL, 10);
+                        break;
+                    }
+                }
+            }
+            body_off = (size_t)((hdr_end - c->in_buf.data) + 4);
+            if (cl >= 0 && c->in_buf.len >= body_off + (size_t)cl) {
+                char *body = (char *)xmalloc((size_t)cl + 1);
+                memcpy(body, c->in_buf.data + body_off, (size_t)cl);
+                body[cl] = 0;
+                {
+                    size_t remaining = c->in_buf.len - (body_off + (size_t)cl);
+                    memmove(c->in_buf.data, c->in_buf.data + body_off + (size_t)cl, remaining);
+                    c->in_buf.len = remaining;
+                }
+                *out = body;
+                *out_len = (size_t)cl;
+                return 1;
+            }
+        }
+        if (c->child_eof) return -1;
+        {
+            struct pollfd pfd;
+            int pr;
+            char chunk[65536];
+            ssize_t n;
+            pfd.fd = c->out_fd;
+            pfd.events = POLLIN;
+            pfd.revents = 0;
+            pr = poll(&pfd, 1, timeout_ms < 0 ? -1 : timeout_ms);
+            if (pr == 0) return 0;
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                return -1;
+            }
+            n = read(c->out_fd, chunk, sizeof chunk);
+            if (n <= 0) {
+                c->child_eof = 1;
+                return -1;
+            }
+            buf_append(&c->in_buf, chunk, (size_t)n);
+        }
+    }
+}
+
+/* Rewrite the outgoing client request: replace `seq` with an internal number
+ * and remember the client's original token for the response mapping. */
+static char *dap_rewrite_request(DapConn *c, const char *json, int *internal_out) {
+    size_t s = 0, l = 0;
+    int internal = ++c->next_seq;
+    char *rewritten;
+    if (!dap_json_top_span(json, "seq", &s, &l)) {
+        if (internal_out) *internal_out = 0;
+        return xstrdup(json);
+    }
+    if (c->nmap < (int)(sizeof c->map / sizeof c->map[0])) {
+        char tmp[64];
+        size_t cl = l < sizeof tmp - 1 ? l : sizeof tmp - 1;
+        memcpy(tmp, json + s, cl);
+        tmp[cl] = 0;
+        c->map[c->nmap].internal_seq = internal;
+        snprintf(c->map[c->nmap].client_seq, sizeof c->map[0].client_seq, "%s", tmp);
+        c->nmap++;
+    }
+    {
+        char num[32];
+        snprintf(num, sizeof num, "%d", internal);
+        rewritten = dap_str_replace(json, s, l, num);
+    }
+    if (internal_out) *internal_out = internal;
+    return rewritten;
+}
+
+/* Rewrite a child-originated message before it goes to the client: response
+ * request_seq through the map, and assign a fresh outgoing seq. */
+static char *dap_rewrite_child(DapConn *c, const char *json) {
+    char *cur = xstrdup(json);
+    size_t s = 0, l = 0;
+    if (dap_json_top_span(cur, "request_seq", &s, &l)) {
+        long want = strtol(cur + s, NULL, 10);
+        int k;
+        for (k = 0; k < c->nmap; k++) {
+            if (c->map[k].internal_seq == (int)want) {
+                char *next = dap_str_replace(cur, s, l, c->map[k].client_seq);
+                free(cur);
+                cur = next;
+                break;
+            }
+        }
+    }
+    s = 0; l = 0;
+    if (dap_json_top_span(cur, "seq", &s, &l)) {
+        char num[32];
+        snprintf(num, sizeof num, "%d", ++c->next_seq);
+        {
+            char *next = dap_str_replace(cur, s, l, num);
+            free(cur);
+            cur = next;
+        }
+    }
+    return cur;
+}
+
+static int dap_conn_spawn(DapConn *c, const char *adapter, char *const argv[]) {
+    int to_child[2];
+    int from_child[2];
+    pid_t pid;
+    memset(c, 0, sizeof *c);
+    c->in_fd = -1;
+    c->out_fd = -1;
+    buf_init(&c->in_buf);
+    buf_init(&c->pending);
+    if (pipe(to_child) != 0) return -1;
+    if (pipe(from_child) != 0) {
+        close(to_child[0]); close(to_child[1]);
+        return -1;
+    }
+    fflush(NULL);
+    pid = fork();
+    if (pid < 0) {
+        close(to_child[0]); close(to_child[1]);
+        close(from_child[0]); close(from_child[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        close(to_child[1]);
+        close(from_child[0]);
+        if (dup2(to_child[0], STDIN_FILENO) < 0) _exit(127);
+        if (dup2(from_child[1], STDOUT_FILENO) < 0) _exit(127);
+        close(to_child[0]);
+        close(from_child[1]);
+        execvp(adapter, argv);
+        _exit(127);
+    }
+    close(to_child[0]);
+    close(from_child[1]);
+    c->in_fd = to_child[1];
+    c->out_fd = from_child[0];
+    c->pid = pid;
+    return 0;
+}
+
+static int dap_send_child(DapConn *c, const char *body, size_t len) {
+    return dap_write_frame(c->in_fd, body, len);
+}
+
+static void dap_send_client_raw(const char *body, size_t len) {
+    (void)dap_write_frame(STDOUT_FILENO, body, len);
+}
+
+static void dap_send_client_json(const char *body) {
+    dap_send_client_raw(body, strlen(body));
+}
+
+static void dap_send_error(const char *client_id, const char *message) {
+    Buf b;
+    buf_init(&b);
+    buf_appends(&b, "{\"type\":\"response\",\"success\":false,\"command\":\"\",\"request_seq\":");
+    buf_appends(&b, client_id);
+    buf_appends(&b, ",\"message\":");
+    buf_append_json_str(&b, message, strlen(message));
+    buf_appends(&b, "}");
+    dap_send_client_json(b.data);
+    buf_free(&b);
+}
+
+static const char *dap_find_adapter(void) {
+    const char *env = getenv("KAZE_LLDB_DAP");
+    static const char *const candidates[] = {
+        "/Applications/Xcode.app/Contents/Developer/usr/bin/lldb-dap",
+        "/usr/bin/lldb-dap",
+        "/opt/homebrew/opt/llvm/bin/lldb-dap",
+        "/usr/local/opt/llvm/bin/lldb-dap",
+        NULL
+    };
+    int i;
+    if (env != NULL && env[0] != 0) return env;
+    for (i = 0; candidates[i] != NULL; i++) {
+        if (access(candidates[i], X_OK) == 0) return candidates[i];
+    }
+    return "lldb-dap";
+}
+
+/* Ask the pure-Kaze engine (compiler/dap.kaze) to insert debug `#line`
+ * anchors and the telemetry helpers into the emitted C. */
+static int dap_debug_source_c(const char *source, const char *src_abs, const char *tmpdir, char **c_path_out) {
+    Buf emitted;
+    char *c_path;
+    char *dap_av[5];
+    Buf out;
+    int rc;
+    if (compiler_emit_c(source, &emitted) != 0) {
+        buf_free(&emitted);
+        return -1;
+    }
+    c_path = xasprintf("%s/kaze-dbg-%ld.c", tmpdir, (long)getpid());
+    if (write_tracked(c_path, emitted.data, emitted.len, 0644) != 0) {
+        buf_free(&emitted);
+        free(c_path);
+        return -1;
+    }
+    buf_free(&emitted);
+    setenv("KAZE_DAP_SOURCE", src_abs, 1);
+    dap_av[0] = (char *)"kaze";
+    dap_av[1] = (char *)"dap";
+    dap_av[2] = c_path;
+    dap_av[3] = (char *)"debug-c";
+    dap_av[4] = NULL;
+    buf_init(&out);
+    rc = run_compiler(dap_av, &out);
+    unsetenv("KAZE_DAP_SOURCE");
+    if (rc != 0 || out.len == 0 || strstr(out.data ? out.data : "", "#line") == NULL) {
+        buf_free(&out);
+        free(c_path);
+        return -1;
+    }
+    {
+        char *tagged = xasprintf("%s/kaze-dbg-%ld-tagged.c", tmpdir, (long)getpid());
+        Buf tmp;
+        buf_init(&tmp);
+        if (read_file(c_path, &tmp) != 0) {
+            buf_free(&out);
+            buf_free(&tmp);
+            free(c_path);
+            return -1;
+        }
+        if (write_tracked(tagged, out.data, out.len, 0644) != 0) {
+            buf_free(&out);
+            buf_free(&tmp);
+            free(c_path);
+            free(tagged);
+            return -1;
+        }
+        buf_free(&tmp);
+        buf_free(&out);
+        /* Keep the tagged translation unit; remove the intermediate. */
+        unlink(c_path);
+        free(c_path);
+        *c_path_out = tagged;
+    }
+    return 0;
+}
+
+/* Build the debug executable for the launch request. Returns 0 on success. */
+static int dap_build_binary(const char *source, const char *src_abs, const char *tmpdir,
+                            char **bin_out, char *err, size_t err_cap) {
+    char *tagged = NULL;
+    char *bin;
+    BuildOpts opts;
+    Features features;
+    StrVec inputs;
+    Buf c;
+    int rc;
+    if (dap_debug_source_c(source, src_abs, tmpdir, &tagged) != 0) {
+        snprintf(err, err_cap, "kaze-dap: could not prepare debug C for %s", source);
+        return -1;
+    }
+    bin = xasprintf("%s/kaze-dbg-bin", tmpdir);
+    buf_init(&c);
+    if (read_file(tagged, &c) != 0) {
+        snprintf(err, err_cap, "kaze-dap: cannot read %s", tagged);
+        buf_free(&c);
+        free(tagged);
+        free(bin);
+        return -1;
+    }
+    detect_features(c.data, &features);
+    buf_free(&c);
+    build_opts_init(&opts);
+    opts.debug = 1;
+    vec_init(&inputs);
+    argv_push(&inputs, tagged);
+    rc = link_program_inputs(&inputs, tmpdir, NULL, &opts, &features, bin);
+    vec_free(&inputs);
+    if (rc != 0) {
+        snprintf(err, err_cap, "kaze-dap: C compiler failed to build the debug binary");
+        free(tagged);
+        free(bin);
+        return -1;
+    }
+    track_path(bin);
+    free(tagged);
+    *bin_out = bin;
+    return 0;
+}
+
+/* Translate a telemetry expression via compiler/dap.kaze `dap expr`. */
+static int dap_translate_expression(const char *expr, char *out, size_t cap) {
+    char expr_path[PATH_MAX];
+    char *av[5];
+    Buf b;
+    int fd;
+    int rc;
+    out[0] = 0;
+    snprintf(expr_path, sizeof expr_path, "%s/kaze-dap-expr-XXXXXX", temp_root());
+    fd = mkstemp(expr_path);
+    if (fd < 0) return 0;
+    if (write_fd_all(fd, expr, strlen(expr)) != 0 || close(fd) != 0) {
+        unlink(expr_path);
+        return 0;
+    }
+    av[0] = (char *)"kaze";
+    av[1] = (char *)"dap";
+    av[2] = expr_path;
+    av[3] = (char *)"expr";
+    av[4] = NULL;
+    buf_init(&b);
+    rc = run_compiler(av, &b);
+    unlink(expr_path);
+    if (rc == 0 && b.len > 0) {
+        size_t n = b.len;
+        const char *p = b.data;
+        while (n > 0 && (p[n - 1] == '\n' || p[n - 1] == '\r' || p[n - 1] == ' ')) n--;
+        if (n > 0 && n < cap) {
+            memcpy(out, p, n);
+            out[n] = 0;
+        }
+    }
+    buf_free(&b);
+    return out[0] != 0;
+}
+
+/* Send one evaluate request to lldb-dap and wait for its response while
+ * buffering any events for later delivery to the client. */
+static char *dap_sync_evaluate(DapConn *c, const char *expr, const char *frame_id, long *num_out) {
+    int internal = ++c->next_seq;
+    char *result = NULL;
+    {
+        Buf msg;
+        buf_init(&msg);
+        buf_appends(&msg, "{\"seq\":");
+        buf_appends(&msg, xasprintf("%d", internal));
+        buf_appends(&msg, ",\"type\":\"request\",\"command\":\"evaluate\",\"arguments\":{\"expression\":");
+        buf_append_json_str(&msg, expr, strlen(expr));
+        buf_appends(&msg, ",\"context\":\"repl\"");
+        if (frame_id != NULL && frame_id[0] != 0) {
+            buf_appends(&msg, ",\"frameId\":");
+            buf_appends(&msg, frame_id);
+        }
+        buf_appends(&msg, "}}");
+        if (dap_send_child(c, msg.data, msg.len) != 0) {
+            buf_free(&msg);
+            return NULL;
+        }
+        buf_free(&msg);
+    }
+    for (;;) {
+        char *frame = NULL;
+        size_t flen = 0;
+        int r = dap_read_frame(c, &frame, &flen, 10000);
+        if (r <= 0) {
+            free(frame);
+            break;
+        }
+        {
+            size_t s = 0, l = 0;
+            int is_resp = 0;
+            if (dap_json_top_span(frame, "type", &s, &l)) {
+                char t[16];
+                dap_json_unquote(frame + s, l, t, sizeof t);
+                is_resp = strcmp(t, "response") == 0;
+            }
+            if (is_resp && dap_json_top_span(frame, "request_seq", &s, &l)) {
+                long rs = strtol(frame + s, NULL, 10);
+                if (rs == internal) {
+                    if (dap_json_string_span(frame, "result", &s, &l, 0)) {
+                        char tmp[512];
+                        dap_json_unquote(frame + s, l, tmp, sizeof tmp);
+                        result = xstrdup(tmp);
+                        if (num_out != NULL) {
+                            char *eq = strrchr(result, '=');
+                            *num_out = eq ? strtol(eq + 1, NULL, 10) : strtol(result, NULL, 10);
+                        }
+                    }
+                    free(frame);
+                    break;
+                }
+            }
+            /* Buffer events / unrelated messages for the client loop. */
+            {
+                char hdr[64];
+                int n = snprintf(hdr, sizeof hdr, "Content-Length: %lu\r\n\r\n", (unsigned long)flen);
+                if (n > 0) {
+                    buf_append(&c->pending, hdr, (size_t)n);
+                    buf_append(&c->pending, frame, flen);
+                }
+            }
+            free(frame);
+        }
+    }
+    return result;
+}
+
+/* Handle a `kaze/telemetry` custom request: aggregate live arena and fiber
+ * measurements from the stopped frame. Returns 1 when handled. */
+static int dap_handle_telemetry(DapConn *c, const char *json) {
+    size_t s = 0, l = 0;
+    char client_seq[64] = "null";
+    long arena_used = 0, arena_cap = 0, fibers_live = 0, fibers_decl = 0, switches = 0;
+    char *r1, *r2, *r3, *r4, *r5;
+    if (!dap_json_top_span(json, "seq", &s, &l)) return 0;
+    {
+        size_t cl = l < sizeof client_seq - 1 ? l : sizeof client_seq - 1;
+        memcpy(client_seq, json + s, cl);
+        client_seq[cl] = 0;
+    }
+    {
+        size_t fs = 0, fl = 0;
+        char fid[64];
+        const char *frame_id = NULL;
+        if (dap_json_span_from(json, "frameId", &fs, &fl, 0) && fl < sizeof fid) {
+            memcpy(fid, json + fs, fl);
+            fid[fl] = 0;
+            frame_id = fid;
+        }
+    r1 = dap_sync_evaluate(c, "kz_dap_arena_used()", frame_id, &arena_used);
+        r2 = dap_sync_evaluate(c, "kz_dap_arena_capacity()", frame_id, &arena_cap);
+        r3 = dap_sync_evaluate(c, "kz_dap_fibers_live()", frame_id, &fibers_live);
+        r4 = dap_sync_evaluate(c, "kz_dap_fibers_declared()", frame_id, &fibers_decl);
+        r5 = dap_sync_evaluate(c, "kz_dap_switches()", frame_id, &switches);
+    }
+    free(r1); free(r2); free(r3); free(r4); free(r5);
+    {
+        Buf out;
+        buf_init(&out);
+        buf_appends(&out, "{\"type\":\"response\",\"success\":true,\"command\":\"kaze/telemetry\",\"request_seq\":");
+        buf_appends(&out, client_seq);
+        buf_appends(&out, ",\"body\":{");
+        buf_appends(&out, "\"arena_used\":");
+        buf_appends(&out, xasprintf("%ld", arena_used));
+        buf_appends(&out, ",\"arena_capacity\":");
+        buf_appends(&out, xasprintf("%ld", arena_cap));
+        buf_appends(&out, ",\"fibers_live\":");
+        buf_appends(&out, xasprintf("%ld", fibers_live));
+        buf_appends(&out, ",\"fibers_declared\":");
+        buf_appends(&out, xasprintf("%ld", fibers_decl));
+        buf_appends(&out, ",\"switches\":");
+        buf_appends(&out, xasprintf("%ld", switches));
+        buf_appends(&out, "}}");
+        dap_send_client_json(out.data);
+        buf_free(&out);
+    }
+    /* Flush buffered events as-is. */
+    if (c->pending.len > 0) {
+        dap_send_client_raw(c->pending.data, c->pending.len);
+        c->pending.len = 0;
+        c->pending.data[0] = 0;
+    }
+    return 1;
+}
+
+static int cmd_dap(void) {
+    DapConn c;
+    const char *adapter = dap_find_adapter();
+    char *av[3];
+    char *tmpdir = make_temp_dir("kaze-dap-");
+    char *debug_bin = NULL;
+    int rc = 0;
+    int saw_disconnect = 0;
+
+    if (tmpdir == NULL) return KAZE_EXIT_USAGE;
+    av[0] = (char *)adapter;
+    av[1] = NULL;
+    if (dap_conn_spawn(&c, adapter, av) != 0) {
+        fprintf(stderr, "kaze lsp --dap: cannot start %s\n", adapter);
+        return KAZE_EXIT_USAGE;
+    }
+    for (;;) {
+        struct pollfd fds[2];
+        int pr;
+        fds[0].fd = STDIN_FILENO;
+        fds[0].events = POLLIN;
+        fds[0].revents = 0;
+        fds[1].fd = c.out_fd;
+        fds[1].events = POLLIN;
+        fds[1].revents = 0;
+        if (c.pending.len > 0) {
+            dap_send_client_raw(c.pending.data, c.pending.len);
+            c.pending.len = 0;
+        }
+        pr = poll(fds, 2, -1);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
+            char *frame = NULL;
+            size_t flen = 0;
+            int r = dap_read_frame(&c, &frame, &flen, 0);
+            if (r < 0) {
+                free(frame);
+                break;
+            }
+            if (r > 0) {
+                /* Drop the module/memory storm lldb-dap emits for system libs. */
+                int drop = 0;
+                size_t s = 0, l = 0;
+                if (dap_json_top_span(frame, "type", &s, &l)) {
+                    char t[16];
+                    dap_json_unquote(frame + s, l, t, sizeof t);
+                    if (strcmp(t, "event") == 0 && dap_json_top_span(frame, "event", &s, &l)) {
+                        char e[32];
+                        dap_json_unquote(frame + s, l, e, sizeof e);
+                        if (strcmp(e, "module") == 0 || strcmp(e, "memory") == 0) drop = 1;
+                    }
+                }
+                if (!drop) {
+                    char *rw = dap_rewrite_child(&c, frame);
+                    dap_send_client_json(rw);
+                    free(rw);
+                }
+                free(frame);
+            }
+        }
+        if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+            int r = read_frame();
+            const char *json;
+            size_t s = 0, l = 0;
+            char command[64] = "";
+            if (r == 1 || r == 2) {
+                saw_disconnect = saw_disconnect || (r == 1);
+                break;
+            }
+            if (r == 3) continue;
+            json = lsp_msg;
+            if (dap_json_top_span(json, "command", &s, &l)) {
+                dap_json_unquote(json + s, l, command, sizeof command);
+            }
+            if (strcmp(command, "initialize") == 0 || strcmp(command, "configurationDone") == 0 ||
+                strcmp(command, "setBreakpoints") == 0 || strcmp(command, "next") == 0 ||
+                strcmp(command, "stepIn") == 0 || strcmp(command, "stepOut") == 0 ||
+                strcmp(command, "continue") == 0 || strcmp(command, "pause") == 0 ||
+                strcmp(command, "stackTrace") == 0 || strcmp(command, "scopes") == 0 ||
+                strcmp(command, "variables") == 0 || strcmp(command, "threads") == 0 ||
+                strcmp(command, "disconnect") == 0 || strcmp(command, "terminate") == 0 ||
+                strcmp(command, "source") == 0 || strcmp(command, "loadedSources") == 0) {
+                char *rw = dap_rewrite_request(&c, json, NULL);
+                if (strcmp(command, "disconnect") == 0) saw_disconnect = 1;
+                dap_send_child(&c, rw, strlen(rw));
+                free(rw);
+            } else if (strcmp(command, "launch") == 0) {
+                size_t ps = 0, pl = 0;
+                char src_path[PATH_MAX] = "";
+                char src_abs[PATH_MAX] = "";
+                char err[512];
+                if (dap_json_string_span(json, "program", &ps, &pl, 0)) {
+                    dap_json_unquote(json + ps, pl, src_path, sizeof src_path);
+                } else if (dap_json_string_span(json, "source", &ps, &pl, 0)) {
+                    dap_json_unquote(json + ps, pl, src_path, sizeof src_path);
+                }
+                if (src_path[0] == 0) {
+                    dap_send_error("null", "kaze-dap: launch expects a 'program' path to a .kaze source");
+                    continue;
+                }
+                dap_abs_path(src_path, src_abs, sizeof src_abs);
+                if (!is_regular(src_abs)) {
+                    char msg[1024];
+                    snprintf(msg, sizeof msg, "kaze-dap: no such source file: %s", src_abs);
+                    dap_send_error("null", msg);
+                    continue;
+                }
+                if (debug_bin == NULL) {
+                    if (dap_build_binary(src_abs, src_abs, tmpdir, &debug_bin, err, sizeof err) != 0) {
+                        dap_send_error("null", err);
+                        continue;
+                    }
+                }
+                {
+                    size_t prog_s = 0, prog_l = 0;
+                    char *json2;
+                    if (!dap_json_string_span(json, "program", &prog_s, &prog_l, 0) &&
+                        dap_json_string_span(json, "source", &prog_s, &prog_l, 0)) {
+                        /* Replace "source" with "program" is easier by adding a program key. */
+                        prog_s = 0;
+                        prog_l = 0;
+                    }
+                    if (prog_s > 0) {
+                        Buf q;
+                        buf_init(&q);
+                        buf_append_json_str(&q, debug_bin, strlen(debug_bin));
+                        json2 = dap_str_replace(json, prog_s, prog_l, q.data);
+                        buf_free(&q);
+                    } else {
+                        Buf nb;
+                        buf_init(&nb);
+                        nb.data = (char *)json; /* borrow for prefix construction */
+                        {
+                            Buf add;
+                            buf_init(&add);
+                            buf_appends(&add, "\"program\":");
+                            buf_append_json_str(&add, debug_bin, strlen(debug_bin));
+                            buf_appends(&add, ",");
+                            {
+                                size_t s2 = 0, l2 = 0;
+                                size_t at = (size_t)(strchr(json, '{') - json) + 1;
+                                (void)s2; (void)l2;
+                                json2 = (char *)xmalloc(strlen(json) + add.len + 2);
+                                memcpy(json2, json, at);
+                                memcpy(json2 + at, add.data, add.len);
+                                strcpy(json2 + at + add.len, json + at);
+                            }
+                            buf_free(&add);
+                        }
+                        buf_free(&nb);
+                    }
+                    {
+                        /* Ensure cwd points at the source directory. */
+                        char dir[PATH_MAX];
+                        char *slash = strrchr(src_abs, '/');
+                        char *cwd_json;
+                        size_t cs = 0, cl = 0;
+                        snprintf(dir, sizeof dir, "%s", src_abs);
+                        if (slash != NULL) *strchr(dir, '/') = 0;
+                        if (slash != NULL && slash != src_abs) {
+                            size_t dlen = (size_t)(slash - src_abs);
+                            if (dlen < sizeof dir) {
+                                memcpy(dir, src_abs, dlen);
+                                dir[dlen] = 0;
+                            }
+                        } else {
+                            snprintf(dir, sizeof dir, "/");
+                        }
+                        if (dap_json_string_span(json2, "cwd", &cs, &cl, 0)) {
+                            Buf q;
+                            buf_init(&q);
+                            buf_append_json_str(&q, dir, strlen(dir));
+                            cwd_json = dap_str_replace(json2, cs, cl, q.data);
+                            buf_free(&q);
+                            free(json2);
+                            json2 = cwd_json;
+                        }
+                        {
+                            char *rw = dap_rewrite_request(&c, json2, NULL);
+                            dap_send_child(&c, rw, strlen(rw));
+                            free(rw);
+                        }
+                        free(json2);
+                    }
+                }
+            } else if (strcmp(command, "evaluate") == 0) {
+                size_t es = 0, el = 0;
+                if (dap_json_string_span(json, "expression", &es, &el, 0)) {
+                    char expr[512];
+                    char helper[256];
+                    dap_json_unquote(json + es, el, expr, sizeof expr);
+                    if (dap_translate_expression(expr, helper, sizeof helper) && helper[0] != 0) {
+                        Buf q;
+                        char *json2;
+                        buf_init(&q);
+                        buf_append_json_str(&q, helper, strlen(helper));
+                        json2 = dap_str_replace(json, es, el, q.data);
+                        buf_free(&q);
+                        {
+                            char *rw = dap_rewrite_request(&c, json2, NULL);
+                            dap_send_child(&c, rw, strlen(rw));
+                            free(rw);
+                        }
+                        free(json2);
+                        continue;
+                    }
+                }
+                {
+                    char *rw = dap_rewrite_request(&c, json, NULL);
+                    dap_send_child(&c, rw, strlen(rw));
+                    free(rw);
+                }
+            } else if (strcmp(command, "kaze/telemetry") == 0) {
+                if (!dap_handle_telemetry(&c, json)) {
+                    dap_send_error("null", "kaze/telemetry: missing seq");
+                }
+            } else {
+                /* Unknown requests are forwarded so lldb-dap can answer. */
+                char *rw = dap_rewrite_request(&c, json, NULL);
+                dap_send_child(&c, rw, strlen(rw));
+                free(rw);
+            }
+        }
+    }
+    if (c.in_fd >= 0) close(c.in_fd);
+    if (c.out_fd >= 0) close(c.out_fd);
+    if (c.pid > 0) {
+        int status;
+        if (waitpid(c.pid, &status, WNOHANG) == 0) {
+            kill(c.pid, SIGTERM);
+            waitpid(c.pid, &status, 0);
+        }
+    }
+    buf_free(&c.in_buf);
+    buf_free(&c.pending);
+    free(debug_bin);
+    return rc;
+}
+
 static int cmd_lsp(int argc, char **argv) {
     int saw_shutdown = 0;
     int pending = 0;
     char pending_uri[512];
     int i;
+    int want_dap = 0;
     pending_uri[0] = 0;
     for (i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--dap") == 0) {
-            fprintf(stderr, "kaze lsp: --dap is accepted; the DAP transport is planned for Phase 20\n");
+            want_dap = 1;
         } else {
             fprintf(stderr, "kaze lsp: unknown option %s\n", argv[i]);
             return KAZE_EXIT_USAGE;
         }
     }
+    if (want_dap) return cmd_dap();
     for (;;) {
         if (pending && !more_input(0)) {
             lsp_publish(pending_uri);

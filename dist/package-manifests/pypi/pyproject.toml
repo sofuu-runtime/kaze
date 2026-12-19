@@ -18,7 +18,13 @@ classifiers = [
     "Topic :: Software Development :: Compilers",
 ]
 
+[project.scripts]
+kaze = "kaze_lang.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/sofuu-runtime/kaze"
 Repository = "https://github.com/sofuu-runtime/kaze"
 Issues = "https://github.com/sofuu-runtime/kaze/issues"
+
+[tool.setuptools]
+packages = ["kaze_lang"]

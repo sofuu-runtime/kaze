@@ -330,6 +330,16 @@ void kz_nv_list_set(KzNv *list, int64_t i, KzNv *item)
     if (need > list->len) list->len = need;
 }
 
+/* list_push: append at the current length. kz_nv_list_set already grows the
+ * buffer geometrically, so this is the same allocation path as `a + [x]`
+ * without copying the whole list. */
+KzNv *kaze_native_list_push(KzNv *list, KzNv *item)
+{
+    if (list != NULL && list->kind == 4) kz_nv_list_set(list, (int64_t)list->len, item);
+    return list;
+}
+
+
 double kz_nv_to_f64(KzNv *v)
 {
     return (v != NULL && v->kind == 2) ? v->num : 0.0;

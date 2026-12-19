@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kaze Playground</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header>
+  <h1>Kaze Playground</h1>
+  <p class="sub">The self-hosted Kaze compiler, the resumable VM and a 3D flight twin, all running in this browser. No server round-trip.</p>
+  <p class="status" id="status">booting wasm...</p>
+</header>
+
+<main>
+  <section class="editor">
+    <div class="toolbar">
+      <select id="example" aria-label="Example">
+        <option value="hover">hover autopilot</option>
+        <option value="classifier">vector classifier</option>
+        <option value="tensor">tensor shapes (compile only)</option>
+      </select>
+      <button id="inspect">Compile and inspect</button>
+      <button id="fly">Start flight</button>
+      <button id="stop" disabled>Stop</button>
+    </div>
+    <textarea id="source" spellcheck="false" aria-label="Kaze source"></textarea>
+    <p class="hint" id="hint"></p>
+  </section>
+
+  <section class="twin">
+    <canvas id="view" width="640" height="420"></canvas>
+    <div class="telemetry">
+      <span>altitude <b id="alt">0.00</b></span>
+      <span>thrust <b id="thrust">0.00</b></span>
+      <span>frame <b id="fps">0</b> fps</span>
+    </div>
+  </section>
+
+  <section class="panels">
+    <article>
+      <h2>Diagnostics</h2>
+      <pre id="diagnostics">Compile a program to see parser and checker output.</pre>
+    </article>
+    <article>
+      <h2>AST / machine form</h2>
+      <pre id="ast">The machine form is the canonical AST serialisation.</pre>
+    </article>
+    <article>
+      <h2>C99 emission</h2>
+      <pre id="c99">Emitted C appears here.</pre>
+    </article>
+    <article>
+      <h2>Tensor shape unification</h2>
+      <pre id="shapes">Shape diagnostics from the checker appear here.</pre>
+    </article>
+    <article>
+      <h2>Proof status</h2>
+      <pre id="proof">Contract and loop-bound obligations appear here.</pre>
+    </article>
+    <article>
+      <h2>Run result</h2>
+      <pre id="result">Start a flight or classify a point.</pre>
+    </article>
+  </section>
+</main>
+
+<script type="module" src="./main.js"></script>
+</body>
+</html>

@@ -265,6 +265,15 @@ def main():
     if "kaze_ioq.h" in raw_c:
         extra_units.append(os.path.join(dist, "kaze_ioq.c"))
         may_need_pthread = True
+    if "kaze_tensor.h" in raw_c:
+        # A stdlib suite that reaches the tensor/model builtins needs the same
+        # runtime closure the stdlib gate links; without it the proof-carrying
+        # comparison cannot even build the suite.
+        for unit in ("kaze_tensor.c", "kaze_quant.c", "kaze_gguf.c", "kaze_llama.c",
+                     "kaze_tokenizer.c", "kaze_autograd.c", "kaze_gemm_avx2.c",
+                     "kaze_dataset.c", "kaze_safetensors.c", "kaze_image.c", "kaze_gpu.c"):
+            extra_units.append(os.path.join(dist, unit))
+        may_need_pthread = True
     def build(cpath, out):
         cmd = ["cc", "-std=c99", "-O2", "-w", "-I", dist, cpath,
                os.path.join(dist, "kaze_rt.c"),

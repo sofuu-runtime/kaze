@@ -85,6 +85,11 @@ action bit_popcount_dot(mask: num, plane: num, rows: list) -> list:
 action bit_popcount_diff_rows(fired: num, pos: num, neg: num, rows: list) -> list:
     return bitplane_popcnt_diff(fired, pos, neg, rows)
 
+# Zero-alloc batch dot into a preallocated std/bin buffer (4 bytes u32 per row
+# for rows 0..count-1). Refuses out-of-range buffers instead of allocating.
+action bit_popcount_dot_into(mask: num, plane: num, count: num, out_buf: num) -> bool:
+    return bitplane_popcnt_dot_into(mask, plane, count, out_buf)
+
 # Padded bytes per row; this is the stride a container stores.
 action bit_row_bytes(bp: num) -> num:
     return bitplane_row_bytes(bp)

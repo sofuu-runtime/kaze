@@ -1,0 +1,26 @@
+use "../../lib/bsp_rp2040.kaze"
+# targets/rp2040/firmware.kaze -- RP2040 firmware entry.
+#
+# Built with -DKAZE_NO_HEAP (static 16 KiB arena). The Phase 14 RP2040 BSP
+# brings the 12 MHz crystal and PLL_SYS up to 125 MHz and configures the PWM,
+# SPI, I2C, UART and DMA windows; pwm_frame carries a TTA cycle contract.
+needs log, regs
+
+action pwm_frame(seed) -> num:
+    @deadline(2 ms)
+    @wcet(1000000 cycles)
+    let acc = 0
+    let i = 0
+    while i < 8 bounded 8:
+        set acc to acc + seed + i
+        set i to i + 1
+    return acc
+
+action main() -> num:
+    let init = bsp_rp2040_init()
+    log.info("kaze-rp2040 sysclk " + float_text((init).sysclk_hz))
+    if (init).ok:
+        log.info("bring-up ok")
+    otherwise:
+        log.info("bring-up incomplete")
+    return pwm_frame(1)

@@ -32,11 +32,12 @@ action tokenize(src):
     let meta = nums_new()
     let lens = nums_new()
     let strs = vbuf_new()
-    # A token is about two bytes of source, and the arena never takes an array
-    # back: geometric growth leaves every intermediate array behind, so a buffer
-    # that ends at 3 MB has cost 6 MB. Reserve from the size of the source and the
-    # buffers never grow.
-    let est = ((len(src) / 2) otherwise 0)
+    # A Kaze token averages about 4.7 bytes of source (measured on the 1 MB
+    # compiler monolith: 221k tokens), and the arena never takes an array back:
+    # geometric growth leaves every intermediate array behind. Reserving a
+    # quarter of the source is still above the measured density, so the buffers
+    # do not grow on real code, while len/2 over-reserved by more than 2x.
+    let est = ((len(src) / 4) otherwise 0)
     nums_reserve(meta, est)
     nums_reserve(lens, est)
     vbuf_reserve(strs, ((est / 16) otherwise 0))

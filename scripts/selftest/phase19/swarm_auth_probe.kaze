@@ -1,0 +1,16 @@
+# Swarm authentication probe: node 1 joins the mesh, waits while a helper
+# injects one properly signed peer frame, one tampered copy of it, a frame from
+# a node with no configured key, and random junk. Only the authentic frame may
+# enter the peer table.
+needs: swarm, log
+
+action main():
+    swarm.start()
+    let round = 0
+    while round < 40 bounded 48:
+        swarm.wait(50)
+        set round to round + 1
+    let peers = swarm.peer_count()
+    let near = swarm.min_distance(47.6001, 8.5001, 15)
+    log.info("AUTH PROBE peers " + float_text(peers) + " near " + float_text(near))
+    return 0

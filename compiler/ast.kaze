@@ -259,6 +259,14 @@ action make_recursion_bound(text, l):
 action make_routine_need(name, l):
     return make_node("ROUTINE_NEED", name, "", 0, [], l)
 
+# Time-triggered architecture contracts: @deadline(<N> us|ms) and @wcet(<N> cycles).
+# The value stays text until the checker validates it, like recursion/fuel bounds.
+action make_deadline(text, unit, l):
+    return make_node("DEADLINE", unit, text, 0, [], l)
+
+action make_wcet(text, l):
+    return make_node("WCET", "cycles", text, 0, [], l)
+
 action make_when(cond, body, l):
     return make_node("WHEN", "", "", 0, [cond, body], l)
 
@@ -501,7 +509,7 @@ action is_angle_unit(u):
 # Declared capability names resolve to a family: fan is a device instance,
 # lidar a sensor, and a family name is itself.
 action family_of_word(w):
-    if (w == "drone") or (w == "rover") or (w == "sensor") or (w == "device") or (w == "memory") or (w == "policy") or (w == "log") or (w == "alert") or (w == "ai") or (w == "tool"):
+    if (w == "drone") or (w == "rover") or (w == "sensor") or (w == "device") or (w == "memory") or (w == "policy") or (w == "log") or (w == "alert") or (w == "ai") or (w == "tool") or (w == "swarm"):
         return w
     if w == "tools":
         return "tool"

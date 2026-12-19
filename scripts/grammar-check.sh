@@ -27,6 +27,13 @@ PY=${PYTHON:-python3}
 [ -f "$GRAMMAR" ] || { echo "grammar-check: missing grammar $GRAMMAR" >&2; exit 2; }
 command -v "$PY" >/dev/null 2>&1 || { echo "grammar-check: $PY is not available" >&2; exit 2; }
 
+# The drift gate first: the parser's keyword vocabulary, unit lexicon and core
+# productions must match the grammar before the corpus is validated against it.
+if ! "$PY" "$ROOT/scripts/grammar-check.py" "$@"; then
+    echo "E_KAZE_GRAMMAR_DRIFT: scripts/grammar-check.py failed" >&2
+    exit 1
+fi
+
 # Canonical spelling is the language the grammar documents, so a corpus that the
 # formatter would still move is the first failure. `fmt --check` is also the
 # idempotence gate: it compares each file against the formatter's output.

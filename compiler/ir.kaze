@@ -983,6 +983,19 @@ action ir_lower_call(e: AstNode, g: IRGen, items, want) -> list:
         let lg = ((lt)[0] otherwise g1)
         let ld = ((lt)[1] otherwise "")
         return [ir_emit(lg, "rt:kaze_native_list_shuffle", ld, "", "val", ("val:" + ((lc0)[1] otherwise "") + " val:" + ((lc1)[1] otherwise ""))), ld, "val"]
+    if (name == "list_push") and (len((e).children) == 2):
+        let lp0 = ir_lower_expr(child_at(e, 0), g1, items, "val")
+        g1 = ((lp0)[0] otherwise g1)
+        let pc0 = ir_coerce(g1, ((lp0)[1] otherwise ""), ((lp0)[2] otherwise ""), "val")
+        g1 = ((pc0)[0] otherwise g1)
+        let lp1 = ir_lower_expr(child_at(e, 1), g1, items, "val")
+        g1 = ((lp1)[0] otherwise g1)
+        let pc1 = ir_coerce(g1, ((lp1)[1] otherwise ""), ((lp1)[2] otherwise ""), "val")
+        g1 = ((pc1)[0] otherwise g1)
+        let pt = ir_temp(g1)
+        let pg = ((pt)[0] otherwise g1)
+        let pd = ((pt)[1] otherwise "")
+        return [ir_emit(pg, "rt:kaze_native_list_push", pd, "", "val", ("val:" + ((pc0)[1] otherwise "") + " val:" + ((pc1)[1] otherwise ""))), pd, "val"]
     if (name == "character") and (len((e).children) == 1):
         let r = ir_lower_expr(child_at(e, 0), g1, items, "f64")
         g1 = ((r)[0] otherwise g1)

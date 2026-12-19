@@ -133,7 +133,7 @@ action cap_name_known(w):
     # policy can meaningfully inspect one call at a time; the declaration is the gate.
     if w == "regs":
         return 1
-    if (w == "drone") or (w == "rover") or (w == "sensor") or (w == "device") or (w == "memory") or (w == "policy") or (w == "log") or (w == "alert") or (w == "ai") or (w == "tool"):
+    if (w == "drone") or (w == "rover") or (w == "sensor") or (w == "device") or (w == "memory") or (w == "policy") or (w == "log") or (w == "alert") or (w == "ai") or (w == "tool") or (w == "swarm"):
         return 1
     if (w == "tools") or (w == "agent") or (w == "model") or (w == "llm"):
         return 1
@@ -149,7 +149,7 @@ action cap_name_known(w):
 # product engine. Keeping it as data rather than an if-chain is what makes the drift
 # claim checkable at all.
 action cap_verbs() -> list:
-    return ["drone.arm", "drone.land", "drone.rtl", "drone.hold", "drone.stop", "drone.takeoff", "drone.goto", "drone.telemetry", "rover.forward", "rover.backward", "rover.turn_left", "rover.turn_right", "rover.stop", "rover.telemetry", "sensor.temperature", "sensor.humidity", "sensor.distance", "sensor.front_distance", "sensor.read", "sensor.telemetry", "device.set_relay", "device.pulse", "device.read_gpio", "device.set_duty", "memory.save", "memory.recall", "policy.detects", "policy.detect", "policy.allow", "policy.reject", "log.info", "log.warn", "log.error", "log.debug", "alert.send", "ai.prompt", "ai.complete", "ai.classify", "tool.call", "tool.run"]
+    return ["drone.arm", "drone.land", "drone.rtl", "drone.hold", "drone.stop", "drone.takeoff", "drone.goto", "drone.telemetry", "drone.formation_slot", "rover.forward", "rover.backward", "rover.turn_left", "rover.turn_right", "rover.stop", "rover.telemetry", "sensor.temperature", "sensor.humidity", "sensor.distance", "sensor.front_distance", "sensor.read", "sensor.telemetry", "device.set_relay", "device.pulse", "device.read_gpio", "device.set_duty", "memory.save", "memory.recall", "policy.detects", "policy.detect", "policy.allow", "policy.reject", "log.info", "log.warn", "log.error", "log.debug", "alert.send", "ai.prompt", "ai.complete", "ai.classify", "tool.call", "tool.run", "swarm.start", "swarm.id", "swarm.poll", "swarm.peer_count", "swarm.wait_for_peers", "swarm.announce", "swarm.min_distance", "swarm.elect_leader", "swarm.is_leader", "swarm.leader", "swarm.send", "swarm.last", "swarm.wait"]
 
 action op_known(family, op):
     return list_has(cap_verbs(), (family + "." + op))
@@ -200,7 +200,7 @@ action plan24_builtin(name):
         return 1
     if (name == "bitplane_popcount") or (name == "bitplane_popcount_masked"):
         return 1
-    if (name == "bitplane_popcount_diff") or (name == "bitplane_popcnt_dot"):
+    if (name == "bitplane_popcount_diff") or (name == "bitplane_popcnt_dot") or (name == "bitplane_popcnt_dot_into"):
         return 1
     if (name == "bitplane_popcnt_diff") or (name == "bitplane_row_bytes"):
         return 1
@@ -255,7 +255,7 @@ action plan24_arity(name):
         return 1
     if (name == "bitplane_load") or (name == "bitplane_store"):
         return 2
-    if (name == "bitplane_popcount_masked") or (name == "bitplane_popcnt_diff"):
+    if (name == "bitplane_popcount_masked") or (name == "bitplane_popcnt_diff") or (name == "bitplane_popcnt_dot_into"):
         return 4
     if name == "bitplane_wrap_at":
         return 4
@@ -503,7 +503,7 @@ action pure_builtin(name):
     # source's bytes instead of copying them.
     if name == "slice":
         return 1
-    if (name == "model_open") or (name == "model_forward"):
+    if (name == "model_open") or (name == "model_forward") or (name == "model_close"):
         return 1
     if name == "cli_text":
         return 1
@@ -513,6 +513,10 @@ action pure_builtin(name):
     if (name == "source_read") or (name == "source_exists") or (name == "source_path"):
         return 1
     if name == "env_text":
+        return 1
+    if name == "env_num":
+        return 1
+    if (name == "float_text") or (name == "text_of_num"):
         return 1
     if name == "exit_code":
         return 1
@@ -1704,6 +1708,185 @@ action contract_diags(item: AstNode):
             let f = text_to_num((c).val_str)
             if (f < 1) or (f > 10000000):
                 out += [diag("E_KAZE_PARSE", (c).line, "'fuel' needs a whole number of scheduler steps from 1 to 10000000")]
+        if (c).kind == "DEADLINE":
+            let d = text_to_num((c).val_str)
+            if ((c).val_str == "?") or (d < 1) or (d > 1000000000000):
+                out += [diag("E_KAZE_PARSE", (c).line, "@deadline needs a positive number of time units")]
+            if ((c).name != "us") and ((c).name != "ms") and ((c).name != "cycles"):
+                out += [diag("E_KAZE_PARSE", (c).line, "@deadline unit must be us, ms or cycles")]
+        if (c).kind == "WCET":
+            let w = text_to_num((c).val_str)
+            if ((c).val_str == "?") or (w < 1) or (w > 1000000000000):
+                out += [diag("E_KAZE_PARSE", (c).line, "@wcet needs a positive number of cycles")]
+        i += 1
+    return out
+
+# ── time-triggered architecture: static WCET analysis ──────────────────
+#
+# The contract carries an explicit processor time budget, so the checker can
+# compute a conservative cycle estimate over the routine's control-flow graph
+# and refuse an over-budget routine with E_KAZE_DEADLINE_OVERRUN. The cost
+# model is deliberately simple and documented:
+#   literal/identifier        1 cycle
+#   index/field/unary         4 cycles
+#   binary operator           4 cycles + operands (division 16)
+#   pure/capability call      16/64 cycles + arguments
+#   routine call              16 cycles + callee estimate (depth <= 8)
+#   loop                      bound * (condition + body); a for-each without a
+#                             static bound is priced at the checker's million-
+#                             element ceiling so it can never silently pass a
+#                             tight deadline.
+# The target clock for a wall-clock @deadline is 480 MHz (STM32H7), i.e.
+# 480 cycles per microsecond. That is the documented platform convention.
+
+action tta_cycles_per_us() -> num:
+    return 480
+
+action wcet_expr(e: AstNode, items, depth) -> num:
+    recursion bounded 32
+    if depth > 8:
+        return 1000000000
+    let k = (e).kind
+    if (k == "NUM") or (k == "STR") or (k == "BOOL") or (k == "IDENT"):
+        return 1
+    if (k == "INDEX") or (k == "FIELD") or (k == "LEN") or (k == "LEN_LIT"):
+        let total = 4
+        for c in (e).children:
+            total += wcet_expr(c, items, depth)
+        return total
+    if k == "BIN":
+        let total = 4
+        if ((e).name == "/") or ((e).name == "%"):
+            total = 16
+        for c in (e).children:
+            total += wcet_expr(c, items, depth)
+        return total
+    if k == "FALLBACK":
+        let a = wcet_expr(child_at(e, 0), items, depth)
+        let b = wcet_expr(child_at(e, 1), items, depth)
+        if b > a:
+            return b
+        return a
+    if k == "IN_UNIT":
+        return (4 + wcet_expr(child_at(e, 0), items, depth))
+    if k == "CALL":
+        let total = 16
+        if has_dot((e).name) == 1:
+            total = 64
+        else:
+            let callee = routine_named(items, (e).name)
+            if (callee).kind != "NONE":
+                let cb = child_at(callee, 2)
+                total = (16 + wcet_stmts((cb).children, items, (depth + 1)))
+        for a in (e).children:
+            total += wcet_expr(a, items, depth)
+        return total
+    if k == "LIST":
+        let total = 4
+        for c in (e).children:
+            total += wcet_expr(c, items, depth)
+        return total
+    let total = 1
+    for c in (e).children:
+        total += wcet_expr(c, items, depth)
+    return total
+
+action wcet_stmt(s: AstNode, items, depth) -> num:
+    recursion bounded 32
+    if depth > 8:
+        return 1000000000
+    let k = (s).kind
+    if (k == "LET") or (k == "SET") or (k == "EXPR") or (k == "RETURN"):
+        let total = 1
+        for c in (s).children:
+            total += wcet_expr(c, items, depth)
+        return total
+    if k == "GUARD":
+        return (1 + wcet_expr(child_at(s, 0), items, depth))
+    if (k == "BREAK") or (k == "CONTINUE"):
+        return 1
+    if k == "IF":
+        let c = wcet_expr(child_at(s, 0), items, depth)
+        let a = wcet_stmts(kids_of(child_at(s, 1)), items, depth)
+        let b = wcet_stmts(kids_of(child_at(s, 2)), items, depth)
+        let worst = a
+        if b > worst:
+            worst = b
+        return (1 + c + worst)
+    if k == "WHILE":
+        let cond = wcet_expr(child_at(s, 0), items, depth)
+        let body = wcet_stmts(kids_of(child_at(s, 1)), items, depth)
+        let bound = text_to_num((child_at(s, 2)).val_str)
+        if ((child_at(s, 2)).val_str == "?") or ((child_at(s, 2)).val_str == "") or (bound < 1):
+            bound = 1000000
+        return (((cond + body) * bound) + cond)
+    if k == "FOR_EACH":
+        let body = wcet_stmts(kids_of(child_at(s, 1)), items, depth)
+        return (((4 + body) * 1000000) + 8)
+    if k == "PARALLEL_FOR":
+        let body = wcet_stmts(kids_of(child_at(s, 1)), items, depth)
+        return ((8 + body) * 8)
+    if k == "REPEAT":
+        let count = wcet_expr(child_at(s, 0), items, depth)
+        let body = wcet_stmts(kids_of(child_at(s, 1)), items, depth)
+        let n = constant_value(child_at(s, 0))
+        if n < 0:
+            n = 1000000
+        return (count + (body * n) + 1)
+    if k == "TRY":
+        return (4 + wcet_stmts(kids_of(child_at(s, 0)), items, depth) + wcet_stmts(kids_of(child_at(s, 1)), items, depth))
+    if (k == "SPAWN") or (k == "YIELD") or (k == "JOIN") or (k == "SEND"):
+        return 64
+    let total = 1
+    for c in (s).children:
+        total += wcet_stmt(c, items, depth)
+    return total
+
+action wcet_stmts(stmts, items, depth) -> num:
+    recursion bounded 32
+    let total = 0
+    for s in stmts:
+        total += wcet_stmt(s, items, depth)
+    return total
+
+# The case label and unit carried by a @deadline/@wcet contract, or zero when
+# the routine does not declare one. A routine may carry both; the tighter
+# bound wins, so each is checked against the same estimate.
+action deadline_diags(item: AstNode, items) -> list:
+    let out = []
+    let contracts = child_at(item, 1)
+    let i = 0
+    let n = len((contracts).children)
+    # Only routines that actually carry a timing contract pay for the worst-case
+    # estimate. Computing it for every routine expanded every call to depth 8
+    # across the whole program, which is exponential on a big module; ordinary
+    # code has no deadline to check.
+    let timed = 0
+    while i < n bounded 1000:
+        let kind = (child_at(contracts, i)).kind
+        if (kind == "DEADLINE") or (kind == "WCET"):
+            timed = 1
+        i += 1
+    if timed == 0:
+        return out
+    let body = child_at(item, 2)
+    let est = wcet_stmts((body).children, items, 0)
+    i = 0
+    while i < n bounded 1000:
+        let c = child_at(contracts, i)
+        if (c).kind == "DEADLINE":
+            let d = text_to_num((c).val_str)
+            let budget = d
+            if (c).name == "us":
+                budget = (d * tta_cycles_per_us())
+            elif (c).name == "ms":
+                budget = (d * tta_cycles_per_us() * 1000)
+            if (budget >= 1) and (est > budget):
+                out += [diag("E_KAZE_DEADLINE_OVERRUN", (c).line, ("'" + (item).name + "' needs up to " + est + " cycles, over its @deadline budget of " + budget + " cycles"))]
+        if (c).kind == "WCET":
+            let w = text_to_num((c).val_str)
+            if (w >= 1) and (est > w):
+                out += [diag("E_KAZE_DEADLINE_OVERRUN", (c).line, ("'" + (item).name + "' needs up to " + est + " cycles, over its @wcet ceiling of " + w + " cycles"))]
         i += 1
     return out
 
@@ -1753,7 +1936,7 @@ action param_facts(item: AstNode, items) -> list:
     return out
 
 action check_item(item: AstNode, module_needs, items, names_all, cyclic, open):
-    let out = contract_diags(item)
+    let out = (contract_diags(item) + deadline_diags(item, items))
     let needs = (module_needs + routine_needs(item))
     let names = param_names(item)
     let facts = (requires_facts(item) + param_facts(item, items))
@@ -2515,6 +2698,12 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
         return [spec_with_last_one(((rtx3)[0] otherwise "")), ((rtx3)[1] otherwise binds), ((rtx3)[2] otherwise diags)]
     if name == "cli_text":
         return [["text"], binds, diags]
+    if name == "env_num":
+        return [["num"], binds, diags]
+    if (name == "float_text") or (name == "text_of_num"):
+        return [["text"], binds, diags]
+    if name == "parse_num":
+        return [["num"], binds, diags]
     if (name == "buf_new") or (name == "buf_clear"):
         return [["buf"], binds, diags]
     if name == "buf_add":
@@ -2569,6 +2758,13 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
         return [["num"], ((rb6)[1] otherwise binds), ((rb6)[2] otherwise diags)]
     if name == "model_open":
         return [["model"], binds, diags]
+    if name == "model_close":
+        let rmc = infer_expr(child_at(e, 0), env, binds, items, diags)
+        let mc_out = ((rmc)[2] otherwise "")
+        let mc_t = ((rmc)[0] otherwise [])
+        if (((mc_t)[0] otherwise "") != "model") and (((mc_t)[0] otherwise "") != "?"):
+            mc_out = shape_error(mc_out, (e).line, "model_close needs the value model_open returned")
+        return [["bool"], ((rmc)[1] otherwise binds), mc_out]
     if name == "model_forward":
         let rm = infer_expr(child_at(e, 0), env, binds, items, diags)
         let out = ((rm)[2] otherwise "")
@@ -2705,6 +2901,8 @@ action tensor_builtin_name(nm) -> num:
         return 1
     if (nm == "tensor_get") or (nm == "tensor_shape"):
         return 1
+    if (nm == "model_open") or (nm == "model_forward") or (nm == "model_close"):
+        return 1
     return 0
 
 # Every call name in the program. Two shapes were worse: collecting the call
@@ -2753,7 +2951,7 @@ action tensor_diags(items: list, need_list: list, needs_node: AstNode) -> list:
     # class of refusal as a missing capability anywhere else.
     let needs_mem = 0
     for nm in names:
-        if (nm == "model_open") or (nm == "model_forward"):
+        if (nm == "model_open") or (nm == "model_forward") or (nm == "model_close"):
             needs_mem = 1
     if needs_mem == 1:
         let declared = 0

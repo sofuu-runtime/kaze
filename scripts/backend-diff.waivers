@@ -9,3 +9,5 @@ recursion_depth_exceeded 2026-12-03 neither the C99 nor the native emitter insta
 bin                    2026-12-08 Plan 24 std/bin is a C99 runtime surface; the native backend has no scalar buffer/descriptor implementation
 bit                    2026-12-08 Plan 24 std/bit is a C99 runtime surface; the native backend has no scalar bitplane implementation
 ioq                    2026-12-08 Plan 24 std/ioq is a C99 runtime surface; the native backend has no scalar queue implementation
+agent                  2026-12-17 native scalar subset has no TRY statement; the agent rollback path is C99-only
+rag                    2026-12-17 native backend has no model/tensor builtins; the RAG inference path is the C99 runtime surface

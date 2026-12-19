@@ -1,0 +1,23 @@
+# tests/phase18/gpu_parity.kaze -- Phase 18 CPU/Metal/WebGPU/Vulkan forward parity.
+#
+# One zero-copy GGUF forward pass, printed as exact f32 values. The gate builds
+# the same source once on the CPU and once per named GPU backend, runs each,
+# and requires |gpu - cpu| <= 1e-4 for every logit line.
+#
+#   bin/kaze-host run tests/phase18/gpu_parity.kaze -- --model_base=<gguf without .gguf>
+needs memory, log
+action main(model_base: text) -> num:
+    let model_path = (model_base + ".gguf")
+    let model = model_open(model_path)
+    let logits = model_forward(model, [1, 2, 3])
+    let vocab = tensor_numel(logits)
+    let best = argmax(logits)
+    log.info(("GPU-PARITY vocab=" + vocab + " argmax=" + best))
+    let i = 0
+    while i < 16 bounded 16:
+        log.info(("LOGIT " + i + " " + tensor_get(logits, i)))
+        i += 1
+    let closed = model_close(model)
+    if closed == false:
+        return 1
+    return 0

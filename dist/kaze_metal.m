@@ -2470,5 +2470,6 @@ static void kaze_metal_register_hooks(void)
     hooks.maxpool = kaze_metal_maxpool;
     hooks.maxpool_backward = kaze_metal_maxpool_backward;
     hooks.available = kaze_metal_train_available;
+    hooks.name = "metal";
     kaze_gpu_register(&hooks);
 }

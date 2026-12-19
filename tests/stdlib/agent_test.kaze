@@ -1,0 +1,105 @@
+use "../../lib/agent.kaze"
+# tests/stdlib/agent_test.kaze -- deterministic ReAct agent runtime record and
+# state-machine checks. No host capability is invoked in this suite: the pure
+# planning, budget, confidence and rollback transitions are exercised directly,
+# and the capability dispatch paths are covered by the VM/FFI gate.
+
+needs log, tool, ai
+record Tally:
+    failures: number
+    checks: number
+
+action expect(t: Tally, label: text, ok: bool) -> Tally:
+    if ok:
+        return Tally(failures: (t).failures, checks: ((t).checks + 1))
+    log.info(("FAIL " + label))
+    return Tally(failures: ((t).failures + 1), checks: ((t).checks + 1))
+
+action req(name: text, input: text) -> ToolCall:
+    return ToolCall(name: name, input: input, ok: true, result: "", error: "", fuel: 0)
+
+action failed(name: text, code: text) -> ToolCall:
+    return ToolCall(name: name, input: "", ok: false, result: "", error: code, fuel: 1)
+
+action contains(t: text, sub: text) -> bool:
+    let n = len(t)
+    let m = len(sub)
+    if m == 0:
+        return true
+    if m > n:
+        return false
+    let i = 0
+    while (i + m) <= n bounded 100000:
+        let hit = 1
+        let j = 0
+        while j < m bounded 100000:
+            if ((t)[(i + j)] otherwise "x") != ((sub)[j] otherwise "y"):
+                hit = 0
+                j = m
+            else:
+                j += 1
+        if hit == 1:
+            return true
+        i += 1
+    return false
+
+action main() -> num:
+    let t = Tally(failures: 0, checks: 0)
+    let trace = agent_trace_new("survey", 5)
+    t = expect(t, "fresh trace has zero steps", ((trace).step == 0))
+    t = expect(t, "fresh trace has zero fuel used", ((trace).fuel_used == 0))
+    t = expect(t, "fresh trace keeps the fuel ceiling", ((trace).fuel_limit == 5))
+    t = expect(t, "fresh trace starts ready", ((trace).status == "ready"))
+    t = expect(t, "fuel fits within the ceiling", agent_fuel_ok(trace, 5))
+    t = expect(t, "fuel above the ceiling is refused", (not agent_fuel_ok(trace, 6)))
+    t = expect(t, "negative cost is clamped to zero", agent_fuel_ok(trace, (0 - 3)))
+    t = expect(t, "fuel left is the full ceiling", (agent_fuel_left(trace) == 5))
+    let low = agent_score(0.9, 0.8)
+    t = expect(t, "confidence at or above threshold is accepted", (low).accepted)
+    t = expect(t, "confidence value is preserved", ((low).value == 0.9))
+    let small = agent_score(0.2, 0.8)
+    t = expect(t, "confidence below threshold is rejected", (not (small).accepted))
+    let clamped = agent_score(2.5, 0.5)
+    t = expect(t, "confidence clamps above one", ((clamped).value == 1))
+    let floor = agent_score((0 - 0.5), 0.5)
+    t = expect(t, "confidence clamps below zero", ((floor).value == 0))
+    t = expect(t, "threshold clamps above one", ((agent_score(1, 9)).threshold == 1))
+    t = expect(t, "exact capability envelope is sufficient", agent_budget_ok(["tool", "ai"], ["tool", "ai", "log"]))
+    t = expect(t, "undeclared capability is refused", (not agent_budget_ok(["drone"], ["tool", "ai"])))
+    let miss = agent_budget_missing(["drone", "tool", "sensor"], ["tool"])
+    t = expect(t, "missing capabilities are listed in plan order", ((len(miss) == 2) and (((miss)[0] otherwise "") == "drone") and (((miss)[1] otherwise "") == "sensor")))
+    let before = agent_trace_new("mission", 4)
+    let good = ToolCall(name: "tool.call", input: "ping", ok: true, result: "pong", error: "", fuel: 1)
+    let after = agent_commit(before, good, 1, "pong", 0.5)
+    t = expect(t, "successful commit advances the step", ((after).step == 1))
+    t = expect(t, "successful commit charges fuel", ((after).fuel_used == 1))
+    t = expect(t, "successful commit records the tool", ((after).last_tool == "tool.call"))
+    t = expect(t, "successful commit sets status ok", ((after).status == "ok"))
+    t = expect(t, "successful commit appends history", (len((after).history) == 1))
+    t = expect(t, "agent converges after a committed success", agent_converged(after, 0.5))
+    let bad = failed("tool.call", "E_KAZE_HOST")
+    let rolled = agent_commit(after, bad, 1, "", 0.5)
+    t = expect(t, "failed call does not advance the step", ((rolled).step == (after).step))
+    t = expect(t, "failed call marks rolled_back", ((rolled).status == "rolled_back"))
+    t = expect(t, "failed call records the error code", ((rolled).last_error == "E_KAZE_HOST"))
+    t = expect(t, "failed call still charges the attempted fuel", ((rolled).fuel_used == ((after).fuel_used + 1)))
+    t = expect(t, "failed call resets confidence to zero", ((rolled).confidence == 0))
+    t = expect(t, "rolled-back trace does not converge", (not agent_converged(rolled, 0.5)))
+    let snapshot = agent_rollback(before, bad)
+    t = expect(t, "rollback restores the committed step count", ((snapshot).step == (before).step))
+    t = expect(t, "rollback restores the committed fuel", ((snapshot).fuel_used == (before).fuel_used))
+    t = expect(t, "rollback records the failing tool", ((snapshot).last_tool == "tool.call"))
+    t = expect(t, "rollback records the failure reason", ((snapshot).last_error == "E_KAZE_HOST"))
+    t = expect(t, "rollback leaves history at the snapshot", (len((snapshot).history) == 0))
+    let text = agent_trace_text(after)
+    t = expect(t, "trace text mentions success status", contains(text, "status=ok"))
+    t = expect(t, "trace text includes the step number", contains(text, "step=1"))
+    # Plan execution cannot run the host capability in this native suite; the
+    # zero-fuel limit is still decided before any dispatch is attempted.
+    let zero = agent_react("blocked", [req("tool.call", "x")], 0, 0.5)
+    t = expect(t, "zero fuel stops before dispatch", ((zero).status == "fuel_exhausted"))
+    t = expect(t, "zero fuel leaves the trace untouched", ((zero).step == 0))
+    log.info(("OK agent: " + ("" + (t).checks) + " checks"))
+    if (t).failures == 0:
+        return 0
+    return 1

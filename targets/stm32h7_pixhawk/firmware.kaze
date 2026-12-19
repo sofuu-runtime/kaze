@@ -1,0 +1,26 @@
+use "../../lib/bsp_stm32h7.kaze"
+# targets/stm32h7_pixhawk/firmware.kaze -- STM32H7/Pixhawk-class firmware entry.
+#
+# One pure-Kaze image built with -DKAZE_NO_HEAP (static 16 KiB arena), the
+# Phase 14 STM32H7 BSP run for the real 480 MHz H743 clock plan, and a
+# time-triggered actuator step carrying a static @deadline/@wcet contract.
+needs log, regs
+
+action actuator_tick(seed) -> num:
+    @deadline(5 ms)
+    @wcet(2400000 cycles)
+    let duty = 0
+    let i = 0
+    while i < 16 bounded 16:
+        set duty to duty + seed + i
+        set i to i + 1
+    return duty
+
+action main() -> num:
+    let init = bsp_stm32h7_init()
+    log.info("kaze-stm32h7-pixhawk sysclk " + float_text((init).sysclk_hz))
+    if (init).ok:
+        log.info("bring-up ok")
+    otherwise:
+        log.info("bring-up incomplete")
+    return actuator_tick(1)

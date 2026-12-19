@@ -1,0 +1,86 @@
+use "../../lib/rag.kaze"
+# tests/stdlib/rag_test.kaze -- edge RAG retrieval and context assembly checks.
+# Model-backed inference runs in scripts/phase18 with a local GGUF; this suite
+# pins the deterministic retrieval half: top-k ordering, tie order, document
+# projection, bounded context assembly and the failure statuses that do not
+# touch a model file.
+
+needs log, memory
+record Tally:
+    failures: number
+    checks: number
+
+action expect(t: Tally, label: text, ok: bool) -> Tally:
+    if ok:
+        return Tally(failures: (t).failures, checks: ((t).checks + 1))
+    log.info(("FAIL " + label))
+    return Tally(failures: ((t).failures + 1), checks: ((t).checks + 1))
+
+action doc(id: num, text: text, embedding: list) -> RagDocument:
+    return RagDocument(id: id, text: text, embedding: embedding)
+
+action contains(t: text, sub: text) -> bool:
+    let n = len(t)
+    let m = len(sub)
+    if m == 0:
+        return true
+    if m > n:
+        return false
+    let i = 0
+    while (i + m) <= n bounded 100000:
+        let hit = 1
+        let j = 0
+        while j < m bounded 100000:
+            if ((t)[(i + j)] otherwise "x") != ((sub)[j] otherwise "y"):
+                hit = 0
+                j = m
+            else:
+                j += 1
+        if hit == 1:
+            return true
+        i += 1
+    return false
+
+action main() -> num:
+    let t = Tally(failures: 0, checks: 0)
+    let docs = [doc(10, "alpha", [1, 0, 0]), doc(20, "beta", [0, 1, 0]), doc(30, "gamma", [0.8, 0.6, 0])]
+    let hits = rag_retrieve([1, 0, 0], docs, 2)
+    t = expect(t, "top-k returns at most k", (len(hits) == 2))
+    let first = ((hits)[0] otherwise RagMatch(id: (0 - 1), text: "", score: 0))
+    let second = ((hits)[1] otherwise RagMatch(id: (0 - 1), text: "", score: 0))
+    t = expect(t, "exact match ranks first", ((first).id == 10))
+    t = expect(t, "exact match text is carried", ((first).text == "alpha"))
+    t = expect(t, "exact match scores one", ((first).score > 0.999))
+    t = expect(t, "second hit is the nearer document", ((second).id == 30))
+    t = expect(t, "second score is below one", ((second).score < 0.9))
+    let tied = [doc(1, "same-a", [1, 1, 0]), doc(2, "same-b", [1, 1, 0]), doc(3, "same-c", [1, 1, 0])]
+    let tie_hits = rag_retrieve([1, 1, 0], tied, 2)
+    let tie0 = ((tie_hits)[0] otherwise RagMatch(id: (0 - 1), text: "", score: 0))
+    let tie1 = ((tie_hits)[1] otherwise RagMatch(id: (0 - 1), text: "", score: 0))
+    t = expect(t, "ties keep lower document index", (((tie0).id == 1) and ((tie1).id == 2)))
+    let none = rag_retrieve([1, 0, 0], docs, 0)
+    t = expect(t, "k zero returns no matches", (len(none) == 0))
+    let all = rag_retrieve([1, 0, 0], docs, 99)
+    t = expect(t, "k above candidate count returns every document", (len(all) == 3))
+    let one = rag_retrieve([0, 1, 0], docs, 1)
+    t = expect(t, "a vertical query finds the vertical document", ((((one)[0] otherwise RagMatch(id: (0 - 1), text: "", score: 0))).id == 20))
+    let ctx = rag_context(hits, 100)
+    t = expect(t, "context contains the top document", contains(ctx, "alpha"))
+    t = expect(t, "context contains the second document", contains(ctx, "gamma"))
+    t = expect(t, "context separates documents", contains(ctx, "---"))
+    let short_ctx = rag_context(hits, 7)
+    t = expect(t, "context respects the max_chars cap", (len(short_ctx) <= 7))
+    t = expect(t, "short context keeps the top prefix", contains(short_ctx, "alpha"))
+    let empty_ctx = rag_context([], 10)
+    t = expect(t, "empty matches produce empty context", (empty_ctx == ""))
+    let no_model = rag_infer("", [1, 2], [1, 0, 0], docs, 1, 50)
+    t = expect(t, "empty model path fails closed", (not (no_model).ok))
+    t = expect(t, "empty model path keeps retrieval results", (((no_model).top_id == 10) and (len((no_model).matches) == 1)))
+    let no_tokens = rag_infer("unused.gguf", [], [1, 0, 0], docs, 1, 50)
+    t = expect(t, "empty token list fails closed", (not (no_tokens).ok))
+    t = expect(t, "empty token list status is no_tokens", ((no_tokens).status == "no_tokens"))
+    t = expect(t, "failure result has no token", ((no_tokens).token == (0 - 1)))
+    log.info(("OK rag: " + ("" + (t).checks) + " checks"))
+    if (t).failures == 0:
+        return 0
+    return 1

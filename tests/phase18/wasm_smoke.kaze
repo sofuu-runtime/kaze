@@ -1,0 +1,11 @@
+use "../../lib/hex.kaze"
+use "../../lib/base64.kaze"
+# tests/phase18/wasm_smoke.kaze -- a stdlib-backed program the wasm VM executes.
+# scripts/phase21-gates.sh bundles it, runs it through kaze.wasm and compares the
+# result with the native host.
+action main() -> num:
+    let h = hex_encode([0, 15, 171])
+    let b = base64_encode([1, 2, 3])
+    if (h == "000fab") and (b == "AQID"):
+        return 42
+    return 1

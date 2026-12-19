@@ -1,0 +1,32 @@
+use "../../lib/rag.kaze"
+# tests/phase18/rag_edge.kaze -- Phase 18 edge RAG + local LLM pipeline.
+#
+# Retrieval runs over lib/embeddings.kaze Top-K; generation runs one
+# zero-copy GGUF forward pass through kaze_llama.c. The model path is a
+# parameter, so no machine-specific path is baked into the source:
+#
+#   bin/kaze-host run tests/phase18/rag_edge.kaze -- --model_base=<gguf without .gguf>
+#
+# The CLI reads an argument that names an existing file as that file's
+# contents, so the gate passes the model path without its .gguf suffix and the
+# program appends it. The model file is mmap-backed and the activations live in the caller linear
+# arena (KAZE_MODEL_ARENA sizes it); scripts/phase18-gates.sh runs this under
+# ASan and a leak check.
+needs memory, log
+action main(model_base: text) -> num:
+    let model_path = (model_base + ".gguf")
+    let docs = [RagDocument(id: 10, text: "alpha", embedding: [1, 0, 0]), RagDocument(id: 20, text: "beta", embedding: [0, 1, 0]), RagDocument(id: 30, text: "gamma", embedding: [0.8, 0.6, 0])]
+    let r = rag_infer(model_path, [1, 2, 3], [1, 0, 0], docs, 1, 32)
+    log.info(("RAG ok=" + (r).ok + " status=" + (r).status + " token=" + (r).token + " vocab=" + (r).vocab + " top=" + (r).top_id))
+    if not (r).ok:
+        return 1
+    if (r).top_id != 10:
+        log.error("RAG retrieval did not rank the exact match first")
+        return 1
+    if (r).vocab <= 0:
+        log.error("RAG forward pass returned an empty vocabulary")
+        return 1
+    if (r).token < 0:
+        log.error("RAG argmax did not find a token")
+        return 1
+    return 0

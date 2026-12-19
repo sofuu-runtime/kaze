@@ -1,0 +1,14 @@
+# tests/phase18/wasm_arena.kaze -- static linear-memory reuse under KAZE_NO_HEAP.
+# Each iteration derives a tensor in the step arena and releases it with
+# tensor_step(); scripts/phase21-gates.sh builds this for wasm32 and runs it, so
+# a board layer that failed to reuse arena slots would run out of linear memory.
+action main() -> num:
+    let i = 0
+    let last = 0
+    while i < 200 bounded 200:
+        let a = zeros([32, 32])
+        let b = matmul(a, a)
+        last = tensor_numel(b)
+        tensor_step()
+        i += 1
+    return last

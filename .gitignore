@@ -25,3 +25,9 @@ __pycache__/
 
 # Incremental multi-file module cache (content-addressed, never committed)
 .kaze-cache/
+
+# Release archives built by scripts/release-checksums.sh
+/dist/release/
+
+# Generated WebAssembly artifacts (scripts/build-playground.sh)
+/playground/build/

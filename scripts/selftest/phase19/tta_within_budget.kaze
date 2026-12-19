@@ -1,0 +1,14 @@
+# Time-triggered routine whose static WCET estimate fits both contracts.
+# A single bounded loop of 4 iterations is well inside 1 ms at 480 MHz.
+action control_step(setpoint) -> num:
+    @deadline(1 ms)
+    @wcet(400000 cycles)
+    let acc = 0
+    let i = 0
+    while i < 4 bounded 8:
+        set acc to acc + setpoint + i
+        set i to i + 1
+    return acc
+
+action main() -> num:
+    return control_step(2)

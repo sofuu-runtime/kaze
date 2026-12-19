@@ -153,6 +153,7 @@ VALID = (
     "    return \"hello \" + name\n"
     "\n"
     "action main():\n"
+    "    let d = 1500 meters\n"
     "    return greet(\"world\")\n"
 )
 BROKEN = "action main():\n    return 1 / 0\n"
@@ -161,8 +162,8 @@ CHANGED_B = "action main():\n    return 7\n"
 VALID_URI = "doc://valid.kaze"
 BROKEN_URI = "doc://broken.kaze"
 
-# Line 4 (0-based) is '    return greet("world")'; character 12 is inside greet.
-GREET_LINE = 4
+# Line 5 (0-based) is '    return greet("world")'; character 12 is inside greet.
+GREET_LINE = 5
 GREET_CHAR = 12
 
 
@@ -187,6 +188,8 @@ def build_main_session():
             "textDocument": {"uri": BROKEN_URI, "version": 3, "text": CHANGED_B}}},
         {"jsonrpc": "2.0", "id": 5, "method": "textDocument/completion", "params": {}},
         {"jsonrpc": "2.0", "method": "textDocument/didSave", "params": {"textDocument": {"uri": VALID_URI}}},
+        {"jsonrpc": "2.0", "id": 7, "method": "textDocument/semanticTokens/full", "params": {
+            "textDocument": {"uri": VALID_URI}}},
         {"jsonrpc": "2.0", "id": 6, "method": "shutdown", "params": None},
         {"jsonrpc": "2.0", "method": "exit", "params": None},
     ]
@@ -344,7 +347,9 @@ def main(argv=None):
     caps = ((initialize or {}).get("result") or {}).get("capabilities") or {}
     report.check("1 initialize capabilities",
                  caps.get("textDocumentSync") == 1 and caps.get("hoverProvider") is True
-                 and caps.get("definitionProvider") is True,
+                 and caps.get("definitionProvider") is True
+                 and (caps.get("semanticTokensProvider") or {}).get("full") is True
+                 and "unit" in ((caps.get("semanticTokensProvider") or {}).get("legend") or {}).get("tokenTypes", []),
                  json.dumps(caps))
 
     report.check("2 initialized notification is not answered",
@@ -406,17 +411,25 @@ def main(argv=None):
                  error_obj.get("code") == -32601 and "textDocument/completion" in error_obj.get("message", ""),
                  json.dumps(method_error))
 
-    report.check("11 unknown notification is never answered",
-                 all(m.get("id") != 5 for m in notifications(parsed)) and len(responses(parsed)) == 6,
+    semantic = response_for(parsed, 7)
+    semantic_data = ((semantic or {}).get("result") or {}).get("data")
+    # VALID line 4 (0-based) is '    let d = 1500 meters': the unit starts at
+    # character 17 and is 6 characters long, token type 0 (unit).
+    report.check("11 semantic tokens paint the dimensional unit",
+                 semantic_data == [4, 17, 6, 0, 0],
+                 json.dumps(semantic))
+
+    report.check("12 unknown notification is never answered",
+                 all(m.get("id") != 5 for m in notifications(parsed)) and len(responses(parsed)) == 7,
                  "%d responses" % len(responses(parsed)))
 
     shutdown = response_for(parsed, 6)
-    report.check("12 shutdown replies with null",
+    report.check("13 shutdown replies with null",
                  shutdown is not None and shutdown.get("result", "missing") is None,
                  json.dumps(shutdown))
 
-    report.check("13 exit stops the session (no reply, no later messages)",
-                 parsed[-1].get("id") == 6 and len(parsed) == 10,
+    report.check("14 exit stops the session (no reply, no later messages)",
+                 parsed[-1].get("id") == 6 and len(parsed) == 11,
                  "last message id=%s, total=%d" % (parsed[-1].get("id") if parsed else None, len(parsed)))
 
     report.check("14 stdout has no bytes outside frames except trailing whitespace",

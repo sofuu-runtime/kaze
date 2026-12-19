@@ -43,6 +43,9 @@ typedef struct kaze_bitplane {
     uint64_t *words;     /* rows * stride_u64 words                              */
     int owns_words;      /* 1 when this handle allocated `words`                 */
     int words_aligned;   /* 1 when `words` came from the 4 KiB allocator        */
+    /* 1 when `words` is a read-only view (an mmap opened PROT_READ). Tail
+     * masking and every mutator refuse rather than fault the process. */
+    int readonly;
 } kaze_bitplane_t;
 
 /* Allocate a zeroed plane with a stride padded for 256-bit loads and, when the
@@ -53,6 +56,13 @@ kaze_bitplane_t *kaze_bp_new(int64_t rows, int64_t cols_bits);
  * The view does not own the memory. `kaze_bp_mask_tail` is applied. */
 kaze_bitplane_t *kaze_bp_wrap(int64_t rows, int64_t cols_bits, int64_t stride_u64,
                               uint64_t *words);
+
+/* View read-only caller-owned words (for example a `bin_mmap` page). The view
+ * never masks the tail and every mutator is refused, so a mapped PROT_READ
+ * buffer cannot be written by accident. Tail bits must already be zero in the
+ * mapped image; the container writes them that way. */
+kaze_bitplane_t *kaze_bp_wrap_ro(int64_t rows, int64_t cols_bits,
+                                 int64_t stride_u64, uint64_t *words);
 
 /* Release the plane; a view leaves `words` untouched. Safe on NULL. */
 void kaze_bp_free(kaze_bitplane_t *bp);

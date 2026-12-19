@@ -1,0 +1,35 @@
+#version 450
+// kaze_rms_norm: y[r,j] = x[r,j] / sqrt(mean(x[r]^2) + eps) * w[j].
+// One invocation per row; compensated f32 accumulation tracks the CPU's
+// double-precision sum closely enough for the 1e-4 logit parity budget.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(std430, binding = 0) readonly buffer X { float x[]; };
+layout(std430, binding = 1) readonly buffer W { float w[]; };
+layout(std430, binding = 2) writeonly buffer Y { float y[]; };
+layout(push_constant) uniform PC {
+    int rows;
+    int width;
+    float eps;
+    int pad0;
+} pc;
+
+void main() {
+    uint r = gl_GlobalInvocationID.x;
+    if (int(r) >= pc.rows) return;
+    uint base = r * uint(pc.width);
+    float ss = 0.0;
+    float comp = 0.0;
+    for (int j = 0; j < pc.width; ++j) {
+        float v = x[base + uint(j)];
+        float prod = v * v;
+        float y = prod - comp;
+        float t = ss + y;
+        comp = (t - ss) - y;
+        ss = t;
+    }
+    float mean = ss / float(pc.width) + pc.eps;
+    float inv = 1.0 / sqrt(mean);
+    for (int j = 0; j < pc.width; ++j) {
+        y[base + uint(j)] = x[base + uint(j)] * inv * w[j];
+    }
+}

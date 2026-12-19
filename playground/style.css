@@ -1,0 +1,46 @@
+:root {
+  color-scheme: dark;
+  --bg: #101318;
+  --panel: #171b22;
+  --panel-2: #1d232c;
+  --ink: #d8dee9;
+  --mute: #8b95a5;
+  --line: #2a323d;
+  --accent: #7fb4ff;
+  --ok: #7ddba4;
+  --bad: #ff8f8f;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: var(--bg); color: var(--ink); }
+body { font: 14px/1.5 "SF Mono", "Menlo", "Consolas", monospace; }
+header { padding: 20px 24px 8px; }
+h1 { margin: 0 0 4px; font-size: 20px; letter-spacing: 0.04em; }
+.sub { margin: 0; color: var(--mute); max-width: 860px; }
+.status { margin: 8px 0 0; color: var(--accent); }
+main { display: grid; grid-template-columns: minmax(360px, 1fr) minmax(360px, 1fr); gap: 16px; padding: 16px 24px 32px; }
+.editor, .twin { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+.toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+button, select {
+  background: var(--panel-2); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 6px; padding: 6px 10px; font: inherit; cursor: pointer;
+}
+button:hover:not(:disabled), select:hover { border-color: var(--accent); }
+button:disabled { opacity: 0.5; cursor: default; }
+textarea {
+  width: 100%; min-height: 300px; resize: vertical; background: #0c0f14; color: var(--ink);
+  border: 1px solid var(--line); border-radius: 6px; padding: 10px; font: 13px/1.5 "SF Mono", "Menlo", monospace;
+}
+.hint { color: var(--mute); margin: 8px 0 0; min-height: 1.4em; }
+canvas { width: 100%; height: auto; background: #0b0e13; border: 1px solid var(--line); border-radius: 6px; display: block; }
+.telemetry { display: flex; gap: 16px; color: var(--mute); margin-top: 8px; }
+.telemetry b { color: var(--ink); font-weight: 600; }
+.panels { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
+.panels article { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; min-width: 0; }
+.panels h2 { margin: 0 0 6px; font-size: 13px; color: var(--accent); text-transform: uppercase; letter-spacing: 0.08em; }
+pre {
+  margin: 0; max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+  color: var(--ink); font: 12px/1.45 "SF Mono", "Menlo", monospace;
+}
+.ok { color: var(--ok); }
+.bad { color: var(--bad); }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; } }

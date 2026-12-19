@@ -314,6 +314,18 @@ kaze_bitplane_t *kaze_bp_new(int64_t rows, int64_t cols_bits)
 kaze_bitplane_t *kaze_bp_wrap(int64_t rows, int64_t cols_bits, int64_t stride_u64,
                               uint64_t *words)
 {
+    kaze_bitplane_t *bp = kaze_bp_wrap_ro(rows, cols_bits, stride_u64, words);
+    if (bp == NULL) {
+        return NULL;
+    }
+    bp->readonly = 0;
+    kaze_bp_mask_tail(bp);
+    return bp;
+}
+
+kaze_bitplane_t *kaze_bp_wrap_ro(int64_t rows, int64_t cols_bits,
+                                 int64_t stride_u64, uint64_t *words)
+{
     kaze_bitplane_t *bp;
     int64_t minimum;
 
@@ -337,7 +349,7 @@ kaze_bitplane_t *kaze_bp_wrap(int64_t rows, int64_t cols_bits, int64_t stride_u6
     bp->stride_u64 = stride_u64;
     bp->words = words;
     bp->owns_words = 0;
-    kaze_bp_mask_tail(bp);
+    bp->readonly = 1;
     return bp;
 }
 
@@ -354,7 +366,7 @@ void kaze_bp_free(kaze_bitplane_t *bp)
 
 void kaze_bp_clear(kaze_bitplane_t *bp)
 {
-    if (bp == NULL || bp->words == NULL) {
+    if (bp == NULL || bp->words == NULL || bp->readonly) {
         return;
     }
     memset(bp->words, 0, (size_t)(bp->rows * bp->stride_u64 * 8));
@@ -365,7 +377,7 @@ void kaze_bp_mask_tail(kaze_bitplane_t *bp)
     int64_t tail;
     int64_t r;
 
-    if (bp == NULL || bp->words == NULL) {
+    if (bp == NULL || bp->words == NULL || bp->readonly) {
         return;
     }
     tail = bp->cols_bits & 63;
@@ -390,6 +402,10 @@ bool kaze_bp_set(kaze_bitplane_t *bp, int64_t row, int64_t col, int bit)
 
     if (bp == NULL || bp->words == NULL) {
         bp_error("bitplane: unset handle");
+        return false;
+    }
+    if (bp->readonly) {
+        bp_error("bitplane: handle is a read-only view");
         return false;
     }
     if (row < 0 || row >= bp->rows || col < 0 || col >= bp->cols_bits) {
@@ -491,6 +507,10 @@ bool kaze_bp_load(kaze_bitplane_t *bp, const uint8_t *src, size_t len)
     bp_clear_error();
     if (bp == NULL || bp->words == NULL || src == NULL) {
         bp_error("bitplane: load needs a plane and a source");
+        return false;
+    }
+    if (bp->readonly) {
+        bp_error("bitplane: cannot load into a read-only view");
         return false;
     }
     need = (size_t)kaze_bp_total_bytes(bp);

@@ -7,13 +7,66 @@
 
 kaze_gpu_hooks_t kaze_gpu_hooks;
 
+/* Phase 18: a build can link more than one named backend (Metal, Vulkan and
+ * WebGPU all register from constructors). Each named backend lands in this
+ * registry instead of overwriting the table, so KAZE_GPU can pick the one the
+ * operator asked for. Unnamed tables (the Phase 19 stub tests) install
+ * directly in kaze_gpu_hooks as before. */
+#define KAZE_GPU_BACKENDS_MAX 8
+typedef struct kaze_gpu_backend_entry {
+    char name[16];
+    kaze_gpu_hooks_t hooks;
+} kaze_gpu_backend_entry;
+
+static kaze_gpu_backend_entry g_backends[KAZE_GPU_BACKENDS_MAX];
+static size_t g_nbackends;
+static int g_direct_install;
+
+static int kaze_gpu_generic_on(const char *on)
+{
+    return strcmp(on, "1") == 0 || strcmp(on, "on") == 0 ||
+           strcmp(on, "true") == 0 || strcmp(on, "yes") == 0;
+}
+
+static const kaze_gpu_backend_entry *kaze_gpu_find(const char *name)
+{
+    size_t i;
+    for (i = 0; i < g_nbackends; i++) {
+        if (strcmp(g_backends[i].name, name) == 0) {
+            return &g_backends[i];
+        }
+    }
+    return NULL;
+}
+
 void kaze_gpu_register(const kaze_gpu_hooks_t *hooks)
 {
+    size_t i;
     if (hooks == NULL) {
         memset(&kaze_gpu_hooks, 0, sizeof(kaze_gpu_hooks));
+        g_direct_install = 0;
+        return;
+    }
+    if (hooks->name != NULL && hooks->name[0] != '\0') {
+        kaze_gpu_backend_entry *entry = NULL;
+        for (i = 0; i < g_nbackends; i++) {
+            if (strcmp(g_backends[i].name, hooks->name) == 0) {
+                entry = &g_backends[i];
+                break;
+            }
+        }
+        if (entry == NULL && g_nbackends < KAZE_GPU_BACKENDS_MAX) {
+            entry = &g_backends[g_nbackends++];
+            snprintf(entry->name, sizeof entry->name, "%s", hooks->name);
+        }
+        if (entry != NULL) {
+            entry->hooks = *hooks;
+            entry->hooks.name = entry->name;
+        }
         return;
     }
     kaze_gpu_hooks = *hooks;
+    g_direct_install = 1;
 }
 
 bool kaze_gpu_strict(void)
@@ -35,15 +88,65 @@ void kaze_gpu_fallback(const char *what)
     exit(70);
 }
 
-bool kaze_gpu_active(void)
+const char *kaze_gpu_backend_name(void)
 {
-    const char *on;
+    return kaze_gpu_hooks.name;
+}
 
-    if (kaze_gpu_hooks.available == NULL || kaze_gpu_hooks.matmul_backward == NULL) {
+bool kaze_gpu_cpu_requested(void)
+{
+    const char *on = getenv("KAZE_GPU");
+    if (on == NULL || on[0] == '\0') {
         return false;
     }
-    on = getenv("KAZE_GPU");
-    if (on == NULL || on[0] == '\0' || (on[0] == '0' && on[1] == '\0')) {
+    if ((on[0] == '0' && on[1] == '\0') || strcmp(on, "cpu") == 0) {
+        return true;
+    }
+    return false;
+}
+
+/* Resolve KAZE_GPU against the installed tables. Returns the table that should
+ * serve this process, or NULL for the CPU path. An unset/0/cpu request never
+ * selects a backend; a named request needs a backend of that name; a generic
+ * request (KAZE_GPU=1/on/true/yes) prefers the direct stub, then Metal,
+ * Vulkan, WebGPU, matching Phase 19's Metal-on-Apple behaviour. */
+static int kaze_gpu_pick(void)
+{
+    static const char *generic_order[] = { "metal", "vulkan", "wgpu" };
+    const char *on = getenv("KAZE_GPU");
+    size_t i;
+
+    if (on == NULL || on[0] == '\0' || (on[0] == '0' && on[1] == '\0') ||
+        strcmp(on, "cpu") == 0) {
+        return 0;
+    }
+    if (!kaze_gpu_generic_on(on)) {
+        const kaze_gpu_backend_entry *entry = kaze_gpu_find(on);
+        if (entry != NULL) {
+            kaze_gpu_hooks = entry->hooks;
+            return 1;
+        }
+        return 0;
+    }
+    if (g_direct_install && kaze_gpu_hooks.available != NULL) {
+        return 1;
+    }
+    for (i = 0; i < sizeof generic_order / sizeof generic_order[0]; i++) {
+        const kaze_gpu_backend_entry *entry = kaze_gpu_find(generic_order[i]);
+        if (entry != NULL && entry->hooks.available != NULL) {
+            kaze_gpu_hooks = entry->hooks;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+bool kaze_gpu_active(void)
+{
+    if (!kaze_gpu_pick()) {
+        return false;
+    }
+    if (kaze_gpu_hooks.available == NULL) {
         return false;
     }
     return kaze_gpu_hooks.available();

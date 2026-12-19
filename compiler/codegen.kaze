@@ -1225,6 +1225,17 @@ action get_c_runtime_header():
     h += "    return kz_bool(true);\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kaze_fn_source_path(void) { return kz_str(kz_source_path_buf); }\n"
+    h += "KZ_MAYBE_UNUSED static inline KzValue kaze_fn_env_num(KzValue name, KzValue fallback) {\n"
+    h += "    const char* nm = (name.kind == KZ_VAL_STR && name.as.str.data) ? name.as.str.data : NULL;\n"
+    h += "    const char* v = nm ? getenv(nm) : NULL;\n"
+    h += "    if (v == NULL || v[0] == 0) return fallback;\n"
+    h += "    { char* end = NULL; double d = strtod(v, &end); if (end == v || (end && *end != 0)) return fallback; return kz_num(d); }\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static inline double kz_parse_num(KzValue v, KzValue fallback) {\n"
+    h += "    if (v.kind == KZ_VAL_STR && v.as.str.data) { char* end = NULL; double d = strtod(v.as.str.data, &end); if (end != v.as.str.data && end && *end == 0) return d; }\n"
+    h += "    if (v.kind == KZ_VAL_NUM) return v.as.number;\n"
+    h += "    return (fallback.kind == KZ_VAL_NUM) ? fallback.as.number : 0.0;\n"
+    h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kaze_fn_env_text(KzValue name, KzValue fallback) {\n"
     h += "    if (name.kind != KZ_VAL_STR || !name.as.str.data) return fallback;\n"
     h += "    const char* v = getenv(name.as.str.data);\n"
@@ -1828,6 +1839,8 @@ action emit_c_call(node: AstNode):
         let arr = "NULL"
         if cnt != 0:
             arr = ("(KzValue[]){ " + arg_str + " }")
+        if head == "swarm":
+            return ("kz_swarm_call(" + escape_c_str(tail) + ", " + cnt + ", " + arr + ")")
         return ("kz_cap_call(" + escape_c_str(head) + ", " + escape_c_str(tail) + ", " + cnt + ", " + arr + ")")
     # 3. Phase 13: a bounded channel, and a task handle join.
     if name == "channel":
@@ -2303,6 +2316,8 @@ action emit_c_call(node: AstNode):
         return "kz_str(kaze_bitfield_error())"
     if name == "bitplane_popcnt_dot":
         return ("kz_bitplane_dot_list_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ")")
+    if name == "bitplane_popcnt_dot_into":
+        return ("kz_bitplane_dot_into_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ", " + nth_arg(args, 3) + ")")
     if name == "bitplane_popcnt_diff":
         return ("kz_bitplane_diff_list_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ", " + nth_arg(args, 2) + ", " + nth_arg(args, 3) + ")")
     if name == "ioq_queue_open":
@@ -2371,10 +2386,22 @@ action emit_c_call(node: AstNode):
         return "kz_str(safetensors_last_error())"
     if name == "cli_text":
         return ("kz_cli_text(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "env_num":
+        return ("kaze_fn_env_num(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "float_text":
+        return ("kz_str(kz_to_string(" + nth_arg(args, 0) + "))")
+    if name == "text_of_num":
+        return ("kz_str(kz_to_string(" + nth_arg(args, 0) + "))")
+    if name == "parse_num":
+        if cnt >= 2:
+            return ("kz_num(kz_parse_num(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + "))")
+        return ("kz_num(kz_parse_num(" + nth_arg(args, 0) + ", kz_num(0)))")
     if name == "model_open":
         return ("kz_model_wrap(kaze_llama_open(kz_text_cstr(" + nth_arg(args, 0) + ")))")
     if name == "model_forward":
         return ("kz_model_forward_value(" + nth_arg(args, 0) + ", " + nth_arg(args, 1) + ")")
+    if name == "model_close":
+        return ("kz_model_close_value(" + nth_arg(args, 0) + ")")
     # 5. A routine written in this program.
     return ("kaze_fn_" + sanitize_c_id(name) + "(" + arg_str + ")")
 
@@ -3733,7 +3760,7 @@ action is_tensor_builtin(name: text) -> num:
         return 1
     if (name == "im2col") or (name == "col2im"):
         return 1
-    if (name == "model_open") or (name == "model_forward"):
+    if (name == "model_open") or (name == "model_forward") or (name == "model_close"):
         return 1
     if name == "cli_text":
         return 1
@@ -3826,6 +3853,36 @@ action program_uses_parallel(items) -> num:
         if tree_has_parallel_call(item) == 1:
             return 1
     return 0
+
+action tree_has_swarm_call(n: AstNode) -> num:
+    recursion bounded 256
+    if ((n).kind == "CALL") and (c_has_dot((n).name) == 1) and (name_head((n).name) == "swarm"):
+        return 1
+    for c in (n).children:
+        if tree_has_swarm_call(c) == 1:
+            return 1
+    return 0
+
+action program_uses_swarm(items) -> num:
+    recursion bounded 64
+    for item in items:
+        if tree_has_swarm_call(item) == 1:
+            return 1
+    return 0
+
+action get_c_swarm_header() -> text:
+    let h = "/* --- Swarm Mesh Host (needs: swarm) ---\n"
+    h += " * Authenticated swarm calls use dist/kaze_swarm.c, included when the program is\n"
+    h += " * built with -DKAZE_SWARM_LINK. Without the define every swarm call fails closed\n"
+    h += " * with E_CAP_MISSING, and without KAZE_SWARM_SEED the host refuses to start.\n"
+    h += " * Authentication failures are E_KAZE_SWARM_AUTH; a lost quorum is\n"
+    h += " * E_KAZE_SWARM_QUORUM_LOST. */\n"
+    h += "#if defined(KAZE_SWARM_LINK)\n"
+    h += "#include \"kaze_swarm.c\"\n"
+    h += "#else\n"
+    h += "KZ_MAYBE_UNUSED static inline KzValue kz_swarm_call(const char* op, int n, KzValue* args) { (void)n; (void)args; fprintf(stderr, \"E_CAP_MISSING: the native emitter has no host for swarm.%s\\n\", op); KZ_EXIT(70); return kz_nil(); }\n"
+    h += "#endif\n"
+    return h
 
 action get_c_parallel_header() -> text:
     let h = "/* --- Multicore Parallel Runtime --- */\n"
@@ -4200,6 +4257,7 @@ action get_c_bit_header():
     h += "    int64_t row = kz_bit_i64(rv), prow = kz_bit_i64(prv), nrow = kz_bit_i64(nrv);\n"
     h += "    if (bp == NULL || p == NULL || n == NULL || p->words == NULL || n->words == NULL) return kz_num(0);\n"
     h += "    if (prow < 0 || prow >= p->rows || nrow < 0 || nrow >= n->rows) return kz_num(0);\n"
+    h += "    if (p->stride_u64 != n->stride_u64 || p->stride_u64 < bp->stride_u64) return kz_num(0);\n"
     h += "    return kz_num((double)kaze_bp_popcount_diff(bp, row, p->words + (size_t)prow * (size_t)p->stride_u64, n->words + (size_t)nrow * (size_t)n->stride_u64, p->stride_u64));\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static KzValue kz_bitplane_row_bytes_value(KzValue bv) {\n"
@@ -4241,6 +4299,30 @@ action get_c_bit_header():
     h += "    for (i = 0; i < n; i++) out.as.list->items[i] = kz_num((double)vals[i]);\n"
     h += "    out.as.list->len = n;\n"
     h += "    return out;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_bitplane_dot_into_value(KzValue mv, KzValue pv, KzValue cv, KzValue ov) {\n"
+    h += "    kaze_bitplane_t *m = kz_bit_unwrap(mv);\n"
+    h += "    kaze_bitplane_t *p = kz_bit_unwrap(pv);\n"
+    h += "    int64_t count = kz_bit_i64(cv);\n"
+    h += "    kaze_bin_buf_t *ob = kaze_bin_handle_get((int)kz_bit_i64(ov));\n"
+    h += "    int64_t stride, used, r;\n"
+    h += "    if (count < 0 || ob == NULL || (size_t)count * 4u > ob->len) return kz_bool(0);\n"
+    h += "    if (count == 0) return kz_bool(1);\n"
+    h += "    if (m == NULL || p == NULL || m->words == NULL || p->words == NULL) return kz_bool(0);\n"
+    h += "    if (count > p->rows) return kz_bool(0);\n"
+    h += "    stride = m->stride_u64 < p->stride_u64 ? m->stride_u64 : p->stride_u64;\n"
+    h += "    used = m->cols_bits < p->cols_bits ? m->cols_bits : p->cols_bits;\n"
+    h += "    used = (used + 63) / 64;\n"
+    h += "    if (stride > used) stride = used;\n"
+    h += "    for (r = 0; r < count; ++r) {\n"
+    h += "        uint32_t c = (uint32_t)kaze_popcount_and(p->words + (size_t)r * (size_t)p->stride_u64, m->words, stride);\n"
+    h += "        size_t o = (size_t)r * 4u;\n"
+    h += "        ob->data[o] = (uint8_t)(c & 255u);\n"
+    h += "        ob->data[o + 1] = (uint8_t)((c >> 8) & 255u);\n"
+    h += "        ob->data[o + 2] = (uint8_t)((c >> 16) & 255u);\n"
+    h += "        ob->data[o + 3] = (uint8_t)((c >> 24) & 255u);\n"
+    h += "    }\n"
+    h += "    return kz_bool(1);\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static KzValue kz_bitplane_diff_list_value(KzValue fv, KzValue pv, KzValue nv, KzValue rv) {\n"
     h += "    kaze_bitplane_t *f = kz_bit_unwrap(fv);\n"
@@ -4402,24 +4484,29 @@ action get_c_tensor_header():
     h += "    union { kaze_llama_t *p; size_t u; } c;\n"
     h += "    c.u = (size_t)kz_f32(v); return c.p;\n"
     h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_model_close_value(KzValue model) {\n"
+    h += "    kaze_llama_t *m = kz_model_unwrap(model);\n"
+    h += "    if (m == NULL) return kz_bool(false);\n"
+    h += "    kaze_llama_close(m);\n"
+    h += "    return kz_bool(true);\n"
+    h += "}\n"
     h += "KZ_MAYBE_UNUSED static KzValue kz_model_forward_value(KzValue model, KzValue tokens) {\n"
     h += "    kaze_llama_t *m = kz_model_unwrap(model);\n"
     h += "    int32_t ids[512];\n"
     h += "    size_t n = 0, i, vocab;\n"
-    h += "    float *logits;\n"
     h += "    kaze_tensor_t *t;\n"
     h += "    int64_t dims[2];\n"
     h += "    if (m == NULL || tokens.kind != KZ_VAL_LIST || tokens.as.list == NULL) return kz_nil();\n"
     h += "    for (i = 0; i < tokens.as.list->len && i < 512; i++)\n"
     h += "        ids[n++] = (int32_t)kz_f32(tokens.as.list->items[i]);\n"
     h += "    vocab = kaze_llama_n_vocab(m);\n"
-    h += "    logits = (float *)kmalloc(&kz_arena, vocab * sizeof(float));\n"
-    h += "    if (logits == NULL) return kz_nil();\n"
-    h += "    if (!kaze_llama_forward(m, ids, n, 0, logits)) return kz_nil();\n"
+    h += "    if (vocab == 0) return kz_nil();\n"
     h += "    dims[0] = 1; dims[1] = (int64_t)vocab;\n"
     h += "    t = kaze_tensor_alloc(kz_tensor_arena(), KAZE_DTYPE_F32, 2, dims);\n"
     h += "    if (t == NULL) return kz_nil();\n"
-    h += "    memcpy(t->data, logits, vocab * sizeof(float));\n"
+    h += "    /* The logits tensor is the destination: no intermediate copy in the\n"
+    h += "       main arena and no per-step scratch allocation. */\n"
+    h += "    if (!kaze_llama_forward(m, ids, n, 0, (float *)t->data)) return kz_nil();\n"
     h += "    return kz_tensor_wrap(t);\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static kaze_arena_t *kz_tensor_scratch(void) { return kz_tensor_arena(); }\n"
@@ -4512,16 +4599,15 @@ action get_c_tensor_header():
     h += "        tensors.kind != KZ_VAL_LIST || tensors.as.list == NULL) return kz_bool(false);\n"
     h += "    n = names.as.list->len;\n"
     h += "    if (tensors.as.list->len < n) return kz_bool(false);\n"
-    h += "    cn = (const char **)malloc((n ? n : 1u) * sizeof *cn);\n"
-    h += "    ct = (const kaze_tensor_t **)malloc((n ? n : 1u) * sizeof *ct);\n"
-    h += "    if (cn == NULL || ct == NULL) { free(cn); free(ct); return kz_bool(false); }\n"
+    h += "    cn = (const char **)kz_alloc((n ? n : 1u) * sizeof *cn);\n"
+    h += "    ct = (const kaze_tensor_t **)kz_alloc((n ? n : 1u) * sizeof *ct);\n"
+    h += "    if (cn == NULL || ct == NULL) return kz_bool(false);\n"
     h += "    for (i = 0; i < n; i++) {\n"
     h += "        cn[i] = kz_text_cstr(names.as.list->items[i]);\n"
     h += "        ct[i] = kz_tensor_unwrap(tensors.as.list->items[i]);\n"
     h += "    }\n"
     h += "    ok = save_safetensors(kz_text_cstr(path), cn, ct, n,\n"
     h += "                          metadata.kind == KZ_VAL_STR ? metadata.as.str.data : NULL);\n"
-    h += "    free(cn); free(ct);\n"
     h += "    return kz_bool(ok);\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static KzValue kz_save_gguf_list(KzValue path, KzValue names, KzValue tensors, KzValue meta_keys, KzValue meta_values) {\n"
@@ -4536,12 +4622,12 @@ action get_c_tensor_header():
     h += "    m = (meta_keys.kind == KZ_VAL_LIST && meta_keys.as.list != NULL) ? meta_keys.as.list->len : 0u;\n"
     h += "    if (m > 0u && (meta_values.kind != KZ_VAL_LIST || meta_values.as.list == NULL ||\n"
     h += "                   meta_values.as.list->len < m)) return kz_bool(false);\n"
-    h += "    cn = (const char **)malloc((n ? n : 1u) * sizeof *cn);\n"
-    h += "    ct = (const kaze_tensor_t **)malloc((n ? n : 1u) * sizeof *ct);\n"
-    h += "    ck = (const char **)malloc((m ? m : 1u) * sizeof *ck);\n"
-    h += "    cv = (const char **)malloc((m ? m : 1u) * sizeof *cv);\n"
+    h += "    cn = (const char **)kz_alloc((n ? n : 1u) * sizeof *cn);\n"
+    h += "    ct = (const kaze_tensor_t **)kz_alloc((n ? n : 1u) * sizeof *ct);\n"
+    h += "    ck = (const char **)kz_alloc((m ? m : 1u) * sizeof *ck);\n"
+    h += "    cv = (const char **)kz_alloc((m ? m : 1u) * sizeof *cv);\n"
     h += "    if (cn == NULL || ct == NULL || ck == NULL || cv == NULL) {\n"
-    h += "        free(cn); free(ct); free(ck); free(cv); return kz_bool(false);\n"
+    h += "        return kz_bool(false);\n"
     h += "    }\n"
     h += "    for (i = 0; i < n; i++) {\n"
     h += "        cn[i] = kz_text_cstr(names.as.list->items[i]);\n"
@@ -4552,7 +4638,6 @@ action get_c_tensor_header():
     h += "        cv[i] = kz_text_cstr(meta_values.as.list->items[i]);\n"
     h += "    }\n"
     h += "    ok = kaze_gguf_save(kz_text_cstr(path), cn, ct, n, ck, cv, m);\n"
-    h += "    free(cn); free(ct); free(ck); free(cv);\n"
     h += "    return kz_bool(ok);\n"
     h += "}\n"
     h += "\n/* --- End Phase 12 tensor bridge --- */\n"
@@ -5285,6 +5370,8 @@ action scalar_c_stmts(stmts: list, ind: text, env: list) -> list:
     let cur = env
     for s in stmts:
         let r = scalar_c_stmt(s, ind, cur)
+        if (s).line > 0:
+            out += ("#line " + (s).line + "\n")
         out += ((r)[0] otherwise "")
         cur = ((r)[1] otherwise cur)
     return [out, cur]
@@ -5563,6 +5650,8 @@ action emit_c_program_impl(prog_in: AstNode, extras: list, want_main: num, share
         out += ("\n" + get_c_ioq_header())
     if program_uses_parallel(items) == 1:
         out = (out + "\n" + get_c_parallel_header())
+    if program_uses_swarm(items) == 1:
+        out = (out + "\n" + get_c_swarm_header())
     # 1. Forward declarations. Imported public symbols are declared first so a
     # module unit can call them without including another generated header.
     out += "/* --- Forward Declarations --- */\n"

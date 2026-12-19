@@ -1,0 +1,194 @@
+# lib/agent.kaze -- deterministic ReAct agent runtime over Kaze capabilities.
+#
+# The agent loop is intentionally boring: a plan is a bounded list of tool
+# requests, each call spends fuel, every failed invocation restores the last
+# committed trace (rollback), and the whole run stops at a fixed fuel ceiling.
+# There is no hidden scheduler, no ambient authority and no model call outside
+# the declared capability envelope. `agent_reason` and `agent_dispatch` use the
+# registered `ai` and `tool` capabilities; pure helpers below can be called
+# without a host and are what the stdlib suite exercises.
+#
+# Rollback model: a tool invocation runs inside `try ... otherwise with err`.
+# The committed `AgentTrace` is only replaced after the call succeeds. On a
+# catchable host failure (E_KEZE_HOST, E_COMMAND_REJECTED, ...) the recovery
+# branch records `status = "rolled_back"`, preserves the committed step count
+# and returns the previous trace plus the error code. Missing or denied grants
+# are uncatchable by design (E_CAP_DENIED / E_CAP_MISSING) and fail closed.
+
+needs tool, ai, log
+record ToolCall:
+    name: text
+    input: text
+    ok: bool
+    result: text
+    error: text
+    fuel: num
+
+record ConfidenceScore:
+    value: num
+    threshold: num
+    accepted: bool
+
+record AgentStep:
+    thought: text
+    call: ToolCall
+    observation: text
+
+record AgentTrace:
+    goal: text
+    step: num
+    fuel_used: num
+    fuel_limit: num
+    status: text
+    last_tool: text
+    last_error: text
+    confidence: num
+    history: list
+
+# A fresh trace with no committed work. The confidence starts neutral (0) and
+# only `agent_score` turns observations into a decision.
+action agent_trace_new(goal: text, fuel_limit: num) -> AgentTrace:
+    let limit = fuel_limit
+    if limit < 0:
+        limit = 0
+    return AgentTrace(goal: goal, step: 0, fuel_used: 0, fuel_limit: limit, status: "ready", last_tool: "", last_error: "", confidence: 0, history: [])
+
+# Fuel quota: a step costing `cost` fits only when it stays within the ceiling.
+# A negative cost is treated as zero, so a malformed plan cannot mint fuel.
+action agent_fuel_ok(trace: AgentTrace, cost: num) -> bool:
+    let c = cost
+    if c < 0:
+        c = 0
+    return (((trace).fuel_used + c) <= (trace).fuel_limit)
+
+# Remaining fuel, clamped at zero.
+action agent_fuel_left(trace: AgentTrace) -> num:
+    let left = ((trace).fuel_limit - (trace).fuel_used)
+    if left < 0:
+        return 0
+    return left
+
+# Confidence score clamped to [0, 1] and compared against a threshold in the
+# same range. A score at or above the threshold is accepted.
+action agent_score(value: num, threshold: num) -> ConfidenceScore:
+    let v = value
+    if v < 0:
+        v = 0
+    if v > 1:
+        v = 1
+    let t = threshold
+    if t < 0:
+        t = 0
+    if t > 1:
+        t = 1
+    return ConfidenceScore(value: v, threshold: t, accepted: (v >= t))
+
+# Capability budget check. A plan may request only families present in the
+# authorized envelope; comparing by exact family spelling keeps the check
+# deterministic. Unknown requests are returned in order as the budget excess.
+action agent_budget_missing(plan_needs: list, authorized: list) -> list:
+    let missing = []
+    for need in plan_needs:
+        let found = 0
+        for allowed in authorized:
+            if need == allowed:
+                found = 1
+        if found == 0:
+            missing += [need]
+    return missing
+
+action agent_budget_ok(plan_needs: list, authorized: list) -> bool:
+    return (len(agent_budget_missing(plan_needs, authorized)) == 0)
+
+# One tool invocation. The result text is rendered with the runtime's text
+# conversion; a host failure arrives as `err` with `code` and `message`.
+# `fuel` is charged per call regardless of success so a failing loop cannot run
+# forever.
+action agent_dispatch(goal: text, call: ToolCall, cost: num) -> ToolCall:
+    let c = cost
+    if c < 0:
+        c = 0
+    try:
+        let out = tool.call((call).name, (call).input)
+        return ToolCall(name: (call).name, input: (call).input, ok: true, result: ("" + out), error: "", fuel: c)
+    otherwise with err:
+        return ToolCall(name: (call).name, input: (call).input, ok: false, result: "", error: ("" + (err).code), fuel: c)
+
+# A deterministic ReAct step: commit the call's observation into the trace.
+# On failure the committed trace is kept unchanged (rollback to `before`) and
+# the status/error fields record why the plan stopped.
+action agent_commit(before: AgentTrace, call: ToolCall, cost: num, observation: text, min_confidence: num) -> AgentTrace:
+    let c = cost
+    if c < 0:
+        c = 0
+    if (call).ok:
+        let step_no = ((before).step + 1)
+        let used = ((before).fuel_used + c)
+        let history = ((before).history + [AgentStep(thought: (before).goal, call: call, observation: observation)])
+        let conf = agent_score(1, min_confidence)
+        return AgentTrace(goal: (before).goal, step: step_no, fuel_used: used, fuel_limit: (before).fuel_limit, status: "ok", last_tool: (call).name, last_error: "", confidence: (conf).value, history: history)
+    let rolled = ((before).history + [AgentStep(thought: (before).goal, call: call, observation: (call).error)])
+    return AgentTrace(goal: (before).goal, step: (before).step, fuel_used: ((before).fuel_used + c), fuel_limit: (before).fuel_limit, status: "rolled_back", last_tool: (call).name, last_error: (call).error, confidence: 0, history: rolled)
+
+# Roll back an in-flight trace to the last committed snapshot. Pure value
+# semantics make this a copy of the snapshot with the error recorded.
+action agent_rollback(committed: AgentTrace, failed: ToolCall) -> AgentTrace:
+    return AgentTrace(goal: (committed).goal, step: (committed).step, fuel_used: (committed).fuel_used, fuel_limit: (committed).fuel_limit, status: "rolled_back", last_tool: (failed).name, last_error: (failed).error, confidence: (committed).confidence, history: (committed).history)
+
+# Run one ReAct loop over a bounded plan of requests. Each request is a
+# ToolCall whose name/input are used as the proposed action. The loop stops at
+# the first failed call, at the fuel ceiling, or when the plan is exhausted.
+# `agent_dispatch` costs one fuel unit per call.
+action agent_react(goal: text, plan: list, fuel_limit: num, min_confidence: num) -> AgentTrace:
+    let trace = agent_trace_new(goal, fuel_limit)
+    let n = len(plan)
+    let i = 0
+    let running = 1
+    while (i < n) and (running == 1) bounded 64:
+        let req = ((plan)[i] otherwise ToolCall(name: "", input: "", ok: false, result: "", error: "", fuel: 0))
+        if agent_fuel_ok(trace, 1) == false:
+            trace = AgentTrace(goal: (trace).goal, step: (trace).step, fuel_used: (trace).fuel_used, fuel_limit: (trace).fuel_limit, status: "fuel_exhausted", last_tool: (trace).last_tool, last_error: (trace).last_error, confidence: (trace).confidence, history: (trace).history)
+            running = 0
+        else:
+            let before = trace
+            let result = agent_dispatch((trace).goal, req, 1)
+            trace = agent_commit(before, result, 1, (result).result, min_confidence)
+            if (result).ok == false:
+                running = 0
+        i += 1
+    return trace
+
+# One-shot reasoning helper over a prompt using the registered ai capability.
+# A host failure is reported in the trace as a rolled-back step instead of
+# trapping the caller.
+action agent_reason(goal: text, prompt: text, fuel_limit: num, min_confidence: num) -> AgentTrace:
+    let trace = agent_trace_new(goal, fuel_limit)
+    if agent_fuel_ok(trace, 1) == false:
+        return AgentTrace(goal: goal, step: 0, fuel_used: 0, fuel_limit: (trace).fuel_limit, status: "fuel_exhausted", last_tool: "ai.prompt", last_error: "E_KAZE_FUEL", confidence: 0, history: [])
+    try:
+        let answer = ai.prompt(prompt)
+        let call = ToolCall(name: "ai.prompt", input: prompt, ok: true, result: ("" + answer), error: "", fuel: 1)
+        return agent_commit(trace, call, 1, ("" + answer), min_confidence)
+    otherwise with err:
+        let failed = ToolCall(name: "ai.prompt", input: prompt, ok: false, result: "", error: ("" + (err).code), fuel: 1)
+        return agent_rollback(trace, failed)
+
+# Does the trace hold a usable answer? Status ok and confidence at the ceiling.
+action agent_converged(trace: AgentTrace, min_confidence: num) -> bool:
+    let score = agent_score((trace).confidence, min_confidence)
+    if (trace).status != "ok":
+        return false
+    return (score).accepted
+
+# Replay the committed operations as text lines for audit logs. Pure helper,
+# useful to a caller that wants to attach the trace to a log capability.
+action agent_trace_text(trace: AgentTrace) -> text:
+    let out = ("status=" + (trace).status + " step=" + ("" + (trace).step) + " fuel=" + ("" + (trace).fuel_used) + "/" + ("" + (trace).fuel_limit))
+    let i = 0
+    let n = len((trace).history)
+    while i < n bounded 1000000:
+        let st = (((trace).history)[i] otherwise AgentStep(thought: "", call: ToolCall(name: "", input: "", ok: false, result: "", error: "", fuel: 0), observation: ""))
+        let c = (st).call
+        out += ("\n[" + ("" + i) + "] " + (c).name + " ok=" + ("" + (c).ok) + " obs=" + (st).observation)
+        i += 1
+    return out

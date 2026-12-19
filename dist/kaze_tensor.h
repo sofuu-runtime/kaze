@@ -255,6 +255,12 @@ typedef struct kaze_llama_t kaze_llama_t;
  * persistent KV-cache arena; a second scratch arena is reset on every forward
  * pass so activations never accumulate and never touch malloc while running. */
 kaze_llama_t *kaze_llama_open(const char *path);
+/* Phase 18 caller-arena open: the handle, metadata and KV cache are carved
+ * from `arena` (owned by the caller), and kaze_llama_close leaves that storage
+ * to the caller. `kaze_llama_model_bytes()` is the minimum arena headroom the
+ * model needs; a short arena fails with E_KAZE_OOM. */
+kaze_llama_t *kaze_llama_open_arena(const char *path, kaze_arena_t *arena);
+size_t kaze_llama_model_bytes(void);
 void kaze_llama_close(kaze_llama_t *model);
 
 size_t kaze_llama_n_vocab(const kaze_llama_t *model);

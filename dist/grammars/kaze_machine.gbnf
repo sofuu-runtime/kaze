@@ -32,7 +32,7 @@ routine ::= "(" routine-kw ws name ws params ws ("->" ws type ws)? (contract ws)
 routine-kw ::= "action" | "check" | "filter" | "fiber"
 params ::= "(" ws (param (ws param)*)? ws ")"
 param ::= "(" ws name ws type (ws expr)? ws ")"
-contract ::= "(" contract-kw ws expr ws ")" | "(" ("recursion" | "fuel") ws atom ws ")" | "(" "needs" ws name ws ")"
+contract ::= "(" contract-kw ws expr ws ")" | "(" ("recursion" | "fuel") ws atom ws ")" | "(" "needs" ws name ws ")" | "(" "deadline" ws atom ws atom ws ")" | "(" "wcet" ws atom ws ")"
 contract-kw ::= "require" | "ensure"
 
 test ::= "(" "test" ws string ws (contract ws)* (stmt ws)* ")"

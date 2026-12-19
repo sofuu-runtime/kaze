@@ -1,0 +1,118 @@
+# lib/rag.kaze -- edge retrieval-augmented generation over local embeddings and
+# zero-copy GGUF inference.
+#
+# Retrieval is `lib/embeddings.kaze`: `vec_top_k` ranks document embeddings by
+# cosine similarity with a bounded min-heap. Generation is the Phase 12
+# `kaze_llama.c` forward pass reached through the `model_open` /
+# `model_forward` / `model_close` builtins, whose weights stay mmap-backed and
+# whose activations come from the caller's arena. A document is a plain record
+# carrying its text and its embedding; the retrieved top-k context is rendered
+# deterministically so the same index and query always produce the same prompt
+# tokens and the same logits.
+#
+# `needs memory` is the host filesystem declaration required by `model_open`
+# (the model file is read, never copied). Pure retrieval helpers do not touch
+# the filesystem; a program that only ranks documents still has to declare the
+# module's memory envelope because the module as a whole opens model files.
+
+use "./embeddings.kaze"
+needs memory
+record RagDocument:
+    id: num
+    text: text
+    embedding: list
+
+record RagMatch:
+    id: num
+    text: text
+    score: num
+
+record RagResult:
+    ok: bool
+    status: text
+    top_id: num
+    top_score: num
+    context: text
+    token: num
+    vocab: num
+    matches: list
+    error: text
+
+# Rank documents against a query embedding and return at most k matches,
+# best first. Ties keep the lower document index, matching vec_top_k's total
+# order.
+action rag_retrieve(query_vec: list, docs: list, k: num) -> list:
+    let embeddings = []
+    for doc in docs:
+        embeddings += [(doc).embedding]
+    let ranked = vec_top_k(query_vec, embeddings, k)
+    let out = []
+    for m in ranked:
+        let idx = (m).index
+        let doc = ((docs)[idx] otherwise RagDocument(id: (0 - 1), text: "", embedding: []))
+        out += [RagMatch(id: (doc).id, text: (doc).text, score: (m).score)]
+    return out
+
+# Concatenate the retrieved texts into a bounded context block. A separator
+# keeps adjacent documents from running together; the total is bounded by the
+# caller's `max_chars` cap (negative is treated as zero).
+action rag_context(matches: list, max_chars: num) -> text:
+    let cap = max_chars
+    if cap < 0:
+        cap = 0
+    let out = ""
+    for m in matches:
+        if len(out) >= cap:
+            return out
+        let sep = ""
+        if len(out) > 0:
+            sep = "\n---\n"
+        let room = (cap - len(out) - len(sep))
+        if room > 0:
+            let piece = (m).text
+            if len(piece) > room:
+                piece = text_slice(piece, 0, room)
+            out += (sep + piece)
+    return out
+
+# Small bounded text slice with a local fallback; the shared text helper lives
+# in lib/text.kaze, but this module keeps its own copy so the retrieval path
+# does not pull a second stdlib tree into small agents.
+action text_slice(s: text, start: num, stop: num) -> text:
+    let out = ""
+    let i = start
+    let limit = stop
+    if limit > len(s):
+        limit = len(s)
+    while (i < limit) and (i >= 0) bounded 100000:
+        out += ((s)[i] otherwise "")
+        i += 1
+    return out
+
+# Full edge RAG pipeline: retrieve top-k context, run one forward pass over the
+# supplied input token ids with the local GGUF model, and release the model
+# handle before returning. `model_forward` returns a rank-2 tensor [1, V];
+# `argmax` gives the greedy next token id and `tensor_numel` the vocabulary
+# width. On any setup error the result carries status/error and ok=false; model
+# handles are closed on both success and failure paths.
+action rag_infer(model_path: text, tokens: list, query_vec: list, docs: list, k: num, max_context_chars: num) -> RagResult:
+    let matches = rag_retrieve(query_vec, docs, k)
+    let context = rag_context(matches, max_context_chars)
+    let top_id = (0 - 1)
+    let top_score = 0
+    if len(matches) > 0:
+        let first = ((matches)[0] otherwise RagMatch(id: (0 - 1), text: "", score: 0))
+        top_id = (first).id
+        top_score = (first).score
+    if model_path == "":
+        return RagResult(ok: false, status: "no_model", top_id: top_id, top_score: top_score, context: context, token: (0 - 1), vocab: 0, matches: matches, error: "empty model path")
+    if len(tokens) == 0:
+        return RagResult(ok: false, status: "no_tokens", top_id: top_id, top_score: top_score, context: context, token: (0 - 1), vocab: 0, matches: matches, error: "empty token list")
+    let model = model_open(model_path)
+    let logits = model_forward(model, tokens)
+    let vocab = tensor_numel(logits)
+    let token = argmax(logits)
+    let closed = model_close(model)
+    if closed == false:
+        return RagResult(ok: false, status: "close_failed", top_id: top_id, top_score: top_score, context: context, token: token, vocab: vocab, matches: matches, error: "model_close returned false")
+    return RagResult(ok: true, status: "ok", top_id: top_id, top_score: top_score, context: context, token: token, vocab: vocab, matches: matches, error: "")

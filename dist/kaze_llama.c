@@ -13,6 +13,7 @@
  */
 #include "kaze_tensor.h"
 #include "kaze_quant.h"
+#include "kaze_gpu.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -39,6 +40,9 @@ struct kaze_llama_t {
     kaze_arena_t meta_arena;
     kaze_arena_t scratch_arena;
     kaze_arena_t kv_arena;
+    /* Non-zero when the caller supplied the linear storage that backs the
+     * handle, its metadata and the KV cache. */
+    int caller_arena;
     kaze_gguf_t *gguf;
     int32_t n_layer;
     int32_t n_embd;
@@ -168,7 +172,74 @@ static void layer_name(char *buf, size_t cap, int32_t layer, const char *suffix)
     (void)snprintf(buf, cap, "blk.%d.%s", (int)layer, suffix);
 }
 
+static kaze_llama_t *kaze_llama_open_storage(const char *path, kaze_arena_t *caller_arena);
+
+/* Phase 18: a host that wants model handles inside its own linear arena sets
+ * KAZE_MODEL_ARENA=<bytes> once; open then carves a single arena of that size
+ * from static storage and places the handle, metadata and KV cache in it.
+ * kaze_llama_close leaves the arena bound to the static buffer and reusable,
+ * so many open/close cycles never grow the heap and an ASan run sees no
+ * allocation owned by the model. Zero/unset keeps the heap path. */
+#ifndef KAZE_MODEL_ARENA_DEFAULT_BYTES
+#define KAZE_MODEL_ARENA_DEFAULT_BYTES ((size_t)256u * 1024u * 1024u)
+#endif
+static uint8_t g_model_caller_storage[KAZE_MODEL_ARENA_DEFAULT_BYTES];
+static kaze_arena_t g_model_caller_arena;
+static int g_model_caller_ready;
+
+static kaze_arena_t *kaze_model_caller_arena(void)
+{
+    const char *env = getenv("KAZE_MODEL_ARENA");
+    long n;
+    if (env == NULL || env[0] == '\0') {
+        return NULL;
+    }
+    n = strtol(env, NULL, 10);
+    if (n <= 0) {
+        return NULL;
+    }
+    if ((size_t)n > sizeof g_model_caller_storage) {
+        n = (long)sizeof g_model_caller_storage;
+    }
+    if (!g_model_caller_ready) {
+        kaze_arena_init(&g_model_caller_arena, g_model_caller_storage,
+                        (size_t)KAZE_MODEL_ARENA_DEFAULT_BYTES);
+        g_model_caller_ready = 1;
+    }
+    kaze_arena_reset(&g_model_caller_arena);
+    /* Reset makes the full storage available again; the model needs no more
+     * than the configured slice. */
+    if ((size_t)n < sizeof g_model_caller_storage) {
+        kaze_arena_init(&g_model_caller_arena, g_model_caller_storage, (size_t)n);
+    }
+    return &g_model_caller_arena;
+}
+
 kaze_llama_t *kaze_llama_open(const char *path)
+{
+    kaze_arena_t *caller = kaze_model_caller_arena();
+    return kaze_llama_open_storage(path, caller);
+}
+
+/* Open a model whose handle, metadata and KV cache live in the caller's linear
+ * arena. The caller keeps ownership of `arena` (kaze_arena_t over a buffer it
+ * owns, or a heap arena it frees): `kaze_llama_close` releases the scratch
+ * arena and the mmap but never resets or frees the caller's arena, so a leaked
+ * model handle is visible as used bytes in the caller's arena rather than as a
+ * hidden malloc. `kaze_llama_model_bytes` reports the bytes the model needs
+ * from the caller arena up front; if the remaining room is short, open fails
+ * with E_KAZE_OOM instead of silently growing elsewhere. */
+size_t kaze_llama_model_bytes(void)
+{
+    size_t handle = sizeof(kaze_llama_t) + 64u;
+    size_t tables = (size_t)KAZE_LLAMA_META_BYTES +
+                    (size_t)KAZE_LLAMA_SCRATCH_BYTES;
+    /* Layer tables are far smaller than the metadata block; keep a floor for
+     * the small fixed metadata, the GGUF scratch and tokenizer arrays. */
+    return handle + tables;
+}
+
+static kaze_llama_t *kaze_llama_open_storage(const char *path, kaze_arena_t *caller_arena)
 {
     kaze_llama_t *m;
     const char *arch = NULL;
@@ -180,15 +251,37 @@ kaze_llama_t *kaze_llama_open(const char *path)
         (void)kaze_trap(KAZE_ERR_BADARG, "kaze_llama_open needs a model path");
         return NULL;
     }
-    m = (kaze_llama_t *)calloc(1, sizeof(kaze_llama_t));
-    if (m == NULL) {
-        (void)kaze_trap(KAZE_ERR_OOM, "model handle allocation failed");
-        return NULL;
-    }
-    if (!kaze_arena_init_heap(&m->meta_arena, KAZE_LLAMA_META_BYTES) ||
-        !kaze_arena_init_heap(&m->scratch_arena, KAZE_LLAMA_SCRATCH_BYTES)) {
-        (void)kaze_trap(KAZE_ERR_OOM, "model arenas could not be created");
-        goto fail;
+    if (caller_arena != NULL) {
+        /* The handle itself comes from the caller's linear arena so the model
+         * holds no hidden allocation. */
+        m = (kaze_llama_t *)kmalloc(caller_arena, sizeof(kaze_llama_t));
+        if (m == NULL) {
+            (void)kaze_trap(KAZE_ERR_OOM, "model handle did not fit the caller arena");
+            return NULL;
+        }
+        memset(m, 0, sizeof *m);
+        m->caller_arena = 1;
+        {
+            void *meta = kmalloc(caller_arena, KAZE_LLAMA_META_BYTES);
+            void *scratch = kmalloc(caller_arena, KAZE_LLAMA_SCRATCH_BYTES);
+            if (meta == NULL || scratch == NULL) {
+                (void)kaze_trap(KAZE_ERR_OOM, "model arenas did not fit the caller arena");
+                return NULL;
+            }
+            kaze_arena_init(&m->meta_arena, meta, KAZE_LLAMA_META_BYTES);
+            kaze_arena_init(&m->scratch_arena, scratch, KAZE_LLAMA_SCRATCH_BYTES);
+        }
+    } else {
+        m = (kaze_llama_t *)calloc(1, sizeof(kaze_llama_t));
+        if (m == NULL) {
+            (void)kaze_trap(KAZE_ERR_OOM, "model handle allocation failed");
+            return NULL;
+        }
+        if (!kaze_arena_init_heap(&m->meta_arena, KAZE_LLAMA_META_BYTES) ||
+            !kaze_arena_init_heap(&m->scratch_arena, KAZE_LLAMA_SCRATCH_BYTES)) {
+            (void)kaze_trap(KAZE_ERR_OOM, "model arenas could not be created");
+            goto fail;
+        }
     }
     m->gguf = kaze_gguf_open(&m->meta_arena, path);
     if (m->gguf == NULL) {
@@ -247,7 +340,14 @@ kaze_llama_t *kaze_llama_open(const char *path)
     }
     kv_bytes = (size_t)m->n_layer * 2u * (size_t)m->n_head_kv * m->n_ctx *
                (size_t)m->head_dim * sizeof(float);
-    if (!kaze_arena_init_heap(&m->kv_arena, kv_bytes)) {
+    if (m->caller_arena) {
+        void *kvbuf = kmalloc(caller_arena, kv_bytes);
+        if (kvbuf == NULL) {
+            (void)kaze_trap(KAZE_ERR_OOM, "KV cache did not fit the caller arena");
+            goto fail;
+        }
+        kaze_arena_init(&m->kv_arena, kvbuf, kv_bytes);
+    } else if (!kaze_arena_init_heap(&m->kv_arena, kv_bytes)) {
         (void)kaze_trap(KAZE_ERR_OOM, "KV cache arena could not be created");
         goto fail;
     }
@@ -326,10 +426,25 @@ void kaze_llama_close(kaze_llama_t *model)
         return;
     }
     kaze_gguf_close(model->gguf);
+    if (model->caller_arena) {
+        /* Storage belongs to the caller's linear arena: only the mappings and
+         * the scratch resources owned by the model are released here. The
+         * handle, metadata and KV cache bytes remain in the caller arena and
+         * are observed as used bytes (kaze_arena_used), never freed behind the
+         * caller's back. */
+        return;
+    }
     kaze_arena_free(&model->kv_arena);
     kaze_arena_free(&model->scratch_arena);
     kaze_arena_free(&model->meta_arena);
     free(model);
+}
+
+/* The Phase 18 caller-arena entry point and the exported hook the emitted
+ * model_open builtin calls when a linear arena is in scope (KAZE_MODEL_ARENA). */
+kaze_llama_t *kaze_llama_open_arena(const char *path, kaze_arena_t *arena)
+{
+    return kaze_llama_open_storage(path, arena);
 }
 
 size_t kaze_llama_n_vocab(const kaze_llama_t *model)
@@ -396,6 +511,11 @@ static kaze_tensor_t *view_1xn(kaze_tensor_t *out, float *data, int64_t n)
 static void rmsnorm_into(float *out, const float *x, const float *w,
                          int32_t n, float eps)
 {
+    /* Deliberately stays on the CPU even when a GPU backend is active: the
+     * Phase 12 reference accumulates the variance in double and rounds each
+     * output once, and any 1-ulp f32 variance difference changes a later Q8_1
+     * activation and pushes the full-model logits far past the 1e-4 parity
+     * gate. The backend rms_norm kernel still serves tensor-level programs. */
     double ss = 0.0;
     double inv;
     int32_t i;
@@ -446,6 +566,9 @@ static void vec_add_into(float *x, const float *y, int32_t n)
  * quant is enough to break the parity gate. */
 static void rope_inplace(const kaze_llama_t *m, float *v, int32_t heads, size_t pos)
 {
+    /* CPU-only for the same parity reason as rmsnorm_into: GPU cos/sin differ
+     * by an ulp, which the quantized attention amplifies beyond 1e-4. The
+     * backend rope kernel still serves kaze_tensor_rope. */
     int32_t h, i;
     int32_t hd = m->head_dim;
     int32_t rd = m->rope_dims;
@@ -628,9 +751,16 @@ bool kaze_llama_forward(kaze_llama_t *model, const int32_t *tokens,
                 if (g == NULL || u == NULL) {
                     return false;
                 }
-                for (i = 0; i < model->n_ff; i++) {
-                    act[i] = silu_f(((const float *)g->data)[i]) *
-                             ((const float *)u->data)[i];
+                if (kaze_gpu_want((int64_t)model->n_ff) && kaze_gpu_hooks.silu_mul != NULL &&
+                    kaze_gpu_hooks.silu_mul((const float *)g->data,
+                                            (const float *)u->data, act,
+                                            (int64_t)model->n_ff) == 0) {
+                    kaze_gpu_trace("silu_mul");
+                } else {
+                    for (i = 0; i < model->n_ff; i++) {
+                        act[i] = silu_f(((const float *)g->data)[i]) *
+                                 ((const float *)u->data)[i];
+                    }
                 }
                 (void)snprintf(dbg, sizeof dbg, "ffn_gate-%d-t%zu", (int)l, pos);
                 dump_f32(dbg, (const float *)g->data, model->n_ff);

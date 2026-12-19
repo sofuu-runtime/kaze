@@ -1,0 +1,9 @@
+# Tensor shapes are checked at compile time. This program unifies
+# [2,3] x [3,4] -> [2,4]; the playground shows the checker's answer and the
+# emitted C. Tensor execution itself is the native runtime's job, so the
+# playground compiles this one rather than running it in the bytecode VM.
+action main() -> num:
+    let a = zeros([2, 3])
+    let b = zeros([3, 4])
+    let c = matmul(a, b)
+    return tensor_numel(c)

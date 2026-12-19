@@ -1,0 +1,9 @@
+# A three-class linear classifier over a two-feature input, written with the
+# tensor builtins. The playground builds this program to WebAssembly and runs
+# it in the browser, so the classifier is real tensor execution, not a sketch.
+action main(x0: num, x1: num) -> num:
+    let x = tensor([x0, x1], [1, 2])
+    let w = tensor([0.8, (0 - 0.6), 0.2, (0 - 0.4), 0.9, 0.7], [2, 3])
+    let b = tensor([0.1, (0 - 0.2), 0.05], [3])
+    let scores = add_bias(matmul(x, w), b)
+    return argmax(scores)

@@ -234,6 +234,7 @@ static int do_run(int argc, char** argv, const char* self) {
     int wants_fs = 0;
     int wants_bitfield = 0;
     int wants_ioq = 0;
+    int wants_tensor = 0;
     {
         /* The prelude is large, so scan the whole file rather than a prefix. */
         FILE* probe = fopen(c_path, "r");
@@ -245,6 +246,7 @@ static int do_run(int argc, char** argv, const char* self) {
                 if (strstr(buf, "kaze_fs.h") != NULL) wants_fs = 1;
                 if (strstr(buf, "kaze_bitfield.h") != NULL) wants_bitfield = 1;
                 if (strstr(buf, "kaze_ioq.h") != NULL) wants_ioq = 1;
+                if (strstr(buf, "kaze_tensor.h") != NULL) wants_tensor = 1;
             }
             fclose(probe);
         }
@@ -260,7 +262,7 @@ static int do_run(int argc, char** argv, const char* self) {
     snprintf(fs_c, sizeof fs_c, "%s/kaze_fs.c", runtime_dir);
     snprintf(bit_c, sizeof bit_c, "%s/kaze_bitfield.c", runtime_dir);
     snprintf(ioq_c, sizeof ioq_c, "%s/kaze_ioq.c", runtime_dir);
-    char* build_argv[24];
+    char* build_argv[48];
     int bn = 0;
     build_argv[bn++] = (char*)cc;
     build_argv[bn++] = "-std=c99";
@@ -269,10 +271,26 @@ static int do_run(int argc, char** argv, const char* self) {
     build_argv[bn++] = (char*)rt_h;
     build_argv[bn++] = c_path;
     if (wants_runtime && access(rt_c, R_OK) == 0) build_argv[bn++] = (char*)rt_c;
-    if (wants_fs && access(fs_c, R_OK) == 0) build_argv[bn++] = fs_c;
+    if ((wants_fs || wants_tensor) && access(fs_c, R_OK) == 0) build_argv[bn++] = fs_c;
     if (wants_bitfield && access(bit_c, R_OK) == 0) build_argv[bn++] = bit_c;
     if (wants_ioq && access(ioq_c, R_OK) == 0) build_argv[bn++] = ioq_c;
-    if (wants_ioq) build_argv[bn++] = "-pthread";
+    if (wants_tensor) {
+        /* The same tensor closure the unified CLI and build path link: the
+         * tensor unit references quantisation, GGUF, LLaMA and GPU helpers, and
+         * the dataset helper reaches the fs runtime, so fs_c is linked above. */
+        static const char* tensor_src[] = {
+            "kaze_tensor.c", "kaze_quant.c", "kaze_gguf.c",
+            "kaze_llama.c", "kaze_tokenizer.c", "kaze_autograd.c",
+            "kaze_gemm_avx2.c", "kaze_dataset.c", "kaze_safetensors.c",
+            "kaze_image.c", "kaze_gpu.c", "kaze_wgpu.c", "kaze_vulkan.c"
+        };
+        static char tensor_paths[13][4200];
+        for (int i = 0; i < 13; i++) {
+            snprintf(tensor_paths[i], sizeof tensor_paths[i], "%s/%s", runtime_dir, tensor_src[i]);
+            if (access(tensor_paths[i], R_OK) == 0) build_argv[bn++] = tensor_paths[i];
+        }
+    }
+    if (wants_ioq || wants_tensor) build_argv[bn++] = "-pthread";
     build_argv[bn++] = "-lm";
     if (wants_http) build_argv[bn++] = "-lcurl";
     build_argv[bn++] = "-o";
@@ -758,10 +776,10 @@ static int do_build(int argc, char** argv, const char* self) {
         static const char* tensor_src[] = {
             "kaze_tensor.c", "kaze_quant.c", "kaze_gguf.c",
             "kaze_llama.c", "kaze_tokenizer.c", "kaze_autograd.c",
-            "kaze_gemm_avx2.c", "kaze_gpu.c"
+            "kaze_gemm_avx2.c", "kaze_gpu.c", "kaze_wgpu.c", "kaze_vulkan.c"
         };
-        static char tensor_paths[8][KZH_PATH];
-        for (int i = 0; i < 8; i++) {
+        static char tensor_paths[10][KZH_PATH];
+        for (int i = 0; i < 10; i++) {
             snprintf(tensor_paths[i], sizeof tensor_paths[i], "%s/%s", rt_dir, tensor_src[i]);
             if (access(tensor_paths[i], R_OK) == 0) link_argv[ln++] = tensor_paths[i];
         }

@@ -973,10 +973,68 @@ action lsp_definition_result(text, want_line, want_char, uri):
     let end_col = ((d).col + len((d).name))
     return ("{\"uri\":" + lsp_jstr(uri) + ",\"range\":" + lsp_range_json(line0, (d).col, end_col) + "}")
 
+# ── semantic tokens ───────────────────────────────────────────────────
+#
+# The legend is the vocabulary a client paints with. Only dimensional units are
+# semantic: a unit word (meters, s, hPa, ...) directly after a numeric literal is
+# exactly where the parser reads it as a unit, so that is where it is painted.
+# Everything else keeps the editor's syntactic highlighting.
+action lsp_semantic_legend() -> list:
+    ensure len(result) == 1
+    return ["unit"]
+
+action lsp_join_nums(xs: list) -> text:
+    let out = ""
+    let i = 0
+    for x in xs:
+        if i > 0:
+            out += ","
+        out += x
+        i += 1
+    return out
+
+# LSP semantic tokens are a flat, delta-encoded array of
+# [deltaLine, deltaStartChar, length, tokenType, tokenModifiers].
+action lsp_semantic_tokens_json(text: text) -> text:
+    let ts = tokenize(text)
+    let n = tok_count(ts)
+    let data = []
+    let prev_line = 0
+    let prev_start = 0
+    let line = 0
+    let line_start = 0
+    let scanned = 0
+    let src_len = len(text)
+    let i = 0
+    while i < n bounded 100000000:
+        let kind = tok_kind(ts, i)
+        let at = tok_at(ts, i)
+        let ln = (tok_line(ts, i) - 1)
+        # Token offsets are byte offsets; the protocol wants a character in the
+        # line, so track each line's start as the stream advances.
+        while (line < ln) and (scanned < src_len) bounded 100000000:
+            if ((text)[scanned] otherwise "") == "\n":
+                line += 1
+                line_start = (scanned + 1)
+            scanned += 1
+        if (kind == "IDENT") and (i > 0) and (tok_kind(ts, (i - 1)) == "NUM") and (unit_word(tok_text(ts, i)) != ""):
+            let start = (at - line_start)
+            if start < 0:
+                start = 0
+            let dline = (ln - prev_line)
+            let dstart = start
+            if dline == 0:
+                dstart = (start - prev_start)
+            data += [dline, dstart, tok_len(ts, i), 0, 0]
+            prev_line = ln
+            prev_start = start
+        i += 1
+    return ("{\"data\":[" + lsp_join_nums(data) + "]}")
+
 # ── dispatch ───────────────────────────────────────────────────────────
 
 action lsp_initialize_caps():
-    return ("{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true},\"serverInfo\":{\"name\":\"kaze-lsp-native\",\"version\":" + lsp_jstr(kaze_version()) + "}}")
+    return ("{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"unit\"],\"tokenModifiers\":[]},\"full\":true}},\"serverInfo\":{\"name\":\"kaze-lsp-native\",\"version\":" + lsp_jstr(kaze_version()) + "}}")
 
 # Handle one message. Result: [reply_text, next_docs, stop_flag].
 action lsp_handle(body, docs, eol):
@@ -1047,6 +1105,12 @@ action lsp_handle(body, docs, eol):
             result = lsp_definition_result(text, want_line, want_char, uri)
         if is_request == 1:
             return [lsp_reply(lsp_id_json(id_node), result, eol), docs, 0]
+        return ["", docs, 0]
+    if method == "textDocument/semanticTokens/full":
+        let td = lsp_get(params, "textDocument")
+        let uri = lsp_get_text(td, "uri")
+        if is_request == 1:
+            return [lsp_reply(lsp_id_json(id_node), lsp_semantic_tokens_json(lsp_doc_text(docs, uri)), eol), docs, 0]
         return ["", docs, 0]
     if method == "shutdown":
         if is_request == 1:

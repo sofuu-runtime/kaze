@@ -5,6 +5,13 @@
   "bin": {
     "kaze": "./bin/kaze.js"
   },
+  "files": [
+    "bin/kaze.js",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=14"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/sofuu-runtime/kaze.git"

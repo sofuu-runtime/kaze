@@ -71,6 +71,12 @@ action main() -> num:
     t = expect(t, "batch diff row 2", (((deltas)[2] otherwise 0) == 0))
     let empty = bit_popcount_dot(mask, bp, [])
     t = expect(t, "an empty id list answers an empty list", (len(empty) == 0))
+    let dot_buf = bin_buf_new(12)
+    t = expect(t, "dot_into succeeds on fitting buffer", (bit_popcount_dot_into(mask, bp, 3, dot_buf) == true))
+    t = expect(t, "dot_into row 0 matches batch dot", (bin_buf_get_u32(dot_buf, 0) == ((dots)[0] otherwise 0)))
+    t = expect(t, "dot_into row 1 matches batch dot", (bin_buf_get_u32(dot_buf, 4) == ((dots)[1] otherwise 0)))
+    t = expect(t, "dot_into refuses short buffer", (bit_popcount_dot_into(mask, bp, 4, dot_buf) == false))
+    bin_buf_free(dot_buf)
     # Serialization is a byte-for-byte copy through std/bin.
     let bytes = bit_total_bytes(bp)
     let buf = bin_buf_new(bytes)

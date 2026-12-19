@@ -53,6 +53,16 @@ action skip_nl(tokens: TokenStream, pos):
         p += 1
     return p
 
+# Advance to the end of the current logical line. Used when the top level finds
+# a form it does not recognize: one diagnostic per bad line, never a cascade of
+# tokens from the same line reported as separate items.
+action skip_to_line_end(tokens: TokenStream, pos):
+    let p = pos
+    let len = tok_count(tokens)
+    while (p < len) and (tok_kind(tokens, p) != "NEWLINE") and (tok_kind(tokens, p) != "EOF") bounded 1000000000:
+        p += 1
+    return p
+
 # Layout noise that is not structural: newlines and the indent marks a
 # bracketed list or call can still produce.
 action skip_noise(tokens: TokenStream, pos):
@@ -1208,6 +1218,43 @@ action parse_routine_body(tokens: TokenStream, pos):
                 let nrp = vbuf_at((tokens).work, 0)
                 contracts += nr
                 p = nrp
+            elif (seen == 0) and is_sym(tokens, p, "@"):
+                # TTA contracts: @deadline(<N> <unit>) and @wcet(<N> cycles).
+                let q = (p + 1)
+                let handled = 0
+                if (tok_kind(tokens, q) == "IDENT") and ((tok_text(tokens, q) == "deadline") or (tok_text(tokens, q) == "wcet")):
+                    let cw = tok_text(tokens, q)
+                    let q2 = (q + 1)
+                    if is_sym(tokens, q2, "("):
+                        q2 += 1
+                        let val = "?"
+                        if tok_kind(tokens, q2) == "NUM":
+                            val = tok_text(tokens, q2)
+                            q2 += 1
+                        let unit = ""
+                        if tok_kind(tokens, q2) == "IDENT":
+                            unit = tok_text(tokens, q2)
+                            q2 += 1
+                        if is_sym(tokens, q2, ")"):
+                            q2 += 1
+                        if cw == "deadline":
+                            contracts += [make_deadline(val, unit, tok_line(tokens, p))]
+                        else:
+                            contracts += [make_wcet(val, tok_line(tokens, p))]
+                        p = q2
+                        handled = 1
+                    else:
+                        p = q2
+                        handled = 1
+                if handled == 0:
+                    seen = 1
+                    let r = parse_stmt(tokens, p)
+                    let rp = vbuf_at((tokens).work, 0)
+                    stmts += [r]
+                    if rp > p:
+                        p = rp
+                    else:
+                        p += 1
             else:
                 seen = 1
                 let r = parse_stmt(tokens, p)
@@ -1647,6 +1694,20 @@ action parse_program(tokens: TokenStream):
                     p = rp
                     handled = 1
                 if handled == 0:
+                    items += [make_node("UNKNOWN_ITEM", "pub", ("the top level does not know the form after 'pub' on line " + tok_line(tokens, p)), 0, [], tok_line(tokens, p))]
+                    let up = skip_to_line_end(tokens, p)
+                    if up > p:
+                        p = up
+                    else:
+                        p += 1
+            elif (k == "IDENT") and (w == "requires_check") and is_sym(tokens, (p + 1), ":"):
+                # Proof-carrying build pragma (scripts/phase16/proof_carrying.kaze):
+                # `requires_check: 0` asks the verifier build to elide proven
+                # runtime boundaries. It is metadata, not an executable item.
+                let up = skip_to_line_end(tokens, p)
+                if up > p:
+                    p = up
+                else:
                     p += 1
             elif (k == "IDENT") and (w == "needs"):
                 let r = parse_needs(tokens, p)
@@ -1686,7 +1747,23 @@ action parse_program(tokens: TokenStream):
                     config += [make_tasks_bound(tok_text(tokens, q), tok_line(tokens, q))]
                     p = (q + 1)
                 else:
-                    p += 1
+                    items += [make_node("UNKNOWN_ITEM", "tasks", ("'tasks' needs 'bounded <number>' on line " + tok_line(tokens, p)), 0, [], tok_line(tokens, p))]
+                    let up = skip_to_line_end(tokens, p)
+                    if up > p:
+                        p = up
+                    else:
+                        p += 1
             else:
-                p += 1
+                # A top-level line the parser cannot read is a parse error, not
+                # silently skipped text. The grammar (dist/grammars/kaze.gbnf)
+                # only admits declarations and the proof-carrying pragma.
+                let bad = w
+                if bad == "":
+                    bad = k
+                items += [make_node("UNKNOWN_ITEM", bad, ("the top level does not know the form '" + bad + "'"), 0, [], tok_line(tokens, p))]
+                let up = skip_to_line_end(tokens, p)
+                if up > p:
+                    p = up
+                else:
+                    p += 1
     return make_program(uses, needs, items, config)

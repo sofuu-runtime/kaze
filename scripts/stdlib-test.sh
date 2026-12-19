@@ -54,9 +54,22 @@ for src in "$STDLIB_DIR"/*_test.kaze; do
         fail=$((fail + 1))
     fi
     if [ "$ASAN" = "1" ]; then
-        if "$KAZE" emit-c "$abs_src" > "$tmp/$name.c" 2>/dev/null && \
-           "$CC" -std=c99 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
-                -I dist "$tmp/$name.c" dist/kaze_rt.c dist/kaze_fs.c -lm -o "$tmp/$name.asan" 2>"$tmp/$name.asan.cc"; then
+        if "$KAZE" emit-c "$abs_src" > "$tmp/$name.c" 2>/dev/null; then
+            asan_srcs="dist/kaze_rt.c dist/kaze_fs.c"
+            asan_libs="-lm"
+            if grep -q 'kaze_bitfield.h' "$tmp/$name.c"; then
+                asan_srcs="$asan_srcs dist/kaze_bitfield.c"
+            fi
+            if grep -q 'kaze_ioq.h' "$tmp/$name.c"; then
+                asan_srcs="$asan_srcs dist/kaze_ioq.c"
+                asan_libs="$asan_libs -pthread"
+            fi
+            if grep -q 'kaze_tensor.h' "$tmp/$name.c"; then
+                asan_srcs="$asan_srcs dist/kaze_tensor.c dist/kaze_quant.c dist/kaze_gguf.c dist/kaze_llama.c dist/kaze_tokenizer.c dist/kaze_autograd.c dist/kaze_gemm_avx2.c dist/kaze_dataset.c dist/kaze_safetensors.c dist/kaze_image.c dist/kaze_gpu.c"
+                asan_libs="$asan_libs -pthread"
+            fi
+            if "$CC" -std=c99 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+                -I dist "$tmp/$name.c" $asan_srcs $asan_libs -o "$tmp/$name.asan" 2>"$tmp/$name.asan.cc"; then
             # LeakSanitizer does not exist on Darwin; there ASan still checks overflows and
             # UBSan still checks undefined behaviour, and the arena has its own accounting.
             leakopt="detect_leaks=1"
@@ -73,9 +86,13 @@ for src in "$STDLIB_DIR"/*_test.kaze; do
                 grep -E 'ERROR|SUMMARY|runtime error' "$tmp/$name.asan.out" | head -3 | sed 's/^/    /'
                 fail=$((fail + 1))
             fi
+            else
+                printf 'FAIL  %-22s asan build failed\n' "$name"
+                head -3 "$tmp/$name.asan.cc" | sed 's/^/    /'
+                fail=$((fail + 1))
+            fi
         else
-            printf 'FAIL  %-22s asan build failed\n' "$name"
-            head -3 "$tmp/$name.asan.cc" | sed 's/^/    /'
+            printf 'FAIL  %-22s emit-c failed\n' "$name"
             fail=$((fail + 1))
         fi
     fi

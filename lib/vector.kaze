@@ -12,7 +12,12 @@ action vector_new() -> list:
     return []
 
 action vector_push(xs, x) -> list:
-    return (xs + [x])
+    # A Kaze list is a shared, arena-backed header. `xs + [x]` allocates a
+    # second list and copies every element, so a loop that builds an n-element
+    # vector that way costs O(n^2) arena bytes. `list_push` reserves one slot
+    # and stores in place, which is what the module's own comment promises.
+    list_push(xs, x)
+    return xs
 
 action vector_size(xs) -> num:
     return len(xs)
@@ -38,9 +43,9 @@ action vector_set(xs, i, x) -> list:
     let k = 0
     for v in xs:
         if k == i:
-            out += [x]
+            list_push(out, x)
         else:
-            out += [v]
+            list_push(out, v)
         k += 1
     return out
 
@@ -65,7 +70,7 @@ action vector_slice(xs, from, count) -> list:
     let k = 0
     for v in xs:
         if (k >= from) and (k < (from + count)):
-            out += [v]
+            list_push(out, v)
         k += 1
     return out
 
@@ -77,7 +82,7 @@ action vector_reverse(xs) -> list:
     let k = len(xs)
     while k > 0 bounded 1000000:
         k -= 1
-        out += [((xs)[k] otherwise 0)]
+        list_push(out, ((xs)[k] otherwise 0))
     return out
 
 action vector_sum(xs) -> num:
@@ -112,7 +117,7 @@ action vector_remove_at(xs, i) -> list:
     let k = 0
     for v in xs:
         if k != i:
-            out += [v]
+            list_push(out, v)
         k += 1
     return out
 
@@ -128,12 +133,12 @@ action vector_insert_at(xs, i, x) -> list:
     let placed = 0
     for v in xs:
         if (k == at) and (placed == 0):
-            out += [x]
+            list_push(out, x)
             placed = 1
-        out += [v]
+        list_push(out, v)
         k += 1
     if placed == 0:
-        out += [x]
+        list_push(out, x)
     return out
 
 # Ascending insertion sort: deterministic, in one pass of the arena, no recursion.

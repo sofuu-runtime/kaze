@@ -1,0 +1,29 @@
+#version 450
+// kaze_matmul: dense F32 GEMM C[M,N] = op(A) @ op(B), row-major.
+// op(A): TA == 1 means A is [K,M]; op(B): TB == 1 means B is [N,K].
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(std430, binding = 0) readonly buffer A { float a[]; };
+layout(std430, binding = 1) readonly buffer B { float b[]; };
+layout(std430, binding = 2) writeonly buffer C { float c[]; };
+layout(push_constant) uniform PC {
+    int M;
+    int N;
+    int K;
+    int TA;
+    int TB;
+} pc;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    int total = pc.M * pc.N;
+    if (int(idx) >= total) return;
+    int i = int(idx) / pc.N;
+    int j = int(idx) - i * pc.N;
+    float acc = 0.0;
+    for (int kk = 0; kk < pc.K; ++kk) {
+        float av = (pc.TA != 0) ? a[kk * pc.M + i] : a[i * pc.K + kk];
+        float bv = (pc.TB != 0) ? b[j * pc.K + kk] : b[kk * pc.N + j];
+        acc += av * bv;
+    }
+    c[idx] = acc;
+}

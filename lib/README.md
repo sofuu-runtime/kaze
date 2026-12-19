@@ -15,7 +15,7 @@ text and wire-format modules are used by both missions and ordinary programs.
 
 These modules are self-contained (`needs:` is empty). Each has a suite under
 `tests/stdlib/`; `bash scripts/stdlib-test.sh` runs every suite in that
-directory (twenty-seven today) through the C path. The format-5 bytecode writer
+directory (thirty today) through the C path. The format-5 bytecode writer
 is a separate surface and is not claimed here.
 
 | Module | Provides | Notes |
@@ -138,6 +138,26 @@ the harness under the sanitizers.
 `lib/time.kaze` divides with floor semantics because Hinnant's
 civil-from-days requires it; a truncating division returned an invalid date for
 day numbers before the epoch (`time_civil_from_days(-719469)` is `0000-02-29`).
+
+### Agentic runtime and edge RAG (Phase 18)
+
+Added by Phase 18. Both modules are pure Kaze records and helpers with bounded
+loops and explicit `needs:` declarations.
+
+| Module | Provides | Needs |
+| :--- | :--- | :--- |
+| `lib/agent.kaze` | `AgentTrace`, `ToolCall`, `ConfidenceScore`, `agent_trace_new`, `agent_fuel_ok/left`, `agent_score`, `agent_budget_missing/ok`, `agent_dispatch`, `agent_react`, `agent_trace_text` | `tool`, `ai`, `log` |
+| `lib/rag.kaze` | `RagDocument`, `RagMatch`, `RagResult`, `rag_retrieve`, `rag_context`, `rag_infer`, `rag_pipeline` | `memory` (imports `lib/embeddings.kaze`) |
+
+`agent` records every tool attempt in an `AgentTrace` and replaces the committed
+trace only after a call succeeds; a catchable host failure runs the recovery
+branch and leaves the prior state intact. Fuel quotas are checked before every
+step, capability budgets are compared against the authorised envelope, and
+confidence is clamped to `[0, 1]` before thresholding. `rag` couples
+`vec_top_k` from `lib/embeddings.kaze` with zero-copy GGUF inference through
+`model_open`/`model_forward`/`model_close`; the model handle closes its meta,
+scratch and KV arenas so `ASAN=1` runs report no leaks. Suites:
+`tests/stdlib/agent_test.kaze` and `tests/stdlib/rag_test.kaze`.
 
 ### Pervasive Multicore Parallelism
 

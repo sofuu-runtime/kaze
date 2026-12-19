@@ -1,0 +1,143 @@
+# dap.kaze -- the pure-Kaze half of the Debug Adapter Protocol server (Phase 20).
+#
+# The transport problem is the same one compiler/lsp.kaze names: a Kaze program
+# has one input and one output. The host (`kaze lsp --dap` in dist/kaze_cli.c)
+# owns the pipes and the lldb-dap child; this module owns the parts of the
+# debugger that are language knowledge:
+#
+#   * `debug-c`: turn the compiler's emitted C into debug C -- insert the
+#     `#line 1 "<source>"` directive that maps the routine section back to the
+#     original .kaze file, and inject the telemetry helpers the debugger
+#     evaluates (arena usage, capacity, live/declared fibers, task switches).
+#   * `expr`: translate the Kaze telemetry expression a client evaluates
+#     (`kaze_arena_used()`, `kaze.fibers.live`, ...) into the C helper call
+#     lldb-dap can evaluate in the stopped frame.
+#
+# No protocol framing lives here: the host forwards standard DAP requests and
+# events verbatim to lldb-dap and only synthesizes the two messages it owns
+# (the launch translation and the normalized telemetry reply).
+use "./module.kaze"
+use "./ast.kaze"
+use "./checker.kaze"
+action dap_find(hay: text, needle: text) -> num:
+    let n = len(hay)
+    let m = len(needle)
+    if m == 0:
+        return 0
+    if m > n:
+        return (0 - 1)
+    let i = 0
+    let found = (0 - 1)
+    while ((i + m) <= n) and (found < 0) bounded 10000000:
+        let ok = 1
+        let j = 0
+        while (j < m) and (ok == 1) bounded 4000:
+            if ((hay)[(i + j)] otherwise "") != ((needle)[j] otherwise ""):
+                ok = 0
+            j += 1
+        if ok == 1:
+            found = i
+        else:
+            i += 1
+    return found
+
+action dap_replace_first(text: text, needle: text, repl: text) -> text:
+    let at = dap_find(text, needle)
+    if at < 0:
+        return text
+    let end = (at + len(needle))
+    return (mz_slice(text, 0, at) + repl + mz_slice(text, end, len(text)))
+
+action dap_escape_path(s: text) -> text:
+    let out = ""
+    let i = 0
+    let n = len(s)
+    while i < n bounded 1000000:
+        let c = ((s)[i] otherwise "")
+        if c == "\"":
+            out += "\\\""
+        elif c == "\\":
+            out += "\\\\"
+        else:
+            out += c
+        i += 1
+    return out
+
+action dap_helpers_c() -> text:
+    let out = "/* kaze-dap telemetry helpers */\n"
+    out += "KZ_MAYBE_UNUSED size_t kz_dap_arena_used(void) { return kaze_arena_used(&kz_arena); }\n"
+    out += "KZ_MAYBE_UNUSED size_t kz_dap_arena_capacity(void) { return kaze_arena_capacity(&kz_arena); }\n"
+    out += "KZ_MAYBE_UNUSED long kz_dap_fibers_live(void) { return kz_live_tasks(); }\n"
+    out += "KZ_MAYBE_UNUSED long kz_dap_fibers_declared(void) { return kz_tasks_declared; }\n"
+    out += "KZ_MAYBE_UNUSED long kz_dap_switches(void) { return kz_switch_count; }\n"
+    return out
+
+# The emitted C carries `#line` tags per statement but no file identity at the
+# routine boundary. Prepending one line directive restores the .kaze file for
+# every routine in the entry module so lldb-dap resolves source-line
+# breakpoints by path. The helpers sit in the same translation unit beside the
+# static runtime helpers they call.
+action dap_debug_c(csrc: text, srcpath: text) -> text:
+    let path = srcpath
+    if path == "":
+        path = "kaze-source.kaze"
+    let marker = "/* --- Routines --- */"
+    let tagged_line = ("#line 1 \"" + dap_escape_path(path) + "\"\n" + marker)
+    let tagged = dap_replace_first(csrc, marker, tagged_line)
+    let helpers = dap_helpers_c()
+    let main_marker = "/* --- Main Entry Point --- */"
+    let out = dap_replace_first(tagged, main_marker, (helpers + "\n" + main_marker))
+    if dap_find(out, "kaze-dap telemetry helpers") < 0:
+        out = (tagged + "\n" + helpers)
+    return out
+
+action dap_trim(s: text) -> text:
+    let n = len(s)
+    let start = 0
+    let going = 1
+    while (start < n) and (going == 1) bounded 1000000:
+        let c = ((s)[start] otherwise "")
+        if (c == " ") or (c == "\t") or (c == "r") or (c == "\n"):
+            start += 1
+        else:
+            going = 0
+    let stop = n
+    let going2 = 1
+    while (stop > start) and (going2 == 1) bounded 1000000:
+        let c = ((s)[(stop - 1)] otherwise "")
+        if (c == " ") or (c == "\t") or (c == "r") or (c == "\n"):
+            stop -= 1
+        else:
+            going2 = 0
+    return mz_slice(s, start, stop)
+
+# Translate a Kaze telemetry expression to the C helper lldb-dap can evaluate.
+# Empty result means "not a telemetry expression": the host forwards the
+# original evaluate request untouched.
+action dap_translate_expr(expr: text) -> text:
+    let e = dap_trim(expr)
+    if (e == "kaze_arena_used()") or (e == "kaze_arena_used") or (e == "kaze.arena.used") or (e == "kaze.arena_used"):
+        return "kz_dap_arena_used()"
+    if (e == "kaze_arena_capacity()") or (e == "kaze_arena_capacity") or (e == "kaze.arena.capacity") or (e == "kaze.arena_capacity"):
+        return "kz_dap_arena_capacity()"
+    if (e == "kaze_fibers_live()") or (e == "kaze_fibers_live") or (e == "kaze.fibers.live") or (e == "kaze_fibers_pending()"):
+        return "kz_dap_fibers_live()"
+    if (e == "kaze_fibers_declared()") or (e == "kaze_fibers_declared") or (e == "kaze.fibers.declared"):
+        return "kz_dap_fibers_declared()"
+    if (e == "kaze_switches()") or (e == "kaze_switches") or (e == "kaze.switches"):
+        return "kz_dap_switches()"
+    return ""
+
+# Compiler mode `dap` dispatcher. `src` is the emitted C text for `debug-c`
+# (read from the file the host names) or the expression for `expr`; `sub` is
+# the operation ("debug-c" or "expr").
+action dap_dispatch(src: text, sub: text, extra: text) -> text:
+    if sub == "expr":
+        return dap_translate_expr(src)
+    if sub == "debug-c":
+        let path = env_text("KAZE_DAP_SOURCE", "")
+        if path == "":
+            let sp = source_path()
+            path = sp
+        return dap_debug_c(src, path)
+    return ""

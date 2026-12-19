@@ -1,0 +1,15 @@
+# Synthetic over-budget routine: the static control-flow estimate for a
+# 60-iteration bounded loop exceeds both the declared @wcet ceiling and the
+# 1 us @deadline budget (480 cycles at 480 MHz).
+action busy(n) -> num:
+    @deadline(1 us)
+    @wcet(20 cycles)
+    let total = 0
+    let i = 0
+    while i < 60 bounded 64:
+        set total to total + i
+        set i to i + 1
+    return total
+
+action main() -> num:
+    return busy(60)

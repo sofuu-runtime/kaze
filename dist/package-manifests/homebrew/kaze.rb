@@ -1,7 +1,8 @@
 class Kaze < Formula
   desc "Ultra-strict systems programming language for AI and machines"
   homepage "https://github.com/sofuu-runtime/kaze"
-  url "https://github.com/sofuu-runtime/kaze/archive/refs/tags/v1.0.0.tar.gz"
+  url "https://github.com/sofuu-runtime/kaze/releases/download/v1.0.0/kaze-1.0.0-src.tar.gz"
+  sha256 "95edbe804ca727addfce52de2c8e80e70029607abdc38b42ca25b774cfc6f0c9"
   license "MIT"
 
   depends_on "make" => :build

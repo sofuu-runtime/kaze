@@ -29,6 +29,7 @@ OUT = os.path.join(DIST, "kaze_embedded_rt.h")
 FILES = [
     "kaze_rt.h",
     "kaze_rt.c",
+    "kaze_wasm.c",
     "kaze_fs.h",
     "kaze_fs.c",
     "kaze_bitfield.h",
@@ -59,10 +60,15 @@ FILES = [
     "kaze_mavlink.h",
     "kaze_mavlink.c",
     "kaze_sitl_client.c",
+    "kaze_swarm.c",
     "kaze_metal.h",
     "kaze_metal.m",
     "kaze_blas.h",
     "kaze_blas.c",
+    "kaze_wgpu.c",
+    "kaze_wgsl.h",
+    "kaze_vulkan.c",
+    "kaze_vulkan_spv.h",
 ]
 
 

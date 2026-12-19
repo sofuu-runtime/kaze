@@ -17,7 +17,7 @@ diagnostic cannot land undocumented.
 | `E_KAZE_BOUNDS` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   7. a constant index outside a literal's length:           E_KAZE_BOUNDS` |
 | `E_KAZE_BYTECODE_TEXT` | `compiler/kaze_self.kaze`, `compiler/main.kaze` | `return [bc_fail(st, "E_KAZE_BYTECODE_TEXT: a text constant is longer than 100000 bytes; the module writer's field cap cannot name it without truncating the p...` |
 | `E_KAZE_CALL_ARGS` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `out += [diag("E_KAZE_CALL_ARGS", (e).line, ("'" + name + "' expects 2 arguments: collection and pure worker routine"))]` |
-| `E_KAZE_CAP_DENIED` | `compiler/kaze_self.kaze`, `compiler/module.kaze` | `out += [diag_in("E_KAZE_CAP_DENIED", (call).line, ("calling '" + mz_basename((target).path) + "." + (item).name + "' needs '" + f + "'; declare it in this mo...` |
+| `E_KAZE_CAP_DENIED` | `compiler/kaze_self.kaze`, `compiler/module.kaze`, `compiler/pkg.kaze` | `diags += [diag_in("E_KAZE_CAP_DENIED", 1, ("module '" + (m).path + "' needs capability '" + fam + "' (from '" + w + "') not declared in root kaze.toml [capab...` |
 | `E_KAZE_CAP_OP` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   2. a capability operation the registry does not know:     E_KAZE_CAP_OP` |
 | `E_KAZE_CAP_UNKNOWN` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#  11. a needs: entry that is not a family or an instance:    E_KAZE_CAP_UNKNOWN` |
 | `E_KAZE_CASING` | `compiler/checker.kaze`, `compiler/kaze_self.kaze`, `compiler/module.kaze` | `out += [diag("E_KAZE_CASING", (f).line, ("field '" + (f).name + "' must start with a lowercase letter or underscore"))]` |
@@ -25,6 +25,7 @@ diagnostic cannot land undocumented.
 | `E_KAZE_CONTRACT` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze`, `compiler/main.kaze` | `# E_KAZE_CONTRACT. Elision when every call site is proved comes later; correctness` |
 | `E_KAZE_CONTRACT_NOT_BOOL` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#  10. a requires/ensures clause that is not boolean:         E_KAZE_CONTRACT_NOT_BOOL` |
 | `E_KAZE_CYCLIC_IMPORT` | `compiler/kaze_self.kaze`, `compiler/module.kaze` | `cur_diags += [diag_in("E_KAZE_CYCLIC_IMPORT", (u).line, ("cyclic module dependency: " + mz_cycle_text(next_stack, target)), norm)]` |
+| `E_KAZE_DEADLINE_OVERRUN` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `# and refuse an over-budget routine with E_KAZE_DEADLINE_OVERRUN. The cost` |
 | `E_KAZE_DIV0` | `compiler/ir.kaze`, `compiler/kaze_self.kaze` | `# returned a bare division here and made the E_KAZE_DIV0 trap dead code.` |
 | `E_KAZE_DUPLICATE_ROUTINE` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `out += [diag("E_KAZE_DUPLICATE_ROUTINE", (item).line, ("routine '" + (item).name + "' is declared more than once"))]` |
 | `E_KAZE_EMBED_API` | `compiler/kaze_self.kaze`, `compiler/main.kaze` | `return "#error \"E_KAZE_EMBED_API: compiler/embed_api_c.c is missing\"\n"` |
@@ -40,17 +41,19 @@ diagnostic cannot land undocumented.
 | `E_KAZE_IMPURE_PARALLEL` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `out += [diag("E_KAZE_IMPURE_PARALLEL", (e).line, ("'" + name + "' worker routine '" + fn_name + "' is impure; parallel operations require pure actions (needs...` |
 | `E_KAZE_IR_INVALID` | `compiler/ir.kaze`, `compiler/kaze_self.kaze`, `compiler/qbe_codegen.kaze` | `errors += [("E_KAZE_IR_INVALID: duplicate routine '" + (f).name + "'")]` |
 | `E_KAZE_IR_UNHANDLED` | `compiler/ir.kaze`, `compiler/kaze_self.kaze`, `compiler/main.kaze` | `if (len((lowered).errors) > 0) or (ir_text_has(out, "E_KAZE_IR_UNHANDLED") == 1):` |
-| `E_KAZE_LOOP_BOUND` | `compiler/checker.kaze`, `compiler/codegen.kaze`, `compiler/ir.kaze` | `# ten and trapped E_KAZE_LOOP_BOUND at 10000.` |
+| `E_KAZE_LOOP_BOUND` | `compiler/checker.kaze`, `compiler/codegen.kaze`, `compiler/ir.kaze` | `# blocks (64 MB). Either stops the run with E_KAZE_LOOP_BOUND instead of producing a` |
 | `E_KAZE_LOOP_UNBOUNDED` | `compiler/checker.kaze`, `compiler/ir.kaze`, `compiler/kaze_self.kaze` | `#   8. a while loop with no bounded ceiling:                  E_KAZE_LOOP_UNBOUNDED` |
 | `E_KAZE_MACHINE_PARSE` | `compiler/kaze_self.kaze`, `compiler/machine.kaze` | `if ((item).kind == "UNKNOWN_ITEM") and (m2_find_text((item).val_str, "E_KAZE_MACHINE_PARSE") == 0):` |
 | `E_KAZE_MACHINE_UNSUPPORTED` | `compiler/kaze_self.kaze`, `compiler/machine.kaze` | `if m2_find_text(out, (character(1) + "E_KAZE_MACHINE_UNSUPPORTED")) >= 0:` |
 | `E_KAZE_MISSING_CAPABILITY` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `out += [diag("E_KAZE_MISSING_CAPABILITY", (e).line, ("'" + name + "' touches hardware registers; declare 'needs: regs' at the top of the program"))]` |
 | `E_KAZE_MISSING_FALLBACK` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#      length guard:                                          E_KAZE_MISSING_FALLBACK` |
-| `E_KAZE_MODULE_NOT_FOUND` | `compiler/kaze_self.kaze`, `compiler/module.kaze` | `cur_diags += [diag_in("E_KAZE_MODULE_NOT_FOUND", (u).line, "use needs a module path, such as \"./lib.kaze\" or \"std/json\"", norm)]` |
+| `E_KAZE_MODULE_NOT_FOUND` | `compiler/kaze_self.kaze`, `compiler/module.kaze`, `compiler/pkg.kaze` | `cur_diags += [diag_in("E_KAZE_MODULE_NOT_FOUND", (u).line, "use needs a module path, such as \"./lib.kaze\" or \"std/json\"", norm)]` |
 | `E_KAZE_MODULE_UNIT` | `compiler/kaze_self.kaze`, `compiler/main.kaze` | `return mz_error_c([diag_in("E_KAZE_MODULE_UNIT", 1, "emit-c-unit needs a source path and a module tag", path)])` |
 | `E_KAZE_OOM` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze` | `out += "    if (!kaze_arena_init_heap(&kz_arena, kz_arena_bytes())) { fprintf(stderr, \"E_KAZE_OOM: cannot reserve the arena\\n\"); return 70; }\n"` |
 | `E_KAZE_PARAM` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze` | `h += "        fprintf(stderr, \"E_KAZE_PARAM: parameter '%s' of '%s' is declared as %s and has no value; provide --arg %s=<value>, the environment variable A...` |
 | `E_KAZE_PARSE` | `compiler/checker.kaze`, `compiler/kaze_self.kaze`, `compiler/lexer.kaze` | `#  12. an expression the parser could not read:               E_KAZE_PARSE` |
+| `E_KAZE_PKG_CHECKSUM_MISMATCH` | `compiler/kaze_self.kaze`, `compiler/pkg.kaze` | `diags += [diag_in("E_KAZE_PKG_CHECKSUM_MISMATCH", 1, ("module '" + (m).path + "' digest " + (m).sha256 + " does not match kaze.lock " + (e).sha256), (m).file)]` |
+| `E_KAZE_PKG_UNVERIFIED` | `compiler/kaze_self.kaze`, `compiler/pkg.kaze` | `# dependency that names a URL is refused with E_KAZE_PKG_UNVERIFIED.` |
 | `E_KAZE_PRIVATE_SYMBOL` | `compiler/kaze_self.kaze`, `compiler/module.kaze` | `out += [diag_in("E_KAZE_PRIVATE_SYMBOL", (s).line, ("'" + name + "' is private to '" + mz_basename((u).name) + "'; mark it pub to export it"), (module).path)]` |
 | `E_KAZE_QBE_UNKNOWN_SLOT` | `compiler/kaze_self.kaze`, `compiler/qbe_codegen.kaze` | `errs += ("E_KAZE_QBE_UNKNOWN_SLOT: " + (ins).op + " on undeclared slot '" + (ins).a + "'\n")` |
 | `E_KAZE_RECORD_NO_FIELDS` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `out += [diag("E_KAZE_RECORD_NO_FIELDS", (item).line, ("record '" + (item).name + "' declares no fields; indent each 'name: type' line under it"))]` |
@@ -59,6 +62,8 @@ diagnostic cannot land undocumented.
 | `E_KAZE_RESERVED_NAME` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `out += [diag("E_KAZE_RESERVED_NAME", (item).line, ("'" + (item).name + "' is a builtin; a routine may not reuse the name"))]` |
 | `E_KAZE_SHAPE_MISMATCH` | `compiler/checker.kaze`, `compiler/kaze_self.kaze`, `compiler/module.kaze` | `out += [diag_in("E_KAZE_SHAPE_MISMATCH", (call).line, ("'" + (item).name + "' expects " + render_spec(want_shape) + " for '" + (p).name + "' but the argument...` |
 | `E_KAZE_STATIC_GRAD` | `compiler/autograd.kaze`, `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `# user routine or uses an op without a VJP is refused with E_KAZE_STATIC_GRAD` |
+| `E_KAZE_SWARM_AUTH` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze` | `h += " * Authentication failures are E_KAZE_SWARM_AUTH; a lost quorum is\n"` |
+| `E_KAZE_SWARM_QUORUM_LOST` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze` | `h += " * E_KAZE_SWARM_QUORUM_LOST. */\n"` |
 | `E_KAZE_TAG_COLLISION` | `compiler/kaze_self.kaze`, `compiler/module.kaze` | `cur_diags += [diag_in("E_KAZE_TAG_COLLISION", 1, ("module tag " + tag + " is shared by " + (m).path + " and " + norm + "; rename one path"), norm)]` |
 | `E_KAZE_TASK_BOUND` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze` | `h += "        kz_conc_fail(\"E_KAZE_TASK_BOUND\", \"the task ceiling is reached; raise KAZE_MAX_TASKS or spawn fewer tasks\");\n"` |
 | `E_KAZE_UNIT_MISMATCH` | `compiler/checker.kaze`, `compiler/kaze_self.kaze`, `compiler/module.kaze` | `# reports as E_KAZE_UNIT_MISMATCH. Literals and in-unit wrappers carry a dimension;` |
@@ -66,4 +71,4 @@ diagnostic cannot land undocumented.
 | `E_KAZE_UNSUPPORTED` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze`, `compiler/machine.kaze` | `h += "    fprintf(stderr, \"E_KAZE_UNSUPPORTED: %s is not lowered by the pure-Kaze C emitter\\n\", what);\n"` |
 | `E_KAZE_YIELD` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   a. yield only inside a fiber body                 E_KAZE_YIELD` |
 
-Total: 58 codes in 18 compiler files.
+Total: 63 codes in 20 compiler files.

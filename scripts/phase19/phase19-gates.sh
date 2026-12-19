@@ -906,6 +906,14 @@ if r.returncode != 0 or "name=kaze-test" not in r.stdout:
 if (work / "round.gguf.tmp").exists():
     fail("the temporary GGUF was left behind")
 
+# The .kaze surface expects the multi-target fixtures under /tmp.
+Path("/tmp/kaze-p19-targets.csv").write_text(
+    "x1,x2,y1,y2\n0,0,1,0\n1,0,0,1\n0,1,0,1\n1,1,1,0\n")
+Path("/tmp/kaze-p19-targets.jsonl").write_text(
+    '{"x":[0,0],"y":[1,0]}\n'
+    '{"x":[1,0],"y":[0,1]}\n'
+    '{"x":[0,1],"y":[0,1]}\n'
+    '{"x":[1,1],"y":[1,0]}\n')
 kaze = subprocess.run([str(Path("bin/kaze")), "run",
                        "tests/phase19/targets_gguf.kaze"],
                       cwd=str(Path.cwd()), capture_output=True, text=True)

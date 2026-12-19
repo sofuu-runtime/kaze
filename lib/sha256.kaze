@@ -53,7 +53,10 @@ action sha256_message_bytes(t) -> list:
     let i = 0
     let n = len(t)
     while i < n bounded 50000000:
-        out += [((code((t)[i]) otherwise 0) & 255)]
+        # A capability fallback must be the whole value of its statement, so
+        # bind the byte first and mask it after.
+        let b = (code((t)[i]) otherwise 0)
+        out += [(b & 255)]
         i += 1
     return out
 
