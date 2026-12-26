@@ -1,0 +1,3 @@
+needs policy
+filter f(x):
+    return 1

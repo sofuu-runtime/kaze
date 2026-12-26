@@ -393,6 +393,18 @@
       "notes": "filter has a path with no allow/reject verdict."
     },
     {
+      "code": "E_KAZE_FILTER_VERDICT",
+      "kind": "check",
+      "fixture": "cases/filter_verdict.kaze",
+      "expect_exit": 1,
+      "expect_line": 3,
+      "expect_file": "cases/filter_verdict.kaze",
+      "message_contains": [
+        "a filter may only return policy.allow(...) or policy.reject(...)"
+      ],
+      "notes": "A filter may only return an explicit policy.allow(...) or policy.reject(...) verdict; a bare or non-verdict return is rejected."
+    },
+    {
       "code": "E_KAZE_FUEL_EXHAUSTED",
       "kind": "emit-c-run",
       "fixture": "cases/fuel_exhausted.kaze",
@@ -569,6 +581,21 @@
         "E_KAZE_MACHINE_UNSUPPORTED at line 3"
       ],
       "notes": "Machine form with an unreadable expression is refused at line 3."
+    },
+    {
+      "code": "E_KAZE_MASKED_FAULT",
+      "kind": "check",
+      "fixture": "cases/masked_fault.kaze",
+      "env": {
+        "KAZE_STRICT_FAULTS": "1"
+      },
+      "expect_exit": 1,
+      "expect_line": 3,
+      "expect_file": "cases/masked_fault.kaze",
+      "message_contains": [
+        "a capability read falls back to a bare zero or empty value"
+      ],
+      "notes": "Under --strict-faults (KAZE_STRICT_FAULTS=1), an effector routine masking a failed sensor read with a bare 0 fallback is rejected; default mode stays unchanged."
     },
     {
       "code": "E_KAZE_MISSING_CAPABILITY",
@@ -865,6 +892,21 @@
         "is shared by"
       ],
       "notes": "Check runs on main.kaze which imports yqvvuchi.kaze and hmjzpxhv.kaze; their colliding djb2 suffixes make a real 31-bit module-tag collision regardless of checkout path, and the diagnostic is attached to the second loaded module hmjzpxhv.kaze line 1."
+    },
+    {
+      "code": "E_KAZE_TAINT_FLOW",
+      "kind": "check",
+      "fixture": "cases/taint_flow.kaze",
+      "env": {
+        "KAZE_STRICT_TAINT": "1"
+      },
+      "expect_exit": 1,
+      "expect_line": 4,
+      "expect_file": "cases/taint_flow.kaze",
+      "message_contains": [
+        "tainted data flows into 'drone.goto'"
+      ],
+      "notes": "Under --strict-taint (KAZE_STRICT_TAINT=1), untrusted swarm.wait output flowing directly into a drone sink is rejected; a filter call clears taint."
     },
     {
       "code": "E_KAZE_TASK_BOUND",

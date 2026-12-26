@@ -37,6 +37,7 @@ diagnostic cannot land undocumented.
 | `E_KAZE_FIBER_TARGET` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `out += [diag("E_KAZE_FIBER_TARGET", (sp).line, ("'" + (sp).name + "' is not a fiber declared in this file; declare it with 'fiber " + (sp).name + "(...)'"))]` |
 | `E_KAZE_FIBER_TRY` | `compiler/checker.kaze`, `compiler/codegen.kaze`, `compiler/kaze_self.kaze` | `#   d. a fiber may not contain try                     E_KAZE_FIBER_TRY` |
 | `E_KAZE_FILTER_FALLTHROUGH` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   4. a filter whose body can fall off the end:              E_KAZE_FILTER_FALLTHROUGH` |
+| `E_KAZE_FILTER_VERDICT` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#  13. a filter return that is not a policy verdict:          E_KAZE_FILTER_VERDICT` |
 | `E_KAZE_FUEL_EXHAUSTED` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze` | `h += "    if (f->fuel <= 0) kz_conc_fail(\"E_KAZE_FUEL_EXHAUSTED\", \"a task spent its whole fuel budget\");\n"` |
 | `E_KAZE_GUARD` | `compiler/codegen.kaze`, `compiler/ir.kaze`, `compiler/kaze_self.kaze` | `code = (code + ind + "    fprintf(stderr, \"E_KAZE_GUARD: the invariant at line " + (s).line + " is false\\n\");\n")` |
 | `E_KAZE_HOLE` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `diags += [diag("E_KAZE_HOLE", (e).line, ("unfinished hole: expected " + what + "; run 'kaze check --holes --json' for its context"))]` |
@@ -50,6 +51,7 @@ diagnostic cannot land undocumented.
 | `E_KAZE_LOOP_UNBOUNDED` | `compiler/checker.kaze`, `compiler/ir.kaze`, `compiler/kaze_self.kaze` | `#   8. a while loop with no bounded ceiling:                  E_KAZE_LOOP_UNBOUNDED` |
 | `E_KAZE_MACHINE_PARSE` | `compiler/kaze_self.kaze`, `compiler/machine.kaze` | `if ((item).kind == "UNKNOWN_ITEM") and (m2_find_text((item).val_str, "E_KAZE_MACHINE_PARSE") == 0):` |
 | `E_KAZE_MACHINE_UNSUPPORTED` | `compiler/kaze_self.kaze`, `compiler/machine.kaze` | `if m2_find_text(out, (character(1) + "E_KAZE_MACHINE_UNSUPPORTED")) >= 0:` |
+| `E_KAZE_MASKED_FAULT` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#      effector routine:                                      E_KAZE_MASKED_FAULT` |
 | `E_KAZE_MISSING_CAPABILITY` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `out += [diag("E_KAZE_MISSING_CAPABILITY", (e).line, ("'" + name + "' touches hardware registers; declare 'needs: regs' at the top of the program"))]` |
 | `E_KAZE_MISSING_FALLBACK` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#      length guard:                                          E_KAZE_MISSING_FALLBACK` |
 | `E_KAZE_MODULE_NOT_FOUND` | `compiler/kaze_self.kaze`, `compiler/module.kaze`, `compiler/pkg.kaze` | `cur_diags += [diag_in("E_KAZE_MODULE_NOT_FOUND", (u).line, "use needs a module path, such as \"./lib.kaze\" or \"std/json\"", norm)]` |
@@ -58,7 +60,7 @@ diagnostic cannot land undocumented.
 | `E_KAZE_PARAM` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze` | `h += "        fprintf(stderr, \"E_KAZE_PARAM: parameter '%s' of '%s' is declared as %s and has no value; provide --arg %s=<value>, the environment variable A...` |
 | `E_KAZE_PARSE` | `compiler/checker.kaze`, `compiler/kaze_self.kaze`, `compiler/lexer.kaze` | `#  12. an expression the parser could not read:               E_KAZE_PARSE` |
 | `E_KAZE_PKG_CHECKSUM_MISMATCH` | `compiler/kaze_self.kaze`, `compiler/pkg.kaze` | `diags += [diag_in("E_KAZE_PKG_CHECKSUM_MISMATCH", 1, ("module '" + (m).path + "' digest " + (m).sha256 + " does not match kaze.lock " + (e).sha256), (m).file)]` |
-| `E_KAZE_PKG_UNVERIFIED` | `compiler/kaze_self.kaze`, `compiler/pkg.kaze` | `# dependency that names a URL is refused with E_KAZE_PKG_UNVERIFIED.` |
+| `E_KAZE_PKG_UNVERIFIED` | `compiler/kaze_self.kaze`, `compiler/module.kaze`, `compiler/pkg.kaze` | `# dependency that names a URL is refused with E_KAZE_PKG_UNVERIFIED.` |
 | `E_KAZE_PRIVATE_SYMBOL` | `compiler/kaze_self.kaze`, `compiler/module.kaze` | `out += [diag_in("E_KAZE_PRIVATE_SYMBOL", (s).line, ("'" + name + "' is private to '" + mz_basename((u).name) + "'; mark it pub to export it"), (module).path)]` |
 | `E_KAZE_QBE_UNKNOWN_SLOT` | `compiler/kaze_self.kaze`, `compiler/qbe_codegen.kaze` | `errs += ("E_KAZE_QBE_UNKNOWN_SLOT: " + (ins).op + " on undeclared slot '" + (ins).a + "'\n")` |
 | `E_KAZE_RECORD_NO_FIELDS` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `out += [diag("E_KAZE_RECORD_NO_FIELDS", (item).line, ("record '" + (item).name + "' declares no fields; indent each 'name: type' line under it"))]` |
@@ -72,6 +74,7 @@ diagnostic cannot land undocumented.
 | `E_KAZE_SWARM_AUTH` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze` | `h += " * Authentication failures are E_KAZE_SWARM_AUTH; a lost quorum is\n"` |
 | `E_KAZE_SWARM_QUORUM_LOST` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze` | `h += " * E_KAZE_SWARM_QUORUM_LOST. */\n"` |
 | `E_KAZE_TAG_COLLISION` | `compiler/kaze_self.kaze`, `compiler/module.kaze` | `cur_diags += [diag_in("E_KAZE_TAG_COLLISION", 1, ("module tag " + tag + " is shared by " + (m).path + " and " + norm + "; rename one path"), norm)]` |
+| `E_KAZE_TAINT_FLOW` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#  15. --strict-taint: untrusted data flows into a sink:      E_KAZE_TAINT_FLOW` |
 | `E_KAZE_TASK_BOUND` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze` | `h += "        kz_conc_fail(\"E_KAZE_TASK_BOUND\", \"the task ceiling is reached; raise KAZE_MAX_TASKS or spawn fewer tasks\");\n"` |
 | `E_KAZE_TRAP` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze` | `h += "    const char* c = (code != NULL) ? code : \"E_KAZE_TRAP\";\n"` |
 | `E_KAZE_UNIT_MISMATCH` | `compiler/checker.kaze`, `compiler/kaze_self.kaze`, `compiler/module.kaze` | `# reports as E_KAZE_UNIT_MISMATCH. Literals and in-unit wrappers carry a dimension;` |
@@ -79,4 +82,4 @@ diagnostic cannot land undocumented.
 | `E_KAZE_UNSUPPORTED` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze`, `compiler/machine.kaze` | `h += "    fprintf(stderr, \"E_KAZE_UNSUPPORTED: %s is not lowered by the pure-Kaze C emitter\\n\", what);\n"` |
 | `E_KAZE_YIELD` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   a. yield only inside a fiber body                 E_KAZE_YIELD` |
 
-Total: 71 codes in 21 compiler files.
+Total: 74 codes in 21 compiler files.

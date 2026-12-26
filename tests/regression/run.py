@@ -17,6 +17,10 @@ Every case is executable and named after the bug it locks in:
   pkg_cli_network_schemes      dist/kaze_cli.c pkg add git@/ssh:/ftp:
   try_fiber_and_labels          Plan 29 WS-A1: try in fiber refused, unique try labels
   tensor_try_error_scope       Plan 29 WS-A2: otherwise error scope + no tensor leak
+  filter_verdict_paths         Plan 29 WS-B1: filters need explicit verdicts on every path
+  pkg_transitive_symlink_escape Plan 29 WS-B2: realpath containment for transitive use
+  strict_faults_taint_flags    Plan 29 WS-B3/B4: --strict-faults and --strict-taint
+  embed_path_hook              Plan 29 WS-B2: kz_embed_set_path_resolver hook
 
 Usage:
   python3 tests/regression/run.py [case ...]
@@ -885,6 +889,201 @@ def case_tensor_try_error_scope(ctx):
     return "otherwise error var scoped to otherwise; try tensor bindings do not leak"
 
 
+def _kaze_check(ctx, label, source, flags=(), env=None):
+    path = ctx.tmp / label
+    path.write_text(source)
+    argv = [KAZE, "check"] + list(flags) + [str(path)]
+    r = run(argv, env=env)
+    return r, (r.stdout or "") + (r.stderr or ""), argv
+
+
+def case_filter_verdict_paths(ctx):
+    positives = [
+        ("branching", "needs policy\nfilter f(x):\n    if x > 0:\n        return policy.allow(x)\n    otherwise:\n        return policy.reject(\"negative\")\n"),
+        ("statement_allow", "needs policy\nfilter f(x):\n    policy.allow(x)\n"),
+        ("branching_stmt", "needs policy\nfilter f(x):\n    if x > 0:\n        policy.allow(x)\n    otherwise:\n        policy.reject(\"negative\")\n"),
+    ]
+    for label, src in positives:
+        r, text, argv = _kaze_check(ctx, "filter_ok_%s.kaze" % label, src)
+        must(r.returncode == 0 and "check: ok" in text,
+             "positive filter %s failed: rc=%d out=%r" % (label, r.returncode, text),
+             repro=shell(argv))
+    for cand in (ROOT / "examples" / "guardrail.kaze", ROOT / "lib" / "guardrail.kaze",
+                  ROOT / "tests" / "coverage" / "guardrail.kaze"):
+        argv = [KAZE, "check", str(cand)]
+        r = run(argv)
+        must(r.returncode == 0 and "check: ok" in (r.stdout or ""),
+             "%s should pass: rc=%d out=%r err=%r"
+             % (cand, r.returncode, r.stdout, r.stderr), repro=shell(argv))
+    negatives = [
+        ("bare", 3, "E_KAZE_FILTER_VERDICT",
+         "needs policy\nfilter f(x):\n    return 1\n"),
+        ("early", 4, "E_KAZE_FILTER_VERDICT",
+         "needs policy\nfilter f(x):\n    if x > 0:\n        return 1\n    return policy.allow(x)\n"),
+        ("try_fallthrough", 2, "E_KAZE_FILTER_FALLTHROUGH",
+         "needs policy\nfilter f(x):\n    try:\n        return policy.allow(x)\n    otherwise with err:\n        let y = 1\n"),
+        ("otherwise_return", 6, "E_KAZE_FILTER_VERDICT",
+         "needs policy\nfilter f(x):\n    try:\n        return policy.allow(x)\n    otherwise with err:\n        return 0\n"),
+    ]
+    for label, line, code, src in negatives:
+        r, text, argv = _kaze_check(ctx, "filter_bad_%s.kaze" % label, src)
+        want = "%s at line %d" % (code, line)
+        must(r.returncode == 1 and want in text,
+             "%s filter case expected %r, got rc=%d out=%r"
+             % (label, want, r.returncode, text), repro=shell(argv))
+    return "filters reject bare/early/try/otherwise non-verdict returns; guardrail examples pass"
+
+
+def _pkg_project(base, name, main_src):
+    proj = base / name
+    (proj / "src").mkdir(parents=True, exist_ok=True)
+    (proj / "kaze.toml").write_text(
+        "[package]\nname = \"%s\"\nversion = \"0.1.0\"\nentry = \"src/main.kaze\"\n" % name)
+    (proj / "src" / "main.kaze").write_text(main_src)
+    return proj
+
+
+def case_pkg_transitive_symlink_escape(ctx):
+    outside = ctx.tmp / "outside"
+    (outside / "outside_dir").mkdir(parents=True)
+    (outside / "evil.kaze").write_text("action evil() -> num:\n    return 1\n")
+    (outside / "outside_dir" / "mod.kaze").write_text("action evil() -> num:\n    return 1\n")
+    proj1 = _pkg_project(ctx.tmp, "proj1",
+                          "use \"./evil.kaze\"\naction main() -> num:\n    return 1\n")
+    (proj1 / "src" / "evil.kaze").symlink_to(outside / "evil.kaze")
+    proj2 = _pkg_project(ctx.tmp, "proj2",
+                          "use \"./sub/mod.kaze\"\naction main() -> num:\n    return 1\n")
+    (proj2 / "src" / "sub").symlink_to(outside / "outside_dir", target_is_directory=True)
+    for proj in (proj1, proj2):
+        for argv in ([KAZE, "check", str(proj / "src" / "main.kaze")],
+                      [KAZE, "pkg", "verify", "--manifest", str(proj / "kaze.toml")]):
+            r = run(argv)
+            text = (r.stdout or "") + (r.stderr or "")
+            must(r.returncode != 0 and "E_KAZE_PKG_UNVERIFIED" in text,
+                 "%s accepted a transitive symlink escape: rc=%d out=%r"
+                 % (proj.name, r.returncode, text), repro=shell(argv))
+    okproj = _pkg_project(ctx.tmp, "proj_ok",
+                           "use \"./lib/helper.kaze\"\naction main() -> num:\n    return helper()\n")
+    (okproj / "src" / "lib").mkdir()
+    (okproj / "src" / "lib" / "helper.kaze").write_text("action helper() -> num:\n    return 3\n")
+    r = run([KAZE, "check", str(okproj / "src" / "main.kaze")])
+    must(r.returncode == 0 and "check: ok" in (r.stdout or ""),
+         "legit relative import failed check: rc=%d out=%r err=%r"
+         % (r.returncode, r.stdout, r.stderr))
+    pkg_lock(okproj)
+    r = run([KAZE, "pkg", "verify", "--manifest", str(okproj / "kaze.toml")])
+    must(r.returncode == 0 and "kaze pkg verify: ok" in (r.stdout or ""),
+         "legit project failed pkg verify: rc=%d out=%r err=%r"
+         % (r.returncode, r.stdout, r.stderr))
+    return "symlink escapes through use refused by check and pkg verify; legit relative import passes"
+
+
+def case_strict_faults_taint_flags(ctx):
+    bad_fault = ("needs drone, sensor\n"
+                  "action main() -> num:\n"
+                  "    let t = sensor.temperature() otherwise 0\n"
+                  "    return t\n")
+    r, text, argv = _kaze_check(ctx, "strict_fault_bad.kaze", bad_fault)
+    must(r.returncode == 0 and "check: ok" in text,
+         "default check changed for a sensor fallback: rc=%d out=%r" % (r.returncode, text))
+    r, text, argv = _kaze_check(ctx, "strict_fault_bad.kaze", bad_fault,
+                                 flags=["--strict-faults"])
+    must(r.returncode == 1 and "E_KAZE_MASKED_FAULT at line 3" in text,
+         "--strict-faults did not flag a bare zero fallback: rc=%d out=%r" % (r.returncode, text),
+         repro=shell(argv))
+    safe_fault = ("needs drone, sensor\n"
+                   "action main() -> num:\n"
+                   "    try:\n"
+                   "        let t = sensor.temperature()\n"
+                   "        return t\n"
+                   "    otherwise with err:\n"
+                   "        return 0\n")
+    r, text, argv = _kaze_check(ctx, "strict_fault_safe.kaze", safe_fault,
+                                 flags=["--strict-faults"])
+    must(r.returncode == 0 and "check: ok" in text,
+         "safe try/otherwise route failed --strict-faults: rc=%d out=%r" % (r.returncode, text),
+         repro=shell(argv))
+    sensor_only = ("needs sensor\n"
+                    "action main() -> num:\n"
+                    "    let t = sensor.temperature() otherwise 0\n"
+                    "    return t\n")
+    r, text, argv = _kaze_check(ctx, "strict_fault_sensor.kaze", sensor_only,
+                                 flags=["--strict-faults"])
+    must(r.returncode == 0 and "check: ok" in text,
+         "sensor-only routine should not be flagged by --strict-faults: rc=%d out=%r"
+         % (r.returncode, text), repro=shell(argv))
+
+    bad_taint = ("needs drone, swarm\n"
+                  "action main() -> num:\n"
+                  "    let cmd = swarm.wait(10)\n"
+                  "    drone.goto(cmd)\n"
+                  "    return 0\n")
+    r, text, argv = _kaze_check(ctx, "strict_taint_bad.kaze", bad_taint)
+    must(r.returncode == 0 and "check: ok" in text,
+         "default check changed for swarm.wait data: rc=%d out=%r" % (r.returncode, text))
+    r, text, argv = _kaze_check(ctx, "strict_taint_bad.kaze", bad_taint,
+                                 flags=["--strict-taint"])
+    must(r.returncode == 1 and "E_KAZE_TAINT_FLOW at line 4" in text,
+         "--strict-taint did not flag tainted swarm.wait into drone.goto: rc=%d out=%r"
+         % (r.returncode, text), repro=shell(argv))
+    good_taint = ("needs drone, swarm, policy\n"
+                   "filter clean(x):\n"
+                   "    return policy.allow(x)\n"
+                   "action main() -> num:\n"
+                   "    let raw = swarm.wait(10)\n"
+                   "    let safe = clean(raw)\n"
+                   "    drone.goto(safe)\n"
+                   "    return 0\n")
+    r, text, argv = _kaze_check(ctx, "strict_taint_good.kaze", good_taint,
+                                 flags=["--strict-taint"])
+    must(r.returncode == 0 and "check: ok" in text,
+         "filter-cleared taint still failed --strict-taint: rc=%d out=%r" % (r.returncode, text),
+         repro=shell(argv))
+    env_taint = ("needs device\n"
+                  "action main() -> num:\n"
+                  "    let name = env_text(\"NAME\", \"fan\")\n"
+                  "    device.set_relay(name, true)\n"
+                  "    return 0\n")
+    r, text, argv = _kaze_check(ctx, "strict_taint_env.kaze", env_taint,
+                                 flags=["--strict-taint"])
+    must(r.returncode == 1 and "E_KAZE_TAINT_FLOW at line 4" in text,
+         "--strict-taint did not flag env_text into device.set_relay: rc=%d out=%r"
+         % (r.returncode, text), repro=shell(argv))
+    param_taint = ("needs device\n"
+                    "action main(pin: text) -> num:\n"
+                    "    device.set_relay(pin, true)\n"
+                    "    return 0\n")
+    r, text, argv = _kaze_check(ctx, "strict_taint_param.kaze", param_taint,
+                                 flags=["--strict-taint"])
+    must(r.returncode == 1 and "E_KAZE_TAINT_FLOW at line 3" in text,
+         "--strict-taint did not flag a main parameter into device.set_relay: rc=%d out=%r"
+         % (r.returncode, text), repro=shell(argv))
+    return "strict flags: default unchanged; --strict-faults and --strict-taint flag, safe routes pass"
+
+
+def case_embed_path_hook(ctx):
+    proj = ctx.tmp / "embed_proj"
+    proj.mkdir()
+    (proj / "dep.kaze").write_text("action helper() -> num:\n    return 1\n")
+    main = proj / "main.kaze"
+    main.write_text("use \"./dep.kaze\"\naction main() -> num:\n    return helper()\n")
+    binary = ctx.tmp / "embed_path_hook"
+    argv = [CC, "-std=c99", "-O1", "-I", str(ROOT / "dist"),
+            str(REG / "embed_path_hook_harness.c"),
+            str(ROOT / "dist" / "kaze_embed.c"),
+            str(ROOT / "dist" / "kaze_vm.c"),
+            str(ROOT / "dist" / "kaze_rt.c"),
+            "-lm", "-o", str(binary)]
+    r = run(argv, timeout=300)
+    must(r.returncode == 0, "embed path hook harness did not compile",
+         repro=shell(argv), out_tail=tail(r.stdout), err_tail=tail(r.stderr))
+    r = run([str(binary), str(main)], timeout=120)
+    must(r.returncode == 0 and "embed-path-hook: PASS" in (r.stdout or ""),
+         "embed path hook harness failed rc=%d out=%r err=%r"
+         % (r.returncode, r.stdout, r.stderr))
+    return "embedded compiler path resolver hook allows, refuses with E_KAZE_PKG_UNVERIFIED, and clears"
+
+
 CASES = [
     ("swarm_payload_safe_roger_cr", case_swarm_payload_safe_roger_cr),
     ("swarm_auth_probe_ext", case_swarm_auth_probe_ext),
@@ -893,6 +1092,10 @@ CASES = [
     ("try_otherwise_parity", case_try_otherwise_parity),
     ("try_fiber_and_labels", case_try_fiber_and_labels),
     ("tensor_try_error_scope", case_tensor_try_error_scope),
+    ("filter_verdict_paths", case_filter_verdict_paths),
+    ("pkg_transitive_symlink_escape", case_pkg_transitive_symlink_escape),
+    ("strict_faults_taint_flags", case_strict_faults_taint_flags),
+    ("embed_path_hook", case_embed_path_hook),
     ("wasm_size_max_overflow", case_wasm_size_max_overflow),
     ("swarm_pending_at_nan_seq0", case_swarm_pending_at_nan_seq0),
     ("runtime_json_trap_diagnostics", case_runtime_json_trap_diagnostics),

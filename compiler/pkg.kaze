@@ -453,6 +453,10 @@ action pkg_scan_mod(filepath: text, root: text, visited: list, diags: list) -> l
         let out_d = diags
         out_d += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("module '" + norm + "' escapes the project root '" + mz_normalize(root) + "'"), norm)]
         return [visited, out_d]
+    if mz_confined(norm, root) == 0:
+        let out_c = diags
+        out_c += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("module '" + norm + "' resolves outside the project root '" + mz_normalize(root) + "' through a symlink or canonical path"), norm)]
+        return [visited, out_c]
     let rel = pkg_relpath(norm, root)
     let seen = 0
     for m in visited:
@@ -509,6 +513,8 @@ action pkg_scan_dep(depdir: text, depname: text, root: text, allow_fams: list, v
             seen = 1
     if seen == 1:
         return [mods, diags, visited_dirs]
+    if mz_confined(norm, root) == 0:
+        return [mods, (diags + [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("dependency directory '" + norm + "' resolves outside the project root '" + mz_normalize(root) + "' through a symlink or canonical path"), "kaze.toml")]), visited_dirs]
     let next_dirs = (visited_dirs + [norm])
     let next_mods = mods
     let next_diags = diags

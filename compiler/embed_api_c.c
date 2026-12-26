@@ -18,6 +18,8 @@ struct kz_compiler_t {
     size_t out_cap;
     size_t out_len;
     int trap_code;
+    kz_embed_path_resolver_fn path_resolver;
+    void *path_resolver_ctx;
 };
 
 /* The generated compiler's file-scope state. Kept in one struct so a call is
@@ -46,6 +48,8 @@ typedef struct kz_embed_saved_t {
     char last_err_code[64];
     char last_err_msg[512];
     int64_t last_err_line;
+    kaze_path_hook_fn path_hook;
+    void *path_hook_ctx;
 } kz_embed_saved_t;
 
 static kz_embed_result_t kz_embed_empty(const char *code)
@@ -158,6 +162,8 @@ static int kz_embed_enter(kz_compiler_t *c, kz_embed_saved_t *s)
     memcpy(s->last_err_code, kz_last_err_code, sizeof s->last_err_code);
     memcpy(s->last_err_msg, kz_last_err_msg, sizeof s->last_err_msg);
     s->last_err_line = kz_last_err_line;
+    kaze_rt_get_path_hook(&s->path_hook, &s->path_hook_ctx);
+    kaze_rt_set_path_hook(c->path_resolver, c->path_resolver_ctx);
 
     if (kz_scratch_ready) {
         kaze_arena_free(&kz_scratch_arena);
@@ -227,6 +233,7 @@ static void kz_embed_leave(kz_compiler_t *c, kz_embed_saved_t *s)
     kz_argc_g = s->argc_g;
     kz_argv_g = s->argv_g;
     kz_exit_code_g = s->exit_code_g;
+    kaze_rt_set_path_hook(s->path_hook, s->path_hook_ctx);
 }
 
 static kz_embed_result_t kz_embed_answer(kz_compiler_t *c, int ok, const char *code)
@@ -286,6 +293,17 @@ void kz_embed_compiler_free(kz_compiler_t *c)
     }
     free(c->out);
     free(c);
+}
+
+void kz_embed_set_path_resolver(kz_compiler_t *c,
+                                 kz_embed_path_resolver_fn fn,
+                                 void *ctx)
+{
+    if (c == NULL) {
+        return;
+    }
+    c->path_resolver = fn;
+    c->path_resolver_ctx = ctx;
 }
 
 static kz_embed_result_t kz_embed_check_at(kz_compiler_t *c, const char *src, size_t len,

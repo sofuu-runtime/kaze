@@ -1171,7 +1171,7 @@ action bc_call(st, e: AstNode, root):
     # Compiler host intrinsics: the VM has no ambient filesystem or environment.
     # A host that embeds the VM answers these through its capability dispatch;
     # without one the VM traps E_KAZE_HOST instead of inventing a value.
-    if (target == "source_read") or (target == "source_exists") or (target == "env_text") or (target == "source_path"):
+    if (target == "source_read") or (target == "source_exists") or (target == "env_text") or (target == "source_path") or (target == "source_canonical") or (target == "source_hooked"):
         let st1 = bc_expr_args(st, args)
         let c = bc_push_cap(st1, "host", target, len(args))
         return bc_wide1(((c)[0] otherwise []), 22, len(args), ((c)[1] otherwise 0))

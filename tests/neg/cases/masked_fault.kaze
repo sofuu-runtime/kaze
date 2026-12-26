@@ -1,0 +1,4 @@
+needs drone, sensor
+action main() -> num:
+    let t = sensor.temperature() otherwise 0
+    return t

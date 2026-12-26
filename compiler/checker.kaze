@@ -21,6 +21,10 @@
 #  10. a requires/ensures clause that is not boolean:         E_KAZE_CONTRACT_NOT_BOOL
 #  11. a needs: entry that is not a family or an instance:    E_KAZE_CAP_UNKNOWN
 #  12. an expression the parser could not read:               E_KAZE_PARSE
+#  13. a filter return that is not a policy verdict:          E_KAZE_FILTER_VERDICT
+#  14. --strict-faults: bare zero fallback on a read in an
+#      effector routine:                                      E_KAZE_MASKED_FAULT
+#  15. --strict-taint: untrusted data flows into a sink:      E_KAZE_TAINT_FLOW
 #
 # The Rust front end (kaze/src/checker.rs, strict.rs) remains the reference for
 # everything else: type inference, unit algebra, host-record field fallbacks,
@@ -543,7 +547,7 @@ action pure_builtin(name):
     # Compiler host intrinsics: the filesystem is not a language capability, it
     # is how a source file names its dependencies. A program that never imports
     # anything never calls these.
-    if (name == "source_read") or (name == "source_exists") or (name == "source_path"):
+    if (name == "source_read") or (name == "source_exists") or (name == "source_path") or (name == "source_canonical") or (name == "source_hooked"):
         return 1
     if name == "env_text":
         return 1
@@ -992,7 +996,14 @@ action check_expr_g(e: AstNode, names, facts, items, needs, open, diags, guard):
             out = check_expr(child_at(inner, 1), names, facts, items, needs, open, out)
             return check_expr(fb, names, facts, items, needs, open, out)
         let out = check_expr_g(inner, names, facts, items, needs, open, diags, 1)
-        return check_expr(fb, names, facts, items, needs, open, out)
+        out = check_expr(fb, names, facts, items, needs, open, out)
+        # WS-B3 (--strict-faults): an effector routine hiding a failed sensor or
+        # device read behind a bare 0/"" fallback masks a dead sensor as a real
+        # zero reading. Default mode is unchanged; the flag turns this into an error.
+        if (list_has(facts, "strict_faults") == 1) and (list_has(facts, "effector_need") == 1):
+            if (is_cap_read_call(inner) == 1) and (is_bare_fallback(fb) == 1):
+                out += [diag("E_KAZE_MASKED_FAULT", (e).line, "a capability read falls back to a bare zero or empty value in a routine with an effector capability; route the failure to a safe state with 'try ... otherwise with err:' or an explicit sentinel")]
+        return out
     if k == "CALL":
         return check_call(e, names, facts, items, needs, open, diags, guard)
     # receive from <channel> fails when the ring buffer is empty, so it is a
@@ -1070,6 +1081,102 @@ action needs_fallback_cap(family: text, op: text) -> num:
         return 0
     return 0
 
+# An opt-in strictness flag arrives through the environment so the compiler
+# child process reads it without changing the positional CLI contract.
+action strict_flag_on(name: text) -> num:
+    let v = env_text(name, "")
+    if (v == "") or (v == "0"):
+        return 0
+    return 1
+
+# True when e is a fallible capability read: sensor.*, device.read*, memory.recall
+# or bare telemetry.
+action is_cap_read_call(e: AstNode) -> num:
+    if (e).kind == "TELEMETRY":
+        return 1
+    if (e).kind != "CALL":
+        return 0
+    if has_dot((e).name) == 0:
+        return 0
+    let family = family_of_word(head_words((e).name))
+    let op = tail_words((e).name)
+    if family == "geo":
+        return 1
+    return needs_fallback_cap(family, op)
+
+# A bare zero/empty fallback: 0, 0.0 or "".
+action is_bare_fallback(e: AstNode) -> num:
+    if (e).kind == "NUM":
+        if text_to_num((e).val_str) == 0:
+            return 1
+    if (e).kind == "STR":
+        if (e).val_str == "":
+            return 1
+    return 0
+
+# Untrusted external inputs for the opt-in --strict-taint pass.
+action is_taint_source(name: text) -> num:
+    if (name == "http_fetch") or (name == "env_text") or (name == "env_num") or (name == "cli_text"):
+        return 1
+    if (name == "swarm.wait") or (name == "memory.recall"):
+        return 1
+    if has_dot(name) == 1:
+        let head = head_words(name)
+        if (head == "http") or (head == "memory"):
+            return 1
+    return 0
+
+# Safety-critical sinks for the opt-in --strict-taint pass.
+action is_taint_sink(name: text) -> num:
+    if has_dot(name) == 1:
+        let head = head_words(name)
+        if (head == "drone") or (head == "device"):
+            return 1
+    if (name == "file_read") or (name == "file_write") or (name == "file_append") or (name == "file_exists") or (name == "file_size") or (name == "dir_ensure"):
+        return 1
+    return 0
+
+# Does this expression carry untrusted data? A filter call is the validation
+# barrier and clears taint; anything derived from a tainted value stays tainted.
+action taint_of_expr(e: AstNode, facts: list, items: list) -> num:
+    recursion bounded 200
+    let k = (e).kind
+    if (k == "NUM") or (k == "STR") or (k == "BOOL") or (k == "HOLE") or (k == "NONE"):
+        return 0
+    if k == "IDENT":
+        if list_has(facts, ("tainted:" + (e).name)) == 1:
+            return 1
+        return 0
+    if k == "CALL":
+        let callee = routine_named(items, (e).name)
+        if (callee).kind == "FILTER":
+            return 0
+        if is_taint_source((e).name) == 1:
+            return 1
+        for c in (e).children:
+            if taint_of_expr(c, facts, items) == 1:
+                return 1
+        return 0
+    for c in (e).children:
+        if taint_of_expr(c, facts, items) == 1:
+            return 1
+    return 0
+
+action taint_in_args(e: AstNode, facts: list, items: list) -> num:
+    for c in (e).children:
+        if taint_of_expr(c, facts, items) == 1:
+            return 1
+    return 0
+
+action without_taint(facts: list, name: text) -> list:
+    ensure len(result) <= len(facts)
+    let out = []
+    let want = ("tainted:" + name)
+    for f in facts:
+        if f != want:
+            out += [f]
+    return out
+
 action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
     recursion bounded 200
     let name = (e).name
@@ -1079,6 +1186,9 @@ action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
             out = check_expr(child_at(a, 0), names, facts, items, needs, open, out)
         else:
             out = check_expr(a, names, facts, items, needs, open, out)
+    if (list_has(facts, "strict_taint") == 1) and (is_taint_sink(name) == 1):
+        if taint_in_args(e, facts, items) == 1:
+            out += [diag("E_KAZE_TAINT_FLOW", (e).line, ("tainted data flows into '" + name + "'; validate it through a filter before a safety-critical effect"))]
     if has_dot(name) == 1:
         let head = head_words(name)
         let op = tail_words(name)
@@ -1311,6 +1421,10 @@ action check_stmts(stmts, names, facts, items, needs, open, diags):
                 let n = promised_length(callee)
                 if n > 0:
                     cur_facts += [("len:" + (s).name + ":" + n)]
+            if list_has(cur_facts, "strict_taint") == 1:
+                cur_facts = without_taint(cur_facts, (s).name)
+                if taint_of_expr(v, cur_facts, items) == 1:
+                    cur_facts += [("tainted:" + (s).name)]
         if (s).kind == "LET":
             let v2 = child_at(s, 0)
             if (v2).kind == "LEN":
@@ -1326,6 +1440,9 @@ action check_stmts(stmts, names, facts, items, needs, open, diags):
                 if (fact_part(f, 1) != (s).name) and (fact_part(f, 2) != (s).name):
                     kept += [f]
             cur_facts = kept
+            if list_has(cur_facts, "strict_taint") == 1:
+                if taint_of_expr(child_at(s, 0), cur_facts, items) == 1:
+                    cur_facts += [("tainted:" + (s).name)]
         if (s).kind == "GUARD":
             cur_facts += facts_from_cond(child_at(s, 0), cur_facts)
         i += 1
@@ -1615,6 +1732,40 @@ action recursion_bound_of(item: AstNode):
 
 # ── filters must not fall off the end ──────────────────────────────────
 
+# True when e is an explicit policy.allow(...) or policy.reject(...) call.
+action is_verdict_call(e: AstNode) -> num:
+    if (e).kind != "CALL":
+        return 0
+    if ((e).name == "policy.allow") or ((e).name == "policy.reject"):
+        return 1
+    return 0
+
+# True when the statement is an explicit verdict: return policy.allow/reject(...)
+# or the policy.allow/reject(...) call as the statement itself (the bytecode
+# writer turns that statement into POLICY_STOP, which returns).
+action is_verdict_stmt(s: AstNode) -> num:
+    if (s).kind == "RETURN":
+        if len((s).children) == 0:
+            return 0
+        return is_verdict_call(child_at(s, 0))
+    if (s).kind == "EXPR":
+        return is_verdict_call(child_at(s, 0))
+    return 0
+
+# Lines of every RETURN inside a filter body that does not return an explicit
+# policy verdict, wherever it sits (if/for/while/try/nested).
+action filter_bad_returns(n: AstNode, acc: list, depth: num) -> list:
+    ensure len(result) >= len(acc)
+    recursion bounded 64
+    if depth > 60:
+        return acc
+    let out = acc
+    if ((n).kind == "RETURN") and (is_verdict_stmt(n) == 0):
+        out += [(n).line]
+    for c in (n).children:
+        out = filter_bad_returns(c, out, (depth + 1))
+    return out
+
 action ends_with_verdict(stmts):
     recursion bounded 64
     let len = len(stmts)
@@ -1624,16 +1775,17 @@ action ends_with_verdict(stmts):
     if (last).kind == "RETURN":
         return 1
     if (last).kind == "EXPR":
-        let e = child_at(last, 0)
-        if (e).kind == "CALL":
-            let head = head_words((e).name)
-            let op = tail_words((e).name)
-            if (head == "policy") and ((op == "allow") or (op == "reject")):
-                return 1
+        if is_verdict_stmt(last) == 1:
+            return 1
     if (last).kind == "IF":
         let then_ok = ends_with_verdict(kids_of(child_at(last, 1)))
         let else_ok = ends_with_verdict(kids_of(child_at(last, 2)))
         if (then_ok == 1) and (else_ok == 1):
+            return 1
+    if (last).kind == "TRY":
+        let try_ok = ends_with_verdict(kids_of(child_at(last, 0)))
+        let other_ok = ends_with_verdict(kids_of(child_at(last, 1)))
+        if (try_ok == 1) and (other_ok == 1):
             return 1
     return 0
 
@@ -2085,9 +2237,23 @@ action check_item(item: AstNode, module_needs, items, names_all, cyclic, open):
     let facts = (requires_facts(item) + param_facts(item, items))
     if (item).kind == "FIBER":
         facts += ["in_fiber"]
+    if strict_flag_on("KAZE_STRICT_FAULTS") == 1:
+        facts += ["strict_faults"]
+        for nf in needs:
+            if (nf == "drone") or (nf == "device"):
+                facts += ["effector_need"]
+    if strict_flag_on("KAZE_STRICT_TAINT") == 1:
+        facts += ["strict_taint"]
+        if (item).name == "main":
+            # CLI/environment/config parameters are untrusted external input.
+            for prm in (child_at(item, 0)).children:
+                facts += [("tainted:" + (prm).name)]
     let body = child_at(item, 2)
     out = check_stmts((body).children, names, facts, items, needs, open, out)
     if (item).kind == "FILTER":
+        let bad_returns = filter_bad_returns(body, [], 0)
+        for ln in bad_returns:
+            out += [diag("E_KAZE_FILTER_VERDICT", ln, "a filter may only return policy.allow(...) or policy.reject(...); this return has no verdict")]
         if ends_with_verdict((body).children) == 0:
             out += [diag("E_KAZE_FILTER_FALLTHROUGH", (item).line, "this filter can fall off the end without an allow or a reject verdict")]
     if recursion_bound_of(item) == 0:

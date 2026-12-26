@@ -34,7 +34,7 @@ import time
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-KAZE = ROOT / "bin" / "kaze"
+KAZE = pathlib.Path(os.environ.get("KAZE_BIN", str(ROOT / "bin" / "kaze")))
 DIST = ROOT / "dist"
 PROBE_SRC = ROOT / "tests" / "regression" / "swarm_auth_probe_ext.kaze"
 READY_TIMEOUT = 5.0
@@ -62,8 +62,11 @@ def build(work: pathlib.Path) -> pathlib.Path:
         emit = subprocess.run([str(KAZE), "emit-c", str(src)], stdout=fh, stderr=subprocess.PIPE)
     if emit.returncode != 0:
         raise SystemExit("emit-c failed: " + emit.stderr.decode())
-    cc = subprocess.run(["cc", "-std=c99", "-O2", "-I", str(DIST), "-DKAZE_SWARM_LINK",
-                         str(cfile), str(DIST / "kaze_rt.c"), "-lm", "-o", str(binary)],
+    cc_name = os.environ.get("CC", "cc")
+    cc_extra = os.environ.get("CFLAGS", "").split()
+    cc = subprocess.run([cc_name, "-std=c99", "-O2", "-I", str(DIST), "-DKAZE_SWARM_LINK"]
+                        + cc_extra +
+                        [str(cfile), str(DIST / "kaze_rt.c"), "-lm", "-o", str(binary)],
                         capture_output=True)
     if cc.returncode != 0:
         raise SystemExit("cc failed: " + cc.stderr.decode())

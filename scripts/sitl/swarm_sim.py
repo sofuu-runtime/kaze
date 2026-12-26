@@ -180,8 +180,8 @@ def run_swarm(mission: pathlib.Path, mode: str = "formation", seed: int = 7,
             env["KAZE_SWARM_LEASE_MS"] = str(lease_ms)
             env["KAZE_SWARM_BOOT"] = "1"
             env["KAZE_SWARM_POS"] = "%.7f,%.7f,15" % homes[i]
-            if os.environ.get("KAZE_SWARM_DEBUG"):
-                env["KAZE_SWARM_DEBUG"] = os.environ["KAZE_SWARM_DEBUG"]
+            if os.environ.get("KAZE_SWARM_DEBUG") or mode == "partition":
+                env["KAZE_SWARM_DEBUG"] = os.environ.get("KAZE_SWARM_DEBUG", "1")
             for n, (pk_hex, seed_hex) in enumerate(keys):
                 env["KAZE_SWARM_KEY_%d" % (n + 1)] = pk_hex
                 env["KAZE_SWARM_SK_%d" % (n + 1)] = seed_hex
@@ -207,8 +207,15 @@ def run_swarm(mission: pathlib.Path, mode: str = "formation", seed: int = 7,
             procs.append(spawn(i))
 
         if mode == "partition" and partition_after >= 0:
-            # Let the group assemble and arm, then stop every node but one.
-            time.sleep(partition_after)
+            # Let the group assemble, then stop every node but one. Kaze's
+            # stdout is block-buffered when redirected to a file, so the
+            # unbuffered swarm debug line is the readiness signal: wait until
+            # the survivor has authenticated a frame from every peer. The old
+            # fixed sleep raced slow hosts and killed the peers before they
+            # had even started, which turned a partition test into a false
+            # quorum-loss failure at startup.
+            for peer_id in range(2, nodes + 1):
+                _wait_log_line(errs[0], "from %d" % peer_id, max(5.0, partition_after + 10.0))
             for i in range(1, nodes):
                 if procs[i].poll() is None:
                     procs[i].kill()

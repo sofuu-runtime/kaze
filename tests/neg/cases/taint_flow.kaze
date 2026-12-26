@@ -1,0 +1,5 @@
+needs drone, swarm
+action main() -> num:
+    let cmd = swarm.wait(10)
+    drone.goto(cmd)
+    return 0

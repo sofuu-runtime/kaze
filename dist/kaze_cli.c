@@ -3296,6 +3296,8 @@ static int cmd_patch(int argc, char **argv) {
 static int cmd_check(int argc, char **argv) {
     int json = 0;
     int holes = 0;
+    int strict_faults = 0;
+    int strict_taint = 0;
     const char *backend = NULL;
     const char *target = NULL;
     StrVec files;
@@ -3306,6 +3308,8 @@ static int cmd_check(int argc, char **argv) {
     for (i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--json") == 0) json = 1;
         else if (strcmp(argv[i], "--holes") == 0) holes = 1;
+        else if (strcmp(argv[i], "--strict-faults") == 0) strict_faults = 1;
+        else if (strcmp(argv[i], "--strict-taint") == 0) strict_taint = 1;
         else if (strncmp(argv[i], "--backend=", 10) == 0) backend = argv[i] + 10;
         else if (strcmp(argv[i], "--backend") == 0 && i + 1 < argc) backend = argv[++i];
         else if (strncmp(argv[i], "--target=", 9) == 0) target = argv[i] + 9;
@@ -3319,10 +3323,15 @@ static int cmd_check(int argc, char **argv) {
         }
     }
     if (files.len == 0) {
-        fputs("usage: kaze check [--json] [--holes] [--backend=c99|native|bytecode] [--target=native|wasm32] <file.kaze>...\n", stderr);
+        fputs("usage: kaze check [--json] [--holes] [--strict-faults] [--strict-taint] [--backend=c99|native|bytecode] [--target=native|wasm32] <file.kaze>...\n", stderr);
         vec_free(&files);
         return KAZE_EXIT_USAGE;
     }
+    /* The checker reads the two opt-in strictness flags from the environment
+     * (the compiler runs in a child process), so a flag reaches it without
+     * changing its positional argument contract. */
+    if (strict_faults) setenv("KAZE_STRICT_FAULTS", "1", 1);
+    if (strict_taint) setenv("KAZE_STRICT_TAINT", "1", 1);
     if (backend != NULL && strcmp(backend, "c99") != 0 && strcmp(backend, "native") != 0 &&
         strcmp(backend, "bytecode") != 0) {
         fprintf(stderr, "kaze check: unknown backend '%s' (expected c99, native or bytecode)\n", backend);
@@ -4308,6 +4317,10 @@ static int pkg_delegate(const char *manifest, const char *sub, Buf *out) {
     av[2] = (char *)manifest;
     av[3] = (char *)sub;
     av[4] = NULL;
+    /* pkg verify/lock open module sources from a validated closure: refuse a
+     * symlink leaf atomically (O_NOFOLLOW) unless the user explicitly allows
+     * it (KAZE_SOURCE_ALLOW_SYMLINKS=1). */
+    setenv("KAZE_SOURCE_NOFOLLOW", "1", 1);
     buf_init(out);
     return run_compiler(av, out);
 }

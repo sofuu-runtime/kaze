@@ -23,6 +23,58 @@
 #include "kaze_rt.h"
 #include "kaze_rt_abi.h"
 
+#if !defined(KAZE_NO_HEAP) && !defined(_WIN32) && (defined(__APPLE__) || defined(__linux__))
+#include <sys/stat.h>
+#include <fcntl.h>
+#endif
+
+/* ------------------------------------------------------------------------- */
+/* Module source path resolution (compiler host support)                    */
+/* ------------------------------------------------------------------------- */
+
+/* The compiler's module loader canonicalizes every resolved module path and
+ * checks that it stays inside the project root. The default resolver is
+ * realpath(); an embedder may install a host hook (kz_embed_set_path_resolver)
+ * to virtualize or confine the filesystem. */
+static kaze_path_hook_fn kaze_path_hook_fn_g = NULL;
+static void *kaze_path_hook_ctx_g = NULL;
+
+void kaze_rt_set_path_hook(kaze_path_hook_fn fn, void *ctx)
+{
+    kaze_path_hook_fn_g = fn;
+    kaze_path_hook_ctx_g = ctx;
+}
+
+void kaze_rt_get_path_hook(kaze_path_hook_fn *fn, void **ctx)
+{
+    if (fn != NULL) *fn = kaze_path_hook_fn_g;
+    if (ctx != NULL) *ctx = kaze_path_hook_ctx_g;
+}
+
+int kz_source_path_hook_installed(void)
+{
+    return kaze_path_hook_fn_g != NULL;
+}
+
+const char *kz_source_canonical_cstr(const char *path)
+{
+    static char buf[4096];
+    if (path == NULL || path[0] == '\0') return NULL;
+    if (kaze_path_hook_fn_g != NULL) {
+        char err[256];
+        err[0] = '\0';
+        if (!kaze_path_hook_fn_g(kaze_path_hook_ctx_g, path, buf, sizeof buf, err, sizeof err)) return NULL;
+        buf[sizeof buf - 1] = '\0';
+        return buf;
+    }
+#if !defined(KAZE_NO_HEAP) && !defined(_WIN32) && (defined(__APPLE__) || defined(__linux__))
+    if (realpath(path, buf) == NULL) return NULL;
+    return buf;
+#else
+    return NULL;
+#endif
+}
+
 #ifndef KAZE_NO_HEAP
 /* Declared here rather than by including <stdlib.h>: the runtime's include
  * allowlist is deliberate (embedded targets frequently have no hosted stdlib),

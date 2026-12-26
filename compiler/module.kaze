@@ -280,6 +280,39 @@ action mz_with_extension(name: text) -> text:
         return name
     return (name + ".kaze")
 
+# The directory every relative and `@/` module read must stay inside:
+# KAZE_CONFINE_ROOT when set, else the nearest kaze.toml project root. An
+# entry with no project manifest has no confinement root (the historical
+# lexical behaviour); `std/` imports resolve from the compiler's
+# standard-library roots and are never confined to the project.
+action mz_confine_root(entry: text) -> text:
+    let explicit = env_text("KAZE_CONFINE_ROOT", "")
+    if explicit != "":
+        return mz_normalize(explicit)
+    let proj = mz_project_root(mz_dirname(entry))
+    if proj != "":
+        return mz_normalize(proj)
+    return ""
+
+# True when path's canonical realpath is root itself or a child of it. A path
+# that cannot be canonicalized is not confined. With an empty root the host
+# resolver (when installed) is the sole authority: a non-empty canonical path
+# means allowed.
+action mz_confined(path: text, root: text) -> num:
+    let canon = source_canonical(path)
+    if canon == "":
+        return 0
+    if root == "":
+        return 1
+    let canon_root = source_canonical(root)
+    if canon_root == "":
+        canon_root = mz_normalize(root)
+    if canon == canon_root:
+        return 1
+    if mz_starts(canon, (canon_root + "/")) == 1:
+        return 1
+    return 0
+
 # Resolve one `use` spec against the directory of the file that wrote it.
 # Returns "" when nothing exists; the caller owns the diagnostic so it can
 # name the import line.
@@ -365,7 +398,12 @@ action mz_parse_source(src):
 
 # Depth-first load. Dependencies are appended before their importer, which is
 # the topological order the merger and the manifest both want.
-action mz_load_one(path: text, stack: list, mods: list, diags: list, root: num) -> list:
+#
+# Every non-`std/` module path is checked against `confine` with realpath()
+# before its source is read, so a symlink inside the tree cannot pull in a file
+# from outside the project. `guard` is 1 when a confinement root or a host
+# resolver is active.
+action mz_load_one(path: text, stack: list, mods: list, diags: list, root: num, confine: text, guard: num) -> list:
     ensure len(result) == 2
     recursion bounded 256
     let cur_mods = mods
@@ -376,6 +414,9 @@ action mz_load_one(path: text, stack: list, mods: list, diags: list, root: num) 
     let existing = mz_find(cur_mods, norm)
     if (existing).path != "":
         return [cur_mods, cur_diags]
+    if guard == 1:
+        if mz_confined(norm, confine) == 0:
+            return [cur_mods, (cur_diags + [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("module '" + norm + "' resolves outside the project root '" + confine + "' (symlink or canonical path)"), norm)])]
     if not source_exists(norm):
         return [cur_mods, (cur_diags + [diag_in("E_KAZE_MODULE_NOT_FOUND", 1, ("module not found: " + norm), norm)])]
     let src = source_read(norm)
@@ -393,12 +434,25 @@ action mz_load_one(path: text, stack: list, mods: list, diags: list, root: num) 
             let target = mz_resolve(spec, base)
             if target == "":
                 cur_diags += [diag_in("E_KAZE_MODULE_NOT_FOUND", (u).line, ("'" + spec + "' was imported from " + norm + " but no such module exists" + mz_std_hint(spec, base)), norm)]
-            elif mz_list_has(next_stack, target) == 1:
-                cur_diags += [diag_in("E_KAZE_CYCLIC_IMPORT", (u).line, ("cyclic module dependency: " + mz_cycle_text(next_stack, target)), norm)]
             else:
-                let r = mz_load_one(target, next_stack, cur_mods, cur_diags, 0)
-                cur_mods = ((r)[0] otherwise cur_mods)
-                cur_diags = ((r)[1] otherwise cur_diags)
+                let confined = 1
+                if (mz_starts(spec, "std/") == 0) and (guard == 1):
+                    confined = mz_confined(target, confine)
+                if confined == 0:
+                    cur_diags += [diag_in("E_KAZE_PKG_UNVERIFIED", (u).line, ("'" + spec + "' resolves outside the project root '" + confine + "' (symlink or canonical path)"), norm)]
+                elif mz_list_has(next_stack, target) == 1:
+                    cur_diags += [diag_in("E_KAZE_CYCLIC_IMPORT", (u).line, ("cyclic module dependency: " + mz_cycle_text(next_stack, target)), norm)]
+                else:
+                    # A std/ module comes from the compiler's trusted standard-library
+                    # roots, so its subtree is not confined to the project root.
+                    let next_confine = confine
+                    let next_guard = guard
+                    if mz_starts(spec, "std/") == 1:
+                        next_confine = ""
+                        next_guard = 0
+                    let r = mz_load_one(target, next_stack, cur_mods, cur_diags, 0, next_confine, next_guard)
+                    cur_mods = ((r)[0] otherwise cur_mods)
+                    cur_diags = ((r)[1] otherwise cur_diags)
     let needs = []
     for nd in (program_needs(prog)).children:
         needs += [(nd).name]
@@ -418,7 +472,12 @@ action mz_load(root_path: text) -> list:
     ensure len(result) == 2
     if root_path == "":
         return [[], []]
-    return mz_load_one(mz_normalize(root_path), [], [], [], 1)
+    let entry = mz_normalize(root_path)
+    let confine = mz_confine_root(entry)
+    let guard = 0
+    if (confine != "") or (source_hooked() == 1):
+        guard = 1
+    return mz_load_one(entry, [], [], [], 1, confine, guard)
 
 # ── import lookup and validation ─────────────────────────────────────────
 

@@ -522,6 +522,26 @@ void kaze_run_cleanups(void);
 bool kaze_install_cleanup_signal_handlers(void);
 #endif /* KAZE_NO_SIGNALS */
 
+/* ------------------------------------------------------------------------- */
+/* Module source path resolution (compiler host support)                     */
+/* ------------------------------------------------------------------------- */
+
+/* The compiler's module loader canonicalizes every resolved module path and
+ * checks that it stays inside the project root. On hosted POSIX builds the
+ * default resolver is realpath(); an embedder may install its own through
+ * kaze_rt_set_path_hook() (wrapped by kz_embed_set_path_resolver). The macro
+ * below is what the emitted `source_canonical(path)` builtin expands to: the
+ * C string is copied into the program's arena before the next call. */
+typedef int (*kaze_path_hook_fn)(void *ctx, const char *path,
+                                  char *resolved, size_t resolved_cap,
+                                  char *err, size_t err_cap);
+void kaze_rt_set_path_hook(kaze_path_hook_fn fn, void *ctx);
+void kaze_rt_get_path_hook(kaze_path_hook_fn *fn, void **ctx);
+int kz_source_path_hook_installed(void);
+const char *kz_source_canonical_cstr(const char *path);
+#define kaze_fn_source_canonical(p) kz_str(kz_str_alloc_copy(kz_source_canonical_cstr(kz_text_cstr(p))))
+#define kaze_fn_source_hooked() kz_num((double)kz_source_path_hook_installed())
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

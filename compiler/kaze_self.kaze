@@ -3479,6 +3479,10 @@ action parse_program(tokens: TokenStream):
 #  10. a requires/ensures clause that is not boolean:         E_KAZE_CONTRACT_NOT_BOOL
 #  11. a needs: entry that is not a family or an instance:    E_KAZE_CAP_UNKNOWN
 #  12. an expression the parser could not read:               E_KAZE_PARSE
+#  13. a filter return that is not a policy verdict:          E_KAZE_FILTER_VERDICT
+#  14. --strict-faults: bare zero fallback on a read in an
+#      effector routine:                                      E_KAZE_MASKED_FAULT
+#  15. --strict-taint: untrusted data flows into a sink:      E_KAZE_TAINT_FLOW
 #
 # The Rust front end (kaze/src/checker.rs, strict.rs) remains the reference for
 # everything else: type inference, unit algebra, host-record field fallbacks,
@@ -3999,7 +4003,7 @@ action pure_builtin(name):
     # Compiler host intrinsics: the filesystem is not a language capability, it
     # is how a source file names its dependencies. A program that never imports
     # anything never calls these.
-    if (name == "source_read") or (name == "source_exists") or (name == "source_path"):
+    if (name == "source_read") or (name == "source_exists") or (name == "source_path") or (name == "source_canonical") or (name == "source_hooked"):
         return 1
     if name == "env_text":
         return 1
@@ -4448,7 +4452,14 @@ action check_expr_g(e: AstNode, names, facts, items, needs, open, diags, guard):
             out = check_expr(child_at(inner, 1), names, facts, items, needs, open, out)
             return check_expr(fb, names, facts, items, needs, open, out)
         let out = check_expr_g(inner, names, facts, items, needs, open, diags, 1)
-        return check_expr(fb, names, facts, items, needs, open, out)
+        out = check_expr(fb, names, facts, items, needs, open, out)
+        # WS-B3 (--strict-faults): an effector routine hiding a failed sensor or
+        # device read behind a bare 0/"" fallback masks a dead sensor as a real
+        # zero reading. Default mode is unchanged; the flag turns this into an error.
+        if (list_has(facts, "strict_faults") == 1) and (list_has(facts, "effector_need") == 1):
+            if (is_cap_read_call(inner) == 1) and (is_bare_fallback(fb) == 1):
+                out += [diag("E_KAZE_MASKED_FAULT", (e).line, "a capability read falls back to a bare zero or empty value in a routine with an effector capability; route the failure to a safe state with 'try ... otherwise with err:' or an explicit sentinel")]
+        return out
     if k == "CALL":
         return check_call(e, names, facts, items, needs, open, diags, guard)
     # receive from <channel> fails when the ring buffer is empty, so it is a
@@ -4526,6 +4537,102 @@ action needs_fallback_cap(family: text, op: text) -> num:
         return 0
     return 0
 
+# An opt-in strictness flag arrives through the environment so the compiler
+# child process reads it without changing the positional CLI contract.
+action strict_flag_on(name: text) -> num:
+    let v = env_text(name, "")
+    if (v == "") or (v == "0"):
+        return 0
+    return 1
+
+# True when e is a fallible capability read: sensor.*, device.read*, memory.recall
+# or bare telemetry.
+action is_cap_read_call(e: AstNode) -> num:
+    if (e).kind == "TELEMETRY":
+        return 1
+    if (e).kind != "CALL":
+        return 0
+    if has_dot((e).name) == 0:
+        return 0
+    let family = family_of_word(head_words((e).name))
+    let op = tail_words((e).name)
+    if family == "geo":
+        return 1
+    return needs_fallback_cap(family, op)
+
+# A bare zero/empty fallback: 0, 0.0 or "".
+action is_bare_fallback(e: AstNode) -> num:
+    if (e).kind == "NUM":
+        if text_to_num((e).val_str) == 0:
+            return 1
+    if (e).kind == "STR":
+        if (e).val_str == "":
+            return 1
+    return 0
+
+# Untrusted external inputs for the opt-in --strict-taint pass.
+action is_taint_source(name: text) -> num:
+    if (name == "http_fetch") or (name == "env_text") or (name == "env_num") or (name == "cli_text"):
+        return 1
+    if (name == "swarm.wait") or (name == "memory.recall"):
+        return 1
+    if has_dot(name) == 1:
+        let head = head_words(name)
+        if (head == "http") or (head == "memory"):
+            return 1
+    return 0
+
+# Safety-critical sinks for the opt-in --strict-taint pass.
+action is_taint_sink(name: text) -> num:
+    if has_dot(name) == 1:
+        let head = head_words(name)
+        if (head == "drone") or (head == "device"):
+            return 1
+    if (name == "file_read") or (name == "file_write") or (name == "file_append") or (name == "file_exists") or (name == "file_size") or (name == "dir_ensure"):
+        return 1
+    return 0
+
+# Does this expression carry untrusted data? A filter call is the validation
+# barrier and clears taint; anything derived from a tainted value stays tainted.
+action taint_of_expr(e: AstNode, facts: list, items: list) -> num:
+    recursion bounded 200
+    let k = (e).kind
+    if (k == "NUM") or (k == "STR") or (k == "BOOL") or (k == "HOLE") or (k == "NONE"):
+        return 0
+    if k == "IDENT":
+        if list_has(facts, ("tainted:" + (e).name)) == 1:
+            return 1
+        return 0
+    if k == "CALL":
+        let callee = routine_named(items, (e).name)
+        if (callee).kind == "FILTER":
+            return 0
+        if is_taint_source((e).name) == 1:
+            return 1
+        for c in (e).children:
+            if taint_of_expr(c, facts, items) == 1:
+                return 1
+        return 0
+    for c in (e).children:
+        if taint_of_expr(c, facts, items) == 1:
+            return 1
+    return 0
+
+action taint_in_args(e: AstNode, facts: list, items: list) -> num:
+    for c in (e).children:
+        if taint_of_expr(c, facts, items) == 1:
+            return 1
+    return 0
+
+action without_taint(facts: list, name: text) -> list:
+    ensure len(result) <= len(facts)
+    let out = []
+    let want = ("tainted:" + name)
+    for f in facts:
+        if f != want:
+            out += [f]
+    return out
+
 action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
     recursion bounded 200
     let name = (e).name
@@ -4535,6 +4642,9 @@ action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
             out = check_expr(child_at(a, 0), names, facts, items, needs, open, out)
         else:
             out = check_expr(a, names, facts, items, needs, open, out)
+    if (list_has(facts, "strict_taint") == 1) and (is_taint_sink(name) == 1):
+        if taint_in_args(e, facts, items) == 1:
+            out += [diag("E_KAZE_TAINT_FLOW", (e).line, ("tainted data flows into '" + name + "'; validate it through a filter before a safety-critical effect"))]
     if has_dot(name) == 1:
         let head = head_words(name)
         let op = tail_words(name)
@@ -4767,6 +4877,10 @@ action check_stmts(stmts, names, facts, items, needs, open, diags):
                 let n = promised_length(callee)
                 if n > 0:
                     cur_facts += [("len:" + (s).name + ":" + n)]
+            if list_has(cur_facts, "strict_taint") == 1:
+                cur_facts = without_taint(cur_facts, (s).name)
+                if taint_of_expr(v, cur_facts, items) == 1:
+                    cur_facts += [("tainted:" + (s).name)]
         if (s).kind == "LET":
             let v2 = child_at(s, 0)
             if (v2).kind == "LEN":
@@ -4782,6 +4896,9 @@ action check_stmts(stmts, names, facts, items, needs, open, diags):
                 if (fact_part(f, 1) != (s).name) and (fact_part(f, 2) != (s).name):
                     kept += [f]
             cur_facts = kept
+            if list_has(cur_facts, "strict_taint") == 1:
+                if taint_of_expr(child_at(s, 0), cur_facts, items) == 1:
+                    cur_facts += [("tainted:" + (s).name)]
         if (s).kind == "GUARD":
             cur_facts += facts_from_cond(child_at(s, 0), cur_facts)
         i += 1
@@ -5071,6 +5188,40 @@ action recursion_bound_of(item: AstNode):
 
 # ── filters must not fall off the end ──────────────────────────────────
 
+# True when e is an explicit policy.allow(...) or policy.reject(...) call.
+action is_verdict_call(e: AstNode) -> num:
+    if (e).kind != "CALL":
+        return 0
+    if ((e).name == "policy.allow") or ((e).name == "policy.reject"):
+        return 1
+    return 0
+
+# True when the statement is an explicit verdict: return policy.allow/reject(...)
+# or the policy.allow/reject(...) call as the statement itself (the bytecode
+# writer turns that statement into POLICY_STOP, which returns).
+action is_verdict_stmt(s: AstNode) -> num:
+    if (s).kind == "RETURN":
+        if len((s).children) == 0:
+            return 0
+        return is_verdict_call(child_at(s, 0))
+    if (s).kind == "EXPR":
+        return is_verdict_call(child_at(s, 0))
+    return 0
+
+# Lines of every RETURN inside a filter body that does not return an explicit
+# policy verdict, wherever it sits (if/for/while/try/nested).
+action filter_bad_returns(n: AstNode, acc: list, depth: num) -> list:
+    ensure len(result) >= len(acc)
+    recursion bounded 64
+    if depth > 60:
+        return acc
+    let out = acc
+    if ((n).kind == "RETURN") and (is_verdict_stmt(n) == 0):
+        out += [(n).line]
+    for c in (n).children:
+        out = filter_bad_returns(c, out, (depth + 1))
+    return out
+
 action ends_with_verdict(stmts):
     recursion bounded 64
     let len = len(stmts)
@@ -5080,16 +5231,17 @@ action ends_with_verdict(stmts):
     if (last).kind == "RETURN":
         return 1
     if (last).kind == "EXPR":
-        let e = child_at(last, 0)
-        if (e).kind == "CALL":
-            let head = head_words((e).name)
-            let op = tail_words((e).name)
-            if (head == "policy") and ((op == "allow") or (op == "reject")):
-                return 1
+        if is_verdict_stmt(last) == 1:
+            return 1
     if (last).kind == "IF":
         let then_ok = ends_with_verdict(kids_of(child_at(last, 1)))
         let else_ok = ends_with_verdict(kids_of(child_at(last, 2)))
         if (then_ok == 1) and (else_ok == 1):
+            return 1
+    if (last).kind == "TRY":
+        let try_ok = ends_with_verdict(kids_of(child_at(last, 0)))
+        let other_ok = ends_with_verdict(kids_of(child_at(last, 1)))
+        if (try_ok == 1) and (other_ok == 1):
             return 1
     return 0
 
@@ -5541,9 +5693,23 @@ action check_item(item: AstNode, module_needs, items, names_all, cyclic, open):
     let facts = (requires_facts(item) + param_facts(item, items))
     if (item).kind == "FIBER":
         facts += ["in_fiber"]
+    if strict_flag_on("KAZE_STRICT_FAULTS") == 1:
+        facts += ["strict_faults"]
+        for nf in needs:
+            if (nf == "drone") or (nf == "device"):
+                facts += ["effector_need"]
+    if strict_flag_on("KAZE_STRICT_TAINT") == 1:
+        facts += ["strict_taint"]
+        if (item).name == "main":
+            # CLI/environment/config parameters are untrusted external input.
+            for prm in (child_at(item, 0)).children:
+                facts += [("tainted:" + (prm).name)]
     let body = child_at(item, 2)
     out = check_stmts((body).children, names, facts, items, needs, open, out)
     if (item).kind == "FILTER":
+        let bad_returns = filter_bad_returns(body, [], 0)
+        for ln in bad_returns:
+            out += [diag("E_KAZE_FILTER_VERDICT", ln, "a filter may only return policy.allow(...) or policy.reject(...); this return has no verdict")]
         if ends_with_verdict((body).children) == 0:
             out += [diag("E_KAZE_FILTER_FALLTHROUGH", (item).line, "this filter can fall off the end without an allow or a reject verdict")]
     if recursion_bound_of(item) == 0:
@@ -6978,6 +7144,39 @@ action mz_with_extension(name: text) -> text:
         return name
     return (name + ".kaze")
 
+# The directory every relative and `@/` module read must stay inside:
+# KAZE_CONFINE_ROOT when set, else the nearest kaze.toml project root. An
+# entry with no project manifest has no confinement root (the historical
+# lexical behaviour); `std/` imports resolve from the compiler's
+# standard-library roots and are never confined to the project.
+action mz_confine_root(entry: text) -> text:
+    let explicit = env_text("KAZE_CONFINE_ROOT", "")
+    if explicit != "":
+        return mz_normalize(explicit)
+    let proj = mz_project_root(mz_dirname(entry))
+    if proj != "":
+        return mz_normalize(proj)
+    return ""
+
+# True when path's canonical realpath is root itself or a child of it. A path
+# that cannot be canonicalized is not confined. With an empty root the host
+# resolver (when installed) is the sole authority: a non-empty canonical path
+# means allowed.
+action mz_confined(path: text, root: text) -> num:
+    let canon = source_canonical(path)
+    if canon == "":
+        return 0
+    if root == "":
+        return 1
+    let canon_root = source_canonical(root)
+    if canon_root == "":
+        canon_root = mz_normalize(root)
+    if canon == canon_root:
+        return 1
+    if mz_starts(canon, (canon_root + "/")) == 1:
+        return 1
+    return 0
+
 # Resolve one `use` spec against the directory of the file that wrote it.
 # Returns "" when nothing exists; the caller owns the diagnostic so it can
 # name the import line.
@@ -7063,7 +7262,12 @@ action mz_parse_source(src):
 
 # Depth-first load. Dependencies are appended before their importer, which is
 # the topological order the merger and the manifest both want.
-action mz_load_one(path: text, stack: list, mods: list, diags: list, root: num) -> list:
+#
+# Every non-`std/` module path is checked against `confine` with realpath()
+# before its source is read, so a symlink inside the tree cannot pull in a file
+# from outside the project. `guard` is 1 when a confinement root or a host
+# resolver is active.
+action mz_load_one(path: text, stack: list, mods: list, diags: list, root: num, confine: text, guard: num) -> list:
     ensure len(result) == 2
     recursion bounded 256
     let cur_mods = mods
@@ -7074,6 +7278,9 @@ action mz_load_one(path: text, stack: list, mods: list, diags: list, root: num) 
     let existing = mz_find(cur_mods, norm)
     if (existing).path != "":
         return [cur_mods, cur_diags]
+    if guard == 1:
+        if mz_confined(norm, confine) == 0:
+            return [cur_mods, (cur_diags + [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("module '" + norm + "' resolves outside the project root '" + confine + "' (symlink or canonical path)"), norm)])]
     if not source_exists(norm):
         return [cur_mods, (cur_diags + [diag_in("E_KAZE_MODULE_NOT_FOUND", 1, ("module not found: " + norm), norm)])]
     let src = source_read(norm)
@@ -7091,12 +7298,25 @@ action mz_load_one(path: text, stack: list, mods: list, diags: list, root: num) 
             let target = mz_resolve(spec, base)
             if target == "":
                 cur_diags += [diag_in("E_KAZE_MODULE_NOT_FOUND", (u).line, ("'" + spec + "' was imported from " + norm + " but no such module exists" + mz_std_hint(spec, base)), norm)]
-            elif mz_list_has(next_stack, target) == 1:
-                cur_diags += [diag_in("E_KAZE_CYCLIC_IMPORT", (u).line, ("cyclic module dependency: " + mz_cycle_text(next_stack, target)), norm)]
             else:
-                let r = mz_load_one(target, next_stack, cur_mods, cur_diags, 0)
-                cur_mods = ((r)[0] otherwise cur_mods)
-                cur_diags = ((r)[1] otherwise cur_diags)
+                let confined = 1
+                if (mz_starts(spec, "std/") == 0) and (guard == 1):
+                    confined = mz_confined(target, confine)
+                if confined == 0:
+                    cur_diags += [diag_in("E_KAZE_PKG_UNVERIFIED", (u).line, ("'" + spec + "' resolves outside the project root '" + confine + "' (symlink or canonical path)"), norm)]
+                elif mz_list_has(next_stack, target) == 1:
+                    cur_diags += [diag_in("E_KAZE_CYCLIC_IMPORT", (u).line, ("cyclic module dependency: " + mz_cycle_text(next_stack, target)), norm)]
+                else:
+                    # A std/ module comes from the compiler's trusted standard-library
+                    # roots, so its subtree is not confined to the project root.
+                    let next_confine = confine
+                    let next_guard = guard
+                    if mz_starts(spec, "std/") == 1:
+                        next_confine = ""
+                        next_guard = 0
+                    let r = mz_load_one(target, next_stack, cur_mods, cur_diags, 0, next_confine, next_guard)
+                    cur_mods = ((r)[0] otherwise cur_mods)
+                    cur_diags = ((r)[1] otherwise cur_diags)
     let needs = []
     for nd in (program_needs(prog)).children:
         needs += [(nd).name]
@@ -7116,7 +7336,12 @@ action mz_load(root_path: text) -> list:
     ensure len(result) == 2
     if root_path == "":
         return [[], []]
-    return mz_load_one(mz_normalize(root_path), [], [], [], 1)
+    let entry = mz_normalize(root_path)
+    let confine = mz_confine_root(entry)
+    let guard = 0
+    if (confine != "") or (source_hooked() == 1):
+        guard = 1
+    return mz_load_one(entry, [], [], [], 1, confine, guard)
 
 # ── import lookup and validation ─────────────────────────────────────────
 
@@ -8354,6 +8579,10 @@ action pkg_scan_mod(filepath: text, root: text, visited: list, diags: list) -> l
         let out_d = diags
         out_d += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("module '" + norm + "' escapes the project root '" + mz_normalize(root) + "'"), norm)]
         return [visited, out_d]
+    if mz_confined(norm, root) == 0:
+        let out_c = diags
+        out_c += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("module '" + norm + "' resolves outside the project root '" + mz_normalize(root) + "' through a symlink or canonical path"), norm)]
+        return [visited, out_c]
     let rel = pkg_relpath(norm, root)
     let seen = 0
     for m in visited:
@@ -8410,6 +8639,8 @@ action pkg_scan_dep(depdir: text, depname: text, root: text, allow_fams: list, v
             seen = 1
     if seen == 1:
         return [mods, diags, visited_dirs]
+    if mz_confined(norm, root) == 0:
+        return [mods, (diags + [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("dependency directory '" + norm + "' resolves outside the project root '" + mz_normalize(root) + "' through a symlink or canonical path"), "kaze.toml")]), visited_dirs]
     let next_dirs = (visited_dirs + [norm])
     let next_mods = mods
     let next_diags = diags
@@ -14869,6 +15100,17 @@ action get_c_runtime_header():
     h += "#include <io.h>\n"
     h += "#define isatty _isatty\n"
     h += "#define fileno _fileno\n"
+    h += "#endif\n"
+    h += "#if !defined(KAZE_NO_HEAP) && !defined(_WIN32) && (defined(__APPLE__) || defined(__linux__))\n"
+    h += "#include <sys/stat.h>\n"
+    h += "#include <fcntl.h>\n"
+    h += "extern int open(const char *path, int flags, ...);\n"
+    h += "extern FILE *fdopen(int fd, const char *mode);\n"
+    h += "extern int fstat(int fd, struct stat *buf);\n"
+    h += "extern int fileno(FILE *stream);\n"
+    h += "#ifndef O_NOFOLLOW\n"
+    h += "#define O_NOFOLLOW 0\n"
+    h += "#endif\n"
     h += "#endif\n\n"
     h += "/* A program need not use every helper; keep strict builds clean. */\n"
     h += "#if defined(__GNUC__) || defined(__clang__)\n"
@@ -16154,8 +16396,26 @@ action get_c_runtime_header():
     h += "    return kz_str(buf);\n"
     h += "}\n\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kaze_fn_source_read(KzValue p) {\n"
+    h += "    FILE* f = NULL;\n"
     h += "    if (p.kind != KZ_VAL_STR || !p.as.str.data) return kz_str(\"\");\n"
-    h += "    FILE* f = fopen(p.as.str.data, \"rb\");\n"
+    h += "#if !defined(KAZE_NO_HEAP) && !defined(_WIN32) && (defined(__APPLE__) || defined(__linux__))\n"
+    h += "    {\n"
+    h += "        const char* nofollow = getenv(\"KAZE_SOURCE_NOFOLLOW\");\n"
+    h += "        const char* allow = getenv(\"KAZE_SOURCE_ALLOW_SYMLINKS\");\n"
+    h += "        if (nofollow != NULL && nofollow[0] == '1' && !(allow != NULL && allow[0] == '1')) {\n"
+    h += "            int fd = open(p.as.str.data, O_RDONLY | O_NOFOLLOW);\n"
+    h += "            if (fd >= 0) f = fdopen(fd, \"rb\");\n"
+    h += "        } else {\n"
+    h += "            f = fopen(p.as.str.data, \"rb\");\n"
+    h += "        }\n"
+    h += "        if (f != NULL) {\n"
+    h += "            struct stat st;\n"
+    h += "            if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode)) { fclose(f); f = NULL; }\n"
+    h += "        }\n"
+    h += "    }\n"
+    h += "#else\n"
+    h += "    f = fopen(p.as.str.data, \"rb\");\n"
+    h += "#endif\n"
     h += "    if (!f) return kz_str(\"\");\n"
     h += "    fseek(f, 0, SEEK_END); int64_t sz = (int64_t)ftell(f); fseek(f, 0, SEEK_SET);\n"
     h += "    if (sz < 0) { fclose(f); return kz_str(\"\"); }\n"
@@ -23663,7 +23923,7 @@ action bc_call(st, e: AstNode, root):
     # Compiler host intrinsics: the VM has no ambient filesystem or environment.
     # A host that embeds the VM answers these through its capability dispatch;
     # without one the VM traps E_KAZE_HOST instead of inventing a value.
-    if (target == "source_read") or (target == "source_exists") or (target == "env_text") or (target == "source_path"):
+    if (target == "source_read") or (target == "source_exists") or (target == "env_text") or (target == "source_path") or (target == "source_canonical") or (target == "source_hooked"):
         let st1 = bc_expr_args(st, args)
         let c = bc_push_cap(st1, "host", target, len(args))
         return bc_wide1(((c)[0] otherwise []), 22, len(args), ((c)[1] otherwise 0))

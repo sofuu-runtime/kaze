@@ -152,6 +152,12 @@ def validate_manifest(
             errors.append("%s: message_contains must be a non-empty list of strings" % where)
         if not isinstance(entry.get("notes"), str) or not entry["notes"].strip():
             errors.append("%s: notes must explain the fixture/contract" % where)
+        env = entry.get("env")
+        if env is not None and (
+                not isinstance(env, dict)
+                or any(not isinstance(k, str) or not isinstance(v, str)
+                       for k, v in env.items())):
+            errors.append("%s: env must be an object of string values" % where)
         if entry.get("setup"):
             setup_path = NEG / str(entry["setup"])
             if not setup_path.is_file():
@@ -360,9 +366,17 @@ def run_case(
             else:
                 cwd = ROOT
                 arg = os.path.relpath(fixture, ROOT)
-            repro_cmd = "cd %s && %s check --json %s" % (
-                shlex.quote(str(cwd)), shlex.quote(str(kaze)), shlex.quote(arg))
-            proc = run_cmd([str(kaze), "check", "--json", arg], cwd=cwd, env=clean_env())
+            extra_env = entry.get("env")
+            env_prefix = ""
+            if extra_env:
+                env_prefix = " ".join(
+                    "%s=%s" % (k, shlex.quote(str(v)))
+                    for k, v in sorted(extra_env.items())) + " "
+            repro_cmd = "cd %s && %s%s check --json %s" % (
+                shlex.quote(str(cwd)), env_prefix,
+                shlex.quote(str(kaze)), shlex.quote(arg))
+            proc = run_cmd([str(kaze), "check", "--json", arg], cwd=cwd,
+                            env=clean_env(extra_env))
             stderr_text = combined(proc)
             metrics["exit_code"] = proc.returncode
             metrics["expected_exit"] = entry["expect_exit"]

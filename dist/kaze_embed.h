@@ -52,6 +52,25 @@ kz_compiler_t *kz_embed_compiler_new(size_t arena_bytes);
 void           kz_embed_compiler_reset(kz_compiler_t *c);
 void           kz_embed_compiler_free(kz_compiler_t *c);
 
+/* Optional module path resolver/containment hook. The embedded compiler calls
+ * it for every module path a `use` resolves to before reading the file. The
+ * callback writes the canonical absolute path into resolved (at most
+ * resolved_cap bytes) and returns 1 to allow the read, or returns 0 to refuse
+ * it (optionally writing an "E_...: message" diagnostic into err). A refused
+ * path is reported as E_KAZE_PKG_UNVERIFIED. NULL (the default) uses
+ * realpath() on hosted POSIX builds; freestanding builds have no realpath and
+ * rely on the lexical containment check. */
+typedef int (*kz_embed_path_resolver_fn)(
+    void *ctx,
+    const char *path,
+    char *resolved,
+    size_t resolved_cap,
+    char *err,
+    size_t err_cap);
+void kz_embed_set_path_resolver(kz_compiler_t *c,
+                                 kz_embed_path_resolver_fn fn,
+                                 void *ctx);
+
 kz_embed_result_t kz_embed_check(kz_compiler_t *c, const char *src, size_t len);
 /* The same check for a file: relative `use` imports resolve against its real path. */
 kz_embed_result_t kz_embed_check_path(kz_compiler_t *c, const char *path, size_t len);
