@@ -1,0 +1,939 @@
+{
+  "version": 1,
+  "description": "Plan 28 workstream 4.5 negative diagnostic fixtures: one minimal fixture for every code in ERROR_CODES-KAZE.md. `scripts/neg-coverage.py` validates exact code coverage, static file:line via `check --json`, non-empty actionable messages, and exact observed exit statuses. Notes document probe and compiler-contract exceptions honestly.",
+  "cases": [
+    {
+      "code": "E_ARMING_DENIED",
+      "kind": "vm-probe",
+      "fixture": "cases/host_vm.kaze",
+      "probe": "probes/cap_code_vm.c",
+      "sources": [
+        "dist/kaze_vm.c",
+        "dist/kaze_rt.c"
+      ],
+      "cc_flags": [
+        "-O1",
+        "-std=c99",
+        "-w",
+        "-I",
+        "dist",
+        "-DEXPECT_CODE=\"E_ARMING_DENIED\"",
+        "-DEXPECT_MSG=\"the vehicle refused to arm\""
+      ],
+      "expect_exit": 70,
+      "expect_line": 1,
+      "message_contains": [
+        "the vehicle refused to arm"
+      ],
+      "notes": "Host capability failure carrying the recognised operational code E_ARMING_DENIED: the probe installs a real VM host callback that returns KZ_CAP_FAILED with \"E_ARMING_DENIED: message\" and asserts the VM surfaces that code at line 1 with the message preserved."
+    },
+    {
+      "code": "E_CAP_MISSING",
+      "kind": "emit-c-run",
+      "fixture": "cases/cap_missing.kaze",
+      "expect_exit": 70,
+      "expect_line": null,
+      "message_contains": [
+        "no host for swarm.start"
+      ],
+      "notes": "Emitted C built without -DKAZE_SWARM_LINK fails closed at runtime with exit 70 (native emitter has no swarm host)."
+    },
+    {
+      "code": "E_CAP_UNDECLARED",
+      "kind": "check",
+      "fixture": "cases/cap_undeclared.kaze",
+      "expect_exit": 1,
+      "expect_line": 4,
+      "expect_file": "cases/cap_undeclared.kaze",
+      "message_contains": [
+        "'alert' is used but this file does not declare it"
+      ],
+      "notes": "Static capability check: alert send without needs: alert."
+    },
+    {
+      "code": "E_COMMAND_REJECTED",
+      "kind": "vm-probe",
+      "fixture": "cases/host_vm.kaze",
+      "probe": "probes/cap_code_vm.c",
+      "sources": [
+        "dist/kaze_vm.c",
+        "dist/kaze_rt.c"
+      ],
+      "cc_flags": [
+        "-O1",
+        "-std=c99",
+        "-w",
+        "-I",
+        "dist",
+        "-DEXPECT_CODE=\"E_COMMAND_REJECTED\"",
+        "-DEXPECT_MSG=\"the vehicle answered FAILED for the command\""
+      ],
+      "expect_exit": 70,
+      "expect_line": 1,
+      "message_contains": [
+        "the vehicle answered FAILED for the command"
+      ],
+      "notes": "Host capability failure carrying the recognised operational code E_COMMAND_REJECTED: the probe installs a real VM host callback that returns KZ_CAP_FAILED with \"E_COMMAND_REJECTED: message\" and asserts the VM surfaces that code at line 1 with the message preserved."
+    },
+    {
+      "code": "E_KAZE_ALIAS_CONFLICT",
+      "kind": "check",
+      "fixture": "modules/alias_conflict/main.kaze",
+      "expect_exit": 1,
+      "expect_line": 1,
+      "expect_file": "modules/alias_conflict/main.kaze",
+      "message_contains": [
+        "two imports in this module share one alias"
+      ],
+      "notes": "Module loader detects two imports with the same alias in main.kaze; check --json reports file and line 1."
+    },
+    {
+      "code": "E_KAZE_AMBIGUOUS_SYMBOL",
+      "kind": "check",
+      "fixture": "modules/ambiguous/main.kaze",
+      "expect_exit": 1,
+      "expect_line": 5,
+      "expect_file": "modules/ambiguous/main.kaze",
+      "message_contains": [
+        "'same' is exported by more than one imported module"
+      ],
+      "notes": "Two imported modules export same(); the call site line 5 is the diagnostic."
+    },
+    {
+      "code": "E_KAZE_ARITY",
+      "kind": "check",
+      "fixture": "cases/arity.kaze",
+      "expect_exit": 1,
+      "expect_line": 2,
+      "expect_file": "cases/arity.kaze",
+      "message_contains": [
+        "csv_prepare_error takes no arguments"
+      ],
+      "notes": "Builtin fixed-arity check on csv_prepare_error(); a companion E_CAP_UNDECLARED diagnostic is also emitted."
+    },
+    {
+      "code": "E_KAZE_BACKEND_UNSUPPORTED",
+      "kind": "emit",
+      "command": "emit-qbe",
+      "fixture": "cases/backend_unsupported.kaze",
+      "expect_exit": 1,
+      "expect_line": 2,
+      "message_contains": [
+        "'try' is not a scalar local"
+      ],
+      "notes": "QBE lowering refuses a try/otherwise expression with line 2 in the diagnostic; diagnostics are written to stdout and exit 1."
+    },
+    {
+      "code": "E_KAZE_BAD_OPCODE",
+      "kind": "c-probe",
+      "probe": "probes/bad_opcode.c",
+      "sources": [
+        "dist/kaze_rt.c"
+      ],
+      "cc_flags": [
+        "-O1",
+        "-w",
+        "-I",
+        "dist"
+      ],
+      "expect_exit": 1,
+      "expect_line": null,
+      "message_contains": [
+        "is not in the frozen ISA table"
+      ],
+      "notes": "C probe includes dist/kaze.c and calls the compiler's real bc_state/bc_emit path with opcode 999; the compiler's returned diagnostic is printed and the probe exits 1 to classify it as a static diagnostic. No line is emitted by bc_fail."
+    },
+    {
+      "code": "E_KAZE_BOUNDS",
+      "kind": "check",
+      "fixture": "cases/bounds.kaze",
+      "expect_exit": 1,
+      "expect_line": 2,
+      "expect_file": "cases/bounds.kaze",
+      "message_contains": [
+        "this index is outside the value it reads"
+      ],
+      "notes": "Constant out-of-bounds index on a list literal."
+    },
+    {
+      "code": "E_KAZE_BYTECODE_TEXT",
+      "kind": "emit",
+      "command": "compile",
+      "fixture": "bytecode_text.kaze",
+      "expect_exit": 1,
+      "expect_line": null,
+      "message_contains": [
+        "a text constant is longer than 100000 bytes"
+      ],
+      "notes": "Setup materializes a 100001-byte text constant; compile refuses before writing a truncated module. The diagnostic has no source line.",
+      "setup": "setup/bytecode_text.py"
+    },
+    {
+      "code": "E_KAZE_CALL_ARGS",
+      "kind": "check",
+      "fixture": "cases/call_args.kaze",
+      "expect_exit": 1,
+      "expect_line": 3,
+      "expect_file": "cases/call_args.kaze",
+      "message_contains": [
+        "'parallel_map' expects 2 arguments"
+      ],
+      "notes": "parallel_map called with one argument."
+    },
+    {
+      "code": "E_KAZE_CAP_DENIED",
+      "kind": "check",
+      "fixture": "modules/cap_denied/main.kaze",
+      "expect_exit": 1,
+      "expect_line": 4,
+      "expect_file": "modules/cap_denied/main.kaze",
+      "message_contains": [
+        "calling 'drone.kaze.fly' needs 'drone'"
+      ],
+      "notes": "Pure main imports a module that needs drone; cross-module capability attenuation refuses the call at line 4."
+    },
+    {
+      "code": "E_KAZE_CAP_OP",
+      "kind": "check",
+      "fixture": "cases/cap_op.kaze",
+      "expect_exit": 1,
+      "expect_line": 3,
+      "expect_file": "cases/cap_op.kaze",
+      "message_contains": [
+        "'sensor.bogus' is not an operation Kaze knows"
+      ],
+      "notes": "Unknown capability verb on a declared family."
+    },
+    {
+      "code": "E_KAZE_CAP_UNKNOWN",
+      "kind": "check",
+      "fixture": "cases/cap_unknown.kaze",
+      "expect_exit": 1,
+      "expect_line": 1,
+      "expect_file": "cases/cap_unknown.kaze",
+      "message_contains": [
+        "'bogus' does not name a capability family"
+      ],
+      "notes": "Unknown needs: entry, reported on the needs line."
+    },
+    {
+      "code": "E_KAZE_CASING",
+      "kind": "check",
+      "fixture": "cases/casing.kaze",
+      "expect_exit": 1,
+      "expect_line": 2,
+      "expect_file": "cases/casing.kaze",
+      "message_contains": [
+        "binding 'Bad' must start with a lowercase letter"
+      ],
+      "notes": "Binding name violates lowercase rule."
+    },
+    {
+      "code": "E_KAZE_CHANNEL_DEPTH",
+      "kind": "emit-c-run",
+      "fixture": "cases/channel_depth.kaze",
+      "expect_exit": 70,
+      "expect_line": null,
+      "message_contains": [
+        "a channel holds from 1 to 64 values"
+      ],
+      "notes": "channel(0) traps at runtime with exit 70; no source line is carried by this pre-generated trap."
+    },
+    {
+      "code": "E_KAZE_CONTRACT",
+      "kind": "emit-c-run",
+      "fixture": "cases/contract.kaze",
+      "expect_exit": 70,
+      "expect_line": 2,
+      "message_contains": [
+        "the requires clause at line 2 is false"
+      ],
+      "notes": "A false requires clause traps at runtime with exit 70 and carries the contract line 2."
+    },
+    {
+      "code": "E_KAZE_CONTRACT_NOT_BOOL",
+      "kind": "check",
+      "fixture": "cases/contract_not_bool.kaze",
+      "expect_exit": 1,
+      "expect_line": 2,
+      "expect_file": "cases/contract_not_bool.kaze",
+      "message_contains": [
+        "this 'requires' clause is not true-or-false"
+      ],
+      "notes": "requires x (a number expression) is rejected statically."
+    },
+    {
+      "code": "E_KAZE_CYCLIC_IMPORT",
+      "kind": "check",
+      "fixture": "modules/cyclic/a.kaze",
+      "expect_exit": 1,
+      "expect_line": 1,
+      "expect_file": "modules/cyclic/b.kaze",
+      "message_contains": [
+        "cyclic module dependency"
+      ],
+      "notes": "Check runs on entry a.kaze, which imports b.kaze, which imports a.kaze; the diagnostic is attached to the import in b.kaze line 1."
+    },
+    {
+      "code": "E_KAZE_DEADLINE_OVERRUN",
+      "kind": "check",
+      "fixture": "cases/deadline_overrun.kaze",
+      "expect_exit": 1,
+      "expect_line": 2,
+      "expect_file": "cases/deadline_overrun.kaze",
+      "message_contains": [
+        "over its @deadline budget of 480 cycles"
+      ],
+      "notes": "Static control-flow estimate exceeds the 1 us @deadline budget at line 2."
+    },
+    {
+      "code": "E_KAZE_DIV0",
+      "kind": "emit-c-run",
+      "fixture": "cases/div0.kaze",
+      "expect_exit": 70,
+      "expect_line": null,
+      "message_contains": [
+        "division by zero"
+      ],
+      "notes": "Compiled program divides by zero at runtime, emitting E_KAZE_DIV0 and exiting 70."
+    },
+    {
+      "code": "E_KAZE_DUPLICATE_ROUTINE",
+      "kind": "check",
+      "fixture": "cases/duplicate_routine.kaze",
+      "expect_exit": 1,
+      "expect_line": 4,
+      "expect_file": "cases/duplicate_routine.kaze",
+      "message_contains": [
+        "routine 'foo' is declared more than once"
+      ],
+      "notes": "Second declaration of foo is reported at line 4."
+    },
+    {
+      "code": "E_KAZE_EMBED_API",
+      "kind": "embed-api",
+      "fixture": "cases/embed_api.kaze",
+      "expect_exit": 1,
+      "expect_line": null,
+      "message_contains": [
+        "compiler/embed_api_c.c is missing"
+      ],
+      "notes": "kaze-bootstrap emit-lib-c run from an empty cwd cannot find compiler/embed_api_c.c; it emits #error and exits 1."
+    },
+    {
+      "code": "E_KAZE_FIBER_BYTECODE",
+      "kind": "emit",
+      "command": "compile",
+      "fixture": "cases/fiber_bytecode.kaze",
+      "expect_exit": 1,
+      "expect_line": 1,
+      "message_contains": [
+        "a fiber suspends, and module format 5 has no suspension point"
+      ],
+      "notes": "Bytecode compile refuses a fiber program at the fiber declaration line 1."
+    },
+    {
+      "code": "E_KAZE_FIBER_CALL",
+      "kind": "check",
+      "fixture": "cases/fiber_call.kaze",
+      "expect_exit": 1,
+      "expect_line": 4,
+      "expect_file": "cases/fiber_call.kaze",
+      "message_contains": [
+        "'worker' is a fiber; write 'spawn worker(...) as <task>'"
+      ],
+      "notes": "Calling a fiber as an ordinary routine is rejected."
+    },
+    {
+      "code": "E_KAZE_FIBER_EFFECT",
+      "kind": "check",
+      "fixture": "cases/fiber_effect.kaze",
+      "expect_exit": 1,
+      "expect_line": 2,
+      "expect_file": "cases/fiber_effect.kaze",
+      "message_contains": [
+        "fiber 'worker' reaches a capability call"
+      ],
+      "notes": "Fiber body cannot call a capability."
+    },
+    {
+      "code": "E_KAZE_FIBER_TARGET",
+      "kind": "check",
+      "fixture": "cases/fiber_target.kaze",
+      "expect_exit": 1,
+      "expect_line": 2,
+      "expect_file": "cases/fiber_target.kaze",
+      "message_contains": [
+        "'nope' is not a fiber declared in this file"
+      ],
+      "notes": "spawn target is not a fiber declaration."
+    },
+    {
+      "code": "E_KAZE_FILTER_FALLTHROUGH",
+      "kind": "check",
+      "fixture": "cases/filter_fallthrough.kaze",
+      "expect_exit": 1,
+      "expect_line": 2,
+      "expect_file": "cases/filter_fallthrough.kaze",
+      "message_contains": [
+        "this filter can fall off the end without an allow or a reject verdict"
+      ],
+      "notes": "filter has a path with no allow/reject verdict."
+    },
+    {
+      "code": "E_KAZE_FUEL_EXHAUSTED",
+      "kind": "emit-c-run",
+      "fixture": "cases/fuel_exhausted.kaze",
+      "expect_exit": 70,
+      "expect_line": null,
+      "message_contains": [
+        "a task spent its whole fuel budget"
+      ],
+      "notes": "Fiber declares fuel 5 and loops 20 steps; scheduler traps with exit 70 at runtime."
+    },
+    {
+      "code": "E_KAZE_GUARD",
+      "kind": "emit-c-run",
+      "fixture": "cases/guard.kaze",
+      "expect_exit": 70,
+      "expect_line": 2,
+      "message_contains": [
+        "the invariant at line 2 is false"
+      ],
+      "notes": "Failing guard statement traps at runtime with exit 70 and names line 2."
+    },
+    {
+      "code": "E_KAZE_HOLE",
+      "kind": "check",
+      "fixture": "cases/hole.kaze",
+      "expect_exit": 1,
+      "expect_line": 2,
+      "expect_file": "cases/hole.kaze",
+      "message_contains": [
+        "unfinished hole: expected a value"
+      ],
+      "notes": "Unfinished ? hole in a return expression."
+    },
+    {
+      "code": "E_KAZE_HOST",
+      "kind": "vm-probe",
+      "fixture": "cases/host_vm.kaze",
+      "probe": "probes/host_vm.c",
+      "sources": [
+        "dist/kaze_vm.c",
+        "dist/kaze_rt.c"
+      ],
+      "cc_flags": [
+        "-O1",
+        "-std=c99",
+        "-w",
+        "-I",
+        "dist"
+      ],
+      "expect_exit": 70,
+      "expect_line": 1,
+      "message_contains": [
+        "capability returned invalid JSON"
+      ],
+      "notes": "The fixture is a one-line machine-syntax tool.call program compiled to bytecode; the probe installs a host callback returning malformed JSON and asserts the VM's real err_code=E_KAZE_HOST, err_line=1 and non-empty message. The VM traps in-process (no process exit); the probe verifies those fields and exits 70 to classify this as a fatal runtime trap."
+    },
+    {
+      "code": "E_KAZE_IMPURE_PARALLEL",
+      "kind": "check",
+      "fixture": "cases/impure_parallel.kaze",
+      "expect_exit": 1,
+      "expect_line": 9,
+      "expect_file": "cases/impure_parallel.kaze",
+      "message_contains": [
+        "'parallel_map' worker routine 'worker' is impure"
+      ],
+      "notes": "parallel_map worker declares needs: log."
+    },
+    {
+      "code": "E_KAZE_IR_INVALID",
+      "kind": "emit",
+      "command": "emit-qbe",
+      "fixture": "cases/ir_invalid.kaze",
+      "expect_exit": 1,
+      "expect_line": 5,
+      "message_contains": [
+        "'f' arity mismatch"
+      ],
+      "notes": "QBE IR lowering detects call arity mismatch at line 5; diagnostic is on stdout and exit 1."
+    },
+    {
+      "code": "E_KAZE_IR_UNHANDLED",
+      "kind": "emit",
+      "command": "emit-ir-c",
+      "fixture": "cases/ir_unhandled.kaze",
+      "expect_exit": 1,
+      "expect_line": null,
+      "message_contains": [
+        "E_KAZE_IR_UNHANDLED: list_new"
+      ],
+      "notes": "Reference IR->C emitter writes #error E_KAZE_IR_UNHANDLED for list_new and exits 1; the emitted marker carries no source line."
+    },
+    {
+      "code": "E_KAZE_LINK",
+      "kind": "emit-c-run",
+      "fixture": "cases/sitl_link.kaze",
+      "cc_flags": [
+        "-DKAZE_SITL_LINK",
+        "dist/kaze_mavlink.c"
+      ],
+      "env": {
+        "KAZE_SITL": "udp:missingport"
+      },
+      "expect_exit": 70,
+      "expect_line": null,
+      "message_contains": [
+        "KAZE_SITL must name host:port"
+      ],
+      "notes": "Compiled with -DKAZE_SITL_LINK; the drone call sees KAZE_SITL non-empty but malformed, so kz_sitl_connect fails closed with E_KAZE_LINK and exit 70 before any packet is sent."
+    },
+    {
+      "code": "E_KAZE_LINK_TIMEOUT",
+      "kind": "emit-c-run",
+      "fixture": "cases/sitl_timeout.kaze",
+      "cc_flags": [
+        "-DKAZE_SITL_LINK",
+        "dist/kaze_mavlink.c"
+      ],
+      "env": {
+        "KAZE_SITL": "udp:127.0.0.1:{free_udp_port}",
+        "KAZE_SITL_TIMEOUT_MS": "40",
+        "KAZE_SITL_LINK_TIMEOUT_MS": "2000"
+      },
+      "expect_exit": 70,
+      "expect_line": null,
+      "message_contains": [
+        "the vehicle did not finish arming inside"
+      ],
+      "notes": "Compiled with -DKAZE_SITL_LINK; the arm wait targets a silent local UDP port with a 40 ms total wait budget, so kz_sitl_wait fails closed with E_KAZE_LINK_TIMEOUT and exit 70."
+    },
+    {
+      "code": "E_KAZE_LOOP_BOUND",
+      "kind": "emit-c-run",
+      "fixture": "cases/loop_bound.kaze",
+      "expect_exit": 70,
+      "expect_line": null,
+      "message_contains": [
+        "loop exceeded its declared bound"
+      ],
+      "notes": "while < 10 bounded 5 traps at runtime with exit 70; pre-generated trap has no line."
+    },
+    {
+      "code": "E_KAZE_LOOP_UNBOUNDED",
+      "kind": "check",
+      "fixture": "cases/loop_unbounded.kaze",
+      "expect_exit": 1,
+      "expect_line": 3,
+      "expect_file": "cases/loop_unbounded.kaze",
+      "message_contains": [
+        "this while loop declares no fuel ceiling"
+      ],
+      "notes": "while loop with no bounded ceiling."
+    },
+    {
+      "code": "E_KAZE_MACHINE_PARSE",
+      "kind": "emit",
+      "command": "to-human",
+      "fixture": "cases/machine_parse.kaze",
+      "expect_exit": 1,
+      "expect_line": null,
+      "message_contains": [
+        "the machine source must start with '('"
+      ],
+      "notes": "to-human parses its input as machine syntax and rejects human text; diagnostic has no line."
+    },
+    {
+      "code": "E_KAZE_MACHINE_UNSUPPORTED",
+      "kind": "emit",
+      "command": "to-human",
+      "fixture": "cases/machine_unsupported.kaze",
+      "expect_exit": 1,
+      "expect_line": 3,
+      "message_contains": [
+        "E_KAZE_MACHINE_UNSUPPORTED at line 3"
+      ],
+      "notes": "Machine form with an unreadable expression is refused at line 3."
+    },
+    {
+      "code": "E_KAZE_MISSING_CAPABILITY",
+      "kind": "check",
+      "fixture": "cases/missing_capability.kaze",
+      "expect_exit": 1,
+      "expect_line": 2,
+      "expect_file": "cases/missing_capability.kaze",
+      "message_contains": [
+        "'mmio_read32' touches hardware registers; declare 'needs: regs'"
+      ],
+      "notes": "MMIO builtin used without needs: regs."
+    },
+    {
+      "code": "E_KAZE_MISSING_FALLBACK",
+      "kind": "check",
+      "fixture": "cases/missing_fallback.kaze",
+      "expect_exit": 1,
+      "expect_line": 2,
+      "expect_file": "cases/missing_fallback.kaze",
+      "message_contains": [
+        "can divide by zero and has no fallback"
+      ],
+      "notes": "Dynamic division without otherwise fallback."
+    },
+    {
+      "code": "E_KAZE_MODULE_NOT_FOUND",
+      "kind": "check",
+      "fixture": "modules/missing_import/main.kaze",
+      "expect_exit": 1,
+      "expect_line": 1,
+      "expect_file": "modules/missing_import/main.kaze",
+      "message_contains": [
+        "'./nope.kaze' was imported from"
+      ],
+      "notes": "use of a missing relative module is reported at the use line."
+    },
+    {
+      "code": "E_KAZE_MODULE_UNIT",
+      "kind": "emit-c-unit",
+      "fixture": "cases/embed_api.kaze",
+      "expect_exit": 0,
+      "expect_cc_exit": 1,
+      "expect_line": 1,
+      "expect_file": "cases/embed_api.kaze",
+      "message_contains": [
+        "no module with tag 'nil' in this program"
+      ],
+      "notes": "Actual CLI contract: `kaze emit-c-unit <file>` without a tag prints a C comment carrying path:1 E_KAZE_MODULE_UNIT and #error, then exits 0. The runner asserts the exact code/file/line/message and also compiles the emitted C with cc, requiring the generated-C contract to fail with exit 1. Compiler source is out of scope for Plan 28; both observed statuses are asserted rather than fabricated."
+    },
+    {
+      "code": "E_KAZE_OOM",
+      "kind": "emit-c-run",
+      "fixture": "cases/oom.kaze",
+      "expect_exit": 70,
+      "expect_line": null,
+      "message_contains": [
+        "the arena reached KAZE_ARENA_MAX_BYTES"
+      ],
+      "notes": "The routine allocates in a 256 KiB region arena and doubles a text until a growth would exceed KAZE_ARENA_MAX_BYTES=262144; the runtime traps E_KAZE_OOM and exits 70 instead of crashing. KAZE_ARENA_BYTES=64 still sizes the non-region main arena.",
+      "env": {
+        "KAZE_ARENA_BYTES": "64",
+        "KAZE_ARENA_MAX_BYTES": "262144"
+      },
+      "run_args": []
+    },
+    {
+      "code": "E_KAZE_PARAM",
+      "kind": "emit-c-run",
+      "fixture": "cases/param.kaze",
+      "expect_exit": 2,
+      "expect_line": null,
+      "message_contains": [
+        "parameter 'x' of 'main' is declared as num and has no value"
+      ],
+      "notes": "Compiled typed parameter with no --arg/AGENT_x/config value prints E_KAZE_PARAM and exits 2 (the emitter's documented parameter-validation status)."
+    },
+    {
+      "code": "E_KAZE_PARSE",
+      "kind": "check",
+      "fixture": "cases/parse.kaze",
+      "expect_exit": 1,
+      "expect_line": 2,
+      "expect_file": "cases/parse.kaze",
+      "message_contains": [
+        "the parser could not read this expression"
+      ],
+      "notes": "Malformed numeric expression is rejected at line 2."
+    },
+    {
+      "code": "E_KAZE_PKG_CHECKSUM_MISMATCH",
+      "kind": "pkg",
+      "fixture": "pkg/checksum",
+      "command": [
+        "pkg",
+        "verify"
+      ],
+      "expect_exit": 1,
+      "expect_line": 1,
+      "expect_file": "src/main.kaze",
+      "message_contains": [
+        "does not match kaze.lock"
+      ],
+      "notes": "Fixture tree has kaze.lock for the clean source and a one-line tamper appended to src/main.kaze; pkg verify reports the module at src/main.kaze:1 and exits 1."
+    },
+    {
+      "code": "E_KAZE_PKG_UNVERIFIED",
+      "kind": "pkg",
+      "fixture": "pkg/network",
+      "command": [
+        "pkg",
+        "verify"
+      ],
+      "expect_exit": 1,
+      "expect_line": 1,
+      "expect_file": "kaze.toml",
+      "message_contains": [
+        "needs ambient network access"
+      ],
+      "notes": "Fixture kaze.toml names a URL dependency; offline-only pkg verify refuses it at kaze.toml:1 and exits 1."
+    },
+    {
+      "code": "E_KAZE_PRIVATE_SYMBOL",
+      "kind": "check",
+      "fixture": "modules/private/main.kaze",
+      "expect_exit": 1,
+      "expect_line": 1,
+      "expect_file": "modules/private/main.kaze",
+      "message_contains": [
+        "'hidden' is private to 'lib.kaze'"
+      ],
+      "notes": "Selective import of a non-pub action is rejected at the use line."
+    },
+    {
+      "code": "E_KAZE_QBE_UNKNOWN_SLOT",
+      "kind": "c-probe",
+      "probe": "probes/qbe_unknown_slot.c",
+      "sources": [
+        "dist/kaze_rt.c"
+      ],
+      "cc_flags": [
+        "-O1",
+        "-w",
+        "-I",
+        "dist"
+      ],
+      "expect_exit": 1,
+      "expect_line": null,
+      "message_contains": [
+        "undeclared slot 'ghost'"
+      ],
+      "notes": "C probe includes dist/kaze.c and calls the real qbe_stmt helper (with its current seven-argument signature) on a load instruction whose slot is absent from the slot table; the compiler's returned diagnostic is printed and the probe exits 1. The returned diagnostic has no source line."
+    },
+    {
+      "code": "E_KAZE_RECORD_NO_FIELDS",
+      "kind": "check",
+      "fixture": "cases/record_no_fields.kaze",
+      "expect_exit": 1,
+      "expect_line": 1,
+      "expect_file": "cases/record_no_fields.kaze",
+      "message_contains": [
+        "declares no fields; indent each 'name: type' line"
+      ],
+      "notes": "record declared without indented fields."
+    },
+    {
+      "code": "E_KAZE_RECURSION_DEPTH",
+      "kind": "emit-c-run",
+      "fixture": "cases/recursion_depth.kaze",
+      "expect_exit": 70,
+      "expect_line": null,
+      "message_contains": [
+        "exceeded its declared recursion ceiling of 2 live frames"
+      ],
+      "notes": "A routine declaring recursion bounded 2 recurses 8 deep; the C99 runtime frame counter traps E_KAZE_RECURSION_DEPTH with exit 70. The VM and QBE native paths carry matching frame counters."
+    },
+    {
+      "code": "E_KAZE_RECURSION_UNBOUNDED",
+      "kind": "check",
+      "fixture": "cases/recursion_unbounded.kaze",
+      "expect_exit": 1,
+      "expect_line": 1,
+      "expect_file": "cases/recursion_unbounded.kaze",
+      "message_contains": [
+        "'f' reaches itself and declares no ceiling"
+      ],
+      "notes": "Self-recursive action without recursion bounded."
+    },
+    {
+      "code": "E_KAZE_RESERVED",
+      "kind": "check",
+      "fixture": "cases/reserved.kaze",
+      "expect_exit": 1,
+      "expect_line": 2,
+      "expect_file": "cases/reserved.kaze",
+      "message_contains": [
+        "'_kz_x' starts with _kz_"
+      ],
+      "notes": "Binding uses the compiler-reserved _kz_ prefix."
+    },
+    {
+      "code": "E_KAZE_RESERVED_NAME",
+      "kind": "check",
+      "fixture": "cases/reserved_name.kaze",
+      "expect_exit": 1,
+      "expect_line": 1,
+      "expect_file": "cases/reserved_name.kaze",
+      "message_contains": [
+        "'code' is a builtin; a routine may not reuse the name"
+      ],
+      "notes": "Routine reuses a builtin name."
+    },
+    {
+      "code": "E_KAZE_SHAPE_MISMATCH",
+      "kind": "check",
+      "fixture": "cases/shape_mismatch.kaze",
+      "expect_exit": 1,
+      "expect_line": 4,
+      "expect_file": "cases/shape_mismatch.kaze",
+      "message_contains": [
+        "matmul inner dimensions do not match: [2,2] and [3,2]"
+      ],
+      "notes": "Tensor shape algebra detects incompatible matmul operands."
+    },
+    {
+      "code": "E_KAZE_STACK",
+      "kind": "emit-c-run",
+      "fixture": "cases/stack_try.kaze",
+      "expect_exit": 70,
+      "expect_line": null,
+      "message_contains": [
+        "more than 64 nested 'try' blocks"
+      ],
+      "notes": "Machine-syntax program with 65 nested try blocks, each starting on its own line so try labels stay unique; the C99 runtime try-depth ceiling traps E_KAZE_STACK with exit 70. Human-syntax indentation is capped at 64 levels by the lexer, so the machine form is the honest trigger."
+    },
+    {
+      "code": "E_KAZE_STATIC_GRAD",
+      "kind": "check",
+      "fixture": "cases/static_grad.kaze",
+      "expect_exit": 1,
+      "expect_line": 5,
+      "expect_file": "cases/static_grad.kaze",
+      "message_contains": [
+        "declare a type for parameter 'x' so static_grad can tell a tensor from a scalar"
+      ],
+      "notes": "static_grad over an untyped scalar action is rejected at the call line 5."
+    },
+    {
+      "code": "E_KAZE_SWARM_AUTH",
+      "kind": "emit-c-run",
+      "fixture": "cases/swarm_auth.kaze",
+      "expect_exit": 70,
+      "expect_line": null,
+      "message_contains": [
+        "no KAZE_SWARM_KEY_<id> public key is configured for this node"
+      ],
+      "notes": "Compiled with -DKAZE_SWARM_LINK; swarm.start() with KAZE_SWARM_ID=1 and no configured key fails auth with exit 70. Deep frame-authentication coverage lives in phase19_auth.py.",
+      "cc_flags": [
+        "-DKAZE_SWARM_LINK"
+      ],
+      "env": {
+        "KAZE_SWARM_ID": "1",
+        "KAZE_SWARM_PORT": "{free_udp_port}"
+      }
+    },
+    {
+      "code": "E_KAZE_SWARM_QUORUM_LOST",
+      "kind": "emit-c-run",
+      "fixture": "cases/swarm_quorum.kaze",
+      "expect_exit": 70,
+      "expect_line": null,
+      "message_contains": [
+        "only 0 authenticated peer(s) live within 100 ms; quorum not reached"
+      ],
+      "notes": "Compiled with -DKAZE_SWARM_LINK; lone authenticated node waits 100 ms for a peer and fails closed with exit 70.",
+      "cc_flags": [
+        "-DKAZE_SWARM_LINK"
+      ],
+      "env": {
+        "KAZE_SWARM_ID": "1",
+        "KAZE_SWARM_PORT": "{free_udp_port}",
+        "KAZE_SWARM_KEY_1": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    {
+      "code": "E_KAZE_TAG_COLLISION",
+      "kind": "check",
+      "fixture": "modules/tag_collision/main.kaze",
+      "expect_exit": 1,
+      "expect_line": 1,
+      "expect_file": "modules/tag_collision/hmjzpxhv.kaze",
+      "message_contains": [
+        "module tag",
+        "is shared by"
+      ],
+      "notes": "Check runs on main.kaze which imports yqvvuchi.kaze and hmjzpxhv.kaze; their colliding djb2 suffixes make a real 31-bit module-tag collision regardless of checkout path, and the diagnostic is attached to the second loaded module hmjzpxhv.kaze line 1."
+    },
+    {
+      "code": "E_KAZE_TASK_BOUND",
+      "kind": "emit-c-run",
+      "fixture": "cases/task_bound.kaze",
+      "expect_exit": 70,
+      "expect_line": null,
+      "message_contains": [
+        "the task ceiling is reached; raise KAZE_MAX_TASKS or spawn fewer tasks"
+      ],
+      "notes": "tasks bounded 2 refuses a third spawn at runtime with exit 70."
+    },
+    {
+      "code": "E_KAZE_TRAP",
+      "kind": "vm-probe",
+      "fixture": "cases/guard.kaze",
+      "probe": "probes/trap_vm.c",
+      "sources": [
+        "dist/kaze_vm.c",
+        "dist/kaze_rt.c"
+      ],
+      "cc_flags": [
+        "-O1",
+        "-std=c99",
+        "-w",
+        "-I",
+        "dist"
+      ],
+      "expect_exit": 70,
+      "expect_line": 1,
+      "message_contains": [
+        "the invariant at line 2 is false"
+      ],
+      "notes": "A failed guard lowers to the bytecode Trap opcode carrying the guard message; the probe runs it in the real VM and asserts the VM reports an executed trap as E_KAZE_TRAP at the routine's line 1 with the guard message still naming guard line 2."
+    },
+    {
+      "code": "E_KAZE_UNIT_MISMATCH",
+      "kind": "check",
+      "fixture": "cases/unit_mismatch.kaze",
+      "expect_exit": 1,
+      "expect_line": 2,
+      "expect_file": "cases/unit_mismatch.kaze",
+      "message_contains": [
+        "cannot add or subtract length and time"
+      ],
+      "notes": "Adding 3 meters and 2 seconds is rejected by unit dimension algebra."
+    },
+    {
+      "code": "E_KAZE_UNKNOWN_NAME",
+      "kind": "check",
+      "fixture": "cases/unknown_name.kaze",
+      "expect_exit": 1,
+      "expect_line": 2,
+      "expect_file": "cases/unknown_name.kaze",
+      "message_contains": [
+        "'missing_thing' is not a routine in this file"
+      ],
+      "notes": "Call to an undefined routine."
+    },
+    {
+      "code": "E_KAZE_UNSUPPORTED",
+      "kind": "emit-c-run",
+      "fixture": "cases/unsupported.kaze",
+      "expect_exit": 0,
+      "expect_line": null,
+      "message_contains": [
+        "E_KAZE_UNSUPPORTED: expression kind HOLE is not lowered by the pure-Kaze C emitter"
+      ],
+      "notes": "Actual C-emitter contract: emit-c lowers a ? hole to kz_unavailable(), which prints E_KAZE_UNSUPPORTED and returns nil; the compiled program exits 0. The hint text has no source line; both output and actual exit status are asserted honestly."
+    },
+    {
+      "code": "E_KAZE_YIELD",
+      "kind": "check",
+      "fixture": "cases/yield.kaze",
+      "expect_exit": 1,
+      "expect_line": 2,
+      "expect_file": "cases/yield.kaze",
+      "message_contains": [
+        "'yield' is only legal inside a fiber body"
+      ],
+      "notes": "yield outside a fiber body."
+    }
+  ]
+}

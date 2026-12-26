@@ -99,6 +99,45 @@ void kaze_native_trap(const char *message)
     exit(70);
 }
 
+/* Recursion ceiling enforced in emitted QBE code (Plan 1.3).  The frame stack
+ * is small, fixed and per thread, so a routine that reaches itself more than
+ * its declared ceiling - or the global 256-frame cap - exits 70. */
+#define KAZE_NATIVE_CALL_MAX 256
+#if defined(_MSC_VER)
+#define KAZE_NATIVE_TLS __declspec(thread)
+#elif defined(__GNUC__) || defined(__clang__)
+#define KAZE_NATIVE_TLS __thread
+#else
+#define KAZE_NATIVE_TLS
+#endif
+static KAZE_NATIVE_TLS const char *kaze_native_call_stack[KAZE_NATIVE_CALL_MAX];
+static KAZE_NATIVE_TLS int64_t kaze_native_call_depth;
+
+void kaze_native_frame_enter(const char *name, int64_t bound)
+{
+    const char *label = name != NULL ? name : "?";
+    if (kaze_native_call_depth >= KAZE_NATIVE_CALL_MAX) {
+        fprintf(stderr, "E_KAZE_RECURSION_DEPTH: the call stack exceeded the 256-frame ceiling at routine '%s'\n", label);
+        exit(70);
+    }
+    if (bound > 0) {
+        int64_t live = 0;
+        for (int64_t i = 0; i < kaze_native_call_depth; i++) {
+            if (kaze_native_call_stack[i] == name) live++;
+        }
+        if (live >= bound) {
+            fprintf(stderr, "E_KAZE_RECURSION_DEPTH: routine '%s' exceeded its declared recursion ceiling of %lld live frames\n", label, (long long)bound);
+            exit(70);
+        }
+    }
+    kaze_native_call_stack[kaze_native_call_depth++] = name;
+}
+
+void kaze_native_frame_leave(void)
+{
+    if (kaze_native_call_depth > 0) kaze_native_call_depth--;
+}
+
 /* ── dynamic values ──────────────────────────────────────────────────────
  * The scalar IR unboxes numbers; the language still has dynamic entry points
  * (unannotated parameters) and dynamic expressions (lists, indexing, fields).

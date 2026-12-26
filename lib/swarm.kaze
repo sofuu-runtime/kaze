@@ -112,6 +112,7 @@ action swarm_separation_m(lat1, lon1, alt1, lat2, lon2, alt2) -> num:
 # are spaced on a circle of `radius_m`, with the slot offset so changing count
 # keeps the leader near the centre and every pair at least 2*radius*sin(pi/n).
 action swarm_formation_slot(slot, count, center_lat, center_lon, radius_m) -> list:
+    ensure len(result) == 2
     let rad = 0.017453292519943295
     let n = count
     if n < 1:

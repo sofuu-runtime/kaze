@@ -1,0 +1,5 @@
+action main() -> num:
+    let a = tensor([1, 2, 3, 4], [2, 2])
+    let b = tensor([1, 2, 3, 4, 5, 6], [3, 2])
+    let c = matmul(a, b)
+    return tensor_get(c, 0)

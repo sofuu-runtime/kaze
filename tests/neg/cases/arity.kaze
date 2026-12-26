@@ -1,0 +1,2 @@
+action main() -> num:
+    return csv_prepare_error(1)

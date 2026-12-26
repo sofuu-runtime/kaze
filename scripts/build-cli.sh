@@ -17,6 +17,11 @@ cd "$ROOT"
 CC=${CC:-cc}
 AR=${AR:-ar}
 CFLAGS=${CFLAGS:--O2}
+# Phase A (runtime units) and Phase B (emitted compiler C) warning profiles.
+# Real implicit declarations, pointer/int conversions and tautological
+# comparisons are errors; unused parameter/helper noise stays quiet.
+WARN_A="-Wall -Wextra -Wno-unused-parameter"
+WARN_B="-Wall -Wextra -Werror=incompatible-pointer-types -Werror=int-conversion -Werror=implicit-function-declaration -Werror=tautological-compare -Wno-unused-parameter -Wno-unused-variable -Wno-unused-function"
 BOOT="$ROOT/bin/kaze-bootstrap"
 OUT="$ROOT/bin/kaze"
 CLI="$ROOT/dist/kaze_cli.c"
@@ -34,7 +39,7 @@ say() { printf 'build-cli: %s\n' "$*"; }
 #    and is the same compiler the bootstrap gates use.
 if [ ! -x "$BOOT" ] || [ "$ROOT/dist/kaze.c" -nt "$BOOT" ] || [ "$ROOT/dist/kaze_rt.h" -nt "$BOOT" ]; then
     say "building bin/kaze-bootstrap from dist/kaze.c"
-    "$CC" -O2 -w -I "$ROOT/dist" "$ROOT/dist/kaze.c" "$ROOT/dist/kaze_rt.c" -lm -o "$BOOT"
+    "$CC" -O2 $WARN_B -I "$ROOT/dist" "$ROOT/dist/kaze.c" "$ROOT/dist/kaze_rt.c" -lm -o "$BOOT"
 fi
 
 # 2. The runtime sources the unified binary carries.  Python is the natural
@@ -79,12 +84,12 @@ fi
 
 # 4. Compile the two generated entries and the driver.
 say "compiling compiler entry"
-"$CC" -std=c99 "$CFLAGS" -w -I "$ROOT/dist" -Dmain=kaze_compiler_main -c \
+"$CC" -std=c99 "$CFLAGS" $WARN_B -I "$ROOT/dist" -Dmain=kaze_compiler_main -c \
     "$ROOT/dist/kaze.c" -o "$COMPILER_O"
 
 verify_ok=1
 say "compiling verifier entry"
-if ! "$CC" -std=c99 "$CFLAGS" -w -I "$ROOT/dist" -Dmain=kaze_verify_main -c \
+if ! "$CC" -std=c99 "$CFLAGS" $WARN_B -I "$ROOT/dist" -Dmain=kaze_verify_main -c \
         "$VERIFY_C" -o "$VERIFY_O" 2>"$ROOT/bin/kaze_verify.err"; then
     verify_ok=0
     say "warning: the verifier did not compile; kaze verify will look for a sibling"
@@ -101,7 +106,7 @@ EMBED_SRC="$ROOT/dist/kaze_embed.c"
 embed_ok=0
 if [ -s "$EMBED_SRC" ]; then
     say "compiling the embedded compiler library"
-    if "$CC" -std=c99 "$CFLAGS" -w -I "$ROOT/dist" -c "$EMBED_SRC" -o "$EMBED_O" 2>"$ROOT/bin/kaze_embed.err"; then
+    if "$CC" -std=c99 "$CFLAGS" $WARN_B -I "$ROOT/dist" -c "$EMBED_SRC" -o "$EMBED_O" 2>"$ROOT/bin/kaze_embed.err"; then
         embed_ok=1
     else
         say "warning: the embedded library did not compile; the LSP will fork"
@@ -120,7 +125,7 @@ say "compiling the unified driver"
 tmp_bin=$(mktemp "$ROOT/bin/kaze.XXXXXX")
 trap 'rm -f "$tmp_bin"' EXIT
 say "linking bin/kaze"
-"$CC" -std=c99 "$CFLAGS" -w -I "$ROOT/dist" \
+"$CC" -std=c99 "$CFLAGS" -I "$ROOT/dist" \
     -DKAZE_HAVE_EMBED="$embed_ok" \
     "$CLI_O" "$COMPILER_O" \
     $( [ "$verify_ok" -eq 1 ] && printf '%s' "$VERIFY_O" ) \
@@ -138,26 +143,26 @@ obj="$ROOT/bin/obj"
 rm -rf "$obj"
 mkdir -p "$obj"
 
-"$CC" -std=c99 "$CFLAGS" -w -I "$ROOT/dist" -c "$ROOT/dist/kaze_rt.c" -o "$obj/kaze_rt.o"
-"$CC" -std=c99 "$CFLAGS" -w -I "$ROOT/dist" -c "$ROOT/dist/kaze_fs.c" -o "$obj/kaze_fs.o"
-"$CC" -std=c99 "$CFLAGS" -w -I "$ROOT/dist" -c "$ROOT/dist/kaze_bitfield.c" -o "$obj/kaze_bitfield.o"
-"$CC" -std=c99 "$CFLAGS" -w -pthread -I "$ROOT/dist" -c "$ROOT/dist/kaze_ioq.c" -o "$obj/kaze_ioq.o"
+"$CC" -std=c99 "$CFLAGS" $WARN_A -I "$ROOT/dist" -c "$ROOT/dist/kaze_rt.c" -o "$obj/kaze_rt.o"
+"$CC" -std=c99 "$CFLAGS" $WARN_A -I "$ROOT/dist" -c "$ROOT/dist/kaze_fs.c" -o "$obj/kaze_fs.o"
+"$CC" -std=c99 "$CFLAGS" $WARN_A -I "$ROOT/dist" -c "$ROOT/dist/kaze_bitfield.c" -o "$obj/kaze_bitfield.o"
+"$CC" -std=c99 "$CFLAGS" $WARN_A -pthread -I "$ROOT/dist" -c "$ROOT/dist/kaze_ioq.c" -o "$obj/kaze_ioq.o"
 "$AR" rcs "$ROOT/dist/lib/libkaze_rt.a" "$obj/kaze_rt.o" "$obj/kaze_fs.o" "$obj/kaze_bitfield.o" "$obj/kaze_ioq.o"
 
 tensor_objs=()
 for f in kaze_tensor kaze_quant kaze_gguf kaze_llama kaze_tokenizer kaze_autograd \
          kaze_gemm_avx2 kaze_gpu kaze_wgpu kaze_vulkan kaze_image kaze_dataset kaze_safetensors; do
-    "$CC" -std=c99 "$CFLAGS" -w -pthread -I "$ROOT/dist" -c "$ROOT/dist/$f.c" -o "$obj/$f.o"
+    "$CC" -std=c99 "$CFLAGS" $WARN_A -pthread -I "$ROOT/dist" -c "$ROOT/dist/$f.c" -o "$obj/$f.o"
     tensor_objs+=("$obj/$f.o")
 done
 "$AR" rcs "$ROOT/dist/lib/libkaze_tensor.a" "${tensor_objs[@]}"
 
-"$CC" -std=c99 "$CFLAGS" -w -I "$ROOT/dist" -c "$ROOT/dist/kaze_mavlink.c" -o "$obj/kaze_mavlink.o"
+"$CC" -std=c99 "$CFLAGS" $WARN_A -I "$ROOT/dist" -c "$ROOT/dist/kaze_mavlink.c" -o "$obj/kaze_mavlink.o"
 # kaze_sitl_client.c is included by the emitted program itself (see
 # -DKAZE_SITL_LINK), so only the MAVLink codec belongs in the archive.
 "$AR" rcs "$ROOT/dist/lib/libkaze_sitl.a" "$obj/kaze_mavlink.o"
 
-"$CC" -std=c99 "$CFLAGS" -w -I "$ROOT/dist" -c "$ROOT/dist/kaze_blas.c" -o "$obj/kaze_blas.o" 2>/dev/null || true
+"$CC" -std=c99 "$CFLAGS" $WARN_A -I "$ROOT/dist" -c "$ROOT/dist/kaze_blas.c" -o "$obj/kaze_blas.o" 2>/dev/null || true
 if [ -f "$obj/kaze_blas.o" ]; then
     "$AR" rcs "$ROOT/dist/lib/libkaze_blas.a" "$obj/kaze_blas.o"
 fi

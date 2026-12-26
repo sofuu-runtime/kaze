@@ -1,0 +1,4 @@
+record Empty:
+# no fields here
+action main():
+    return 1

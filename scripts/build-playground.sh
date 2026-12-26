@@ -37,10 +37,6 @@ mkdir -p "$OUT" || exit 2
 
 POOL_BYTES=${KAZE_WASM_POOL_BYTES:-50331648}
 INITIAL_MEMORY=${KAZE_WASM_MEMORY_BYTES:-100663296}
-WASM_OPT=${KAZE_WASM_OPT:-}
-if [ -z "$WASM_OPT" ] && [ -x "$HOME/emsdk/upstream/bin/wasm-opt" ]; then
-    WASM_OPT=$HOME/emsdk/upstream/bin/wasm-opt
-fi
 
 SRCS="$ROOT/playground/wasm/kaze_wasm_host.c $ROOT/dist/kaze_embed.c $ROOT/dist/kaze_vm.c $ROOT/dist/kaze_rt.c $ROOT/dist/kaze_wasm.c"
 COMMON="-Oz -flto -DKAZE_NO_HEAP -DKAZE_WASM -DKAZE_USE_DOUBLE -DKAZE_EMBEDDED -I $ROOT/dist \
@@ -75,13 +71,6 @@ browser_module() {
         echo "build-playground: $name build FAILED" >&2
         fail=1
         return
-    fi
-    if [ -n "$WASM_OPT" ] && [ -x "$WASM_OPT" ]; then
-        "$WASM_OPT" -Oz --converge --strip-debug --strip-producers --strip-target-features \
-            --enable-bulk-memory --enable-bulk-memory-opt --enable-sign-ext \
-            --enable-mutable-globals --enable-nontrapping-float-to-int \
-            "$OUT/$name.wasm" -o "$OUT/$name.wasm.opt" 2>/dev/null &&
-            mv "$OUT/$name.wasm.opt" "$OUT/$name.wasm" || rm -f "$OUT/$name.wasm.opt"
     fi
 }
 
@@ -118,13 +107,6 @@ if ! "$EMCC" $COMMON --no-entry -sSTANDALONE_WASM=1 -sEXPORTED_RUNTIME_METHODS='
         $SRCS -lm -o "$OUT/kaze-headless.wasm"; then
     echo "build-playground: headless wasm build FAILED" >&2
     exit 1
-fi
-if [ -n "$WASM_OPT" ] && [ -x "$WASM_OPT" ]; then
-    "$WASM_OPT" -Oz --converge --strip-debug --strip-producers --strip-target-features \
-        --enable-bulk-memory --enable-bulk-memory-opt --enable-sign-ext \
-        --enable-mutable-globals --enable-nontrapping-float-to-int \
-        "$OUT/kaze-headless.wasm" -o "$OUT/kaze-headless.wasm.opt" 2>/dev/null &&
-        mv "$OUT/kaze-headless.wasm.opt" "$OUT/kaze-headless.wasm" || rm -f "$OUT/kaze-headless.wasm.opt"
 fi
 
 measure() {

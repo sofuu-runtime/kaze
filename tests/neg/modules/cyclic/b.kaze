@@ -1,0 +1,4 @@
+use "./a.kaze"
+
+pub action b() -> num:
+    return 2

@@ -1,0 +1,4 @@
+# A Kaze 1.0 program.
+action main() -> num:
+    return 2 + 3
+# tampered one bit: checksum must fail

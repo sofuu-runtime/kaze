@@ -35,6 +35,7 @@ action map_hash(t: text) -> num:
     return h
 
 action map_empty_entry() -> MapEntry:
+    ensure (result).value == 0
     return MapEntry(used: false, key: "", value: 0)
 
 action map_blank(cap: num) -> list:
@@ -46,6 +47,8 @@ action map_blank(cap: num) -> list:
     return out
 
 action map_new() -> Table:
+    ensure (result).cap == 8
+    ensure (result).count == 0
     return Table(cap: 8, entries: map_blank(8), count: 0)
 
 # A copy of entries with position i replaced.

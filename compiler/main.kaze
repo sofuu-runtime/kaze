@@ -96,6 +96,37 @@ action check_source(src) -> text:
         return report_all(mz_check_all(path))
     return report_all(check_program(program))
 
+# Check for a named backend and target: the ordinary check plus the upfront
+# feasibility matrix, so an unsupported pair is a diagnostic here and never a
+# link error or an exit 70 in the field.
+action check_source_for(src, backend, target) -> text:
+    let program = parse_source(src)
+    let path = root_path()
+    if (program_has_uses(program) > 0) and (path != ""):
+        # The merged program drops its `use` lines, so module-level feasibility
+        # is decided on the root program as written, and the merged tree adds
+        # the call-level rules for the imported bodies.
+        let refusal = feasibility_error(program, backend, target)
+        let prepared = mz_prepare(path)
+        let mods = ((prepared)[0] otherwise [])
+        let diags = ((prepared)[1] otherwise [])
+        if len(diags) == 0:
+            diags = mz_check_modules(mods)
+        if len(diags) > 0:
+            return report_all(diags)
+        let merged = mz_merged_program(mods)
+        if refusal == "":
+            refusal = feasibility_error(merged, backend, target)
+        let out = check_program(merged)
+        if refusal != "":
+            out += [diag("E_KAZE_BACKEND_UNSUPPORTED", 1, refusal)]
+        return report_all(out)
+    let out = check_program(program)
+    let refusal = feasibility_error(program, backend, target)
+    if refusal != "":
+        out += [diag("E_KAZE_BACKEND_UNSUPPORTED", 1, refusal)]
+    return report_all(out)
+
 # Emit C for the whole dependency DAG. A module graph with any diagnostic
 # still produces C, but it is a single #error so the host reports the same
 # failure the checker did instead of compiling a half-resolved program.
@@ -146,7 +177,11 @@ action emit_c_unit_source(src, tag) -> text:
 # Same closure rule as emit-c, but the bytecode writer refuses a program with
 # an unresolved import instead of silently writing a module that cannot run.
 action compile_source(src) -> text:
-    let program = parse_source(src)
+    return compile_program_source(parse_source(src))
+
+# The same writer, given an already-parsed root program: the CLI's feasibility
+# guard and the writer share one parse instead of holding two ASTs.
+action compile_program_source(program) -> text:
     let path = root_path()
     if (program_has_uses(program) > 0) and (path != ""):
         let prepared = mz_prepare(path)
@@ -319,7 +354,15 @@ action main(mode, src, backend, extra):
                 # `check_source` would do.
                 return report_all(diags)
             let program = ((prepared)[0] otherwise parse_source(src))
-            return (report_all(check_program(program)) + native_diag_text(program))
+            let refusal = feasibility_error(parse_source(src), "native", extra)
+            if refusal == "":
+                refusal = feasibility_error(program, "native", extra)
+            let out = check_program(program)
+            if refusal != "":
+                out += [diag("E_KAZE_BACKEND_UNSUPPORTED", 1, refusal)]
+            return (report_all(out) + native_diag_text(program))
+        if (backend != "") or (extra != ""):
+            return check_source_for(src, backend, extra)
         return check_source(src)
     if selected == "pkg":
         # The host passes the manifest path as the second argument (so
@@ -395,7 +438,17 @@ action main(mode, src, backend, extra):
     if selected == "migrate":
         return migrate_source(src)
     if selected == "compile":
-        return compile_source(src)
+        # The bytecode VM cannot host the C99 runtime surfaces. Refuse them
+        # here, where the root source still carries its `use` lines, instead
+        # of writing a module the VM will fail to run. (The embedded
+        # api_compile entry intentionally skips this CLI-level guard so the
+        # playground does not carry the whole matrix.)
+        let program = parse_source(src)
+        let refusal = bytecode_feasibility(program)
+        if refusal != "":
+            let status = exit_code(1)
+            return compile_diag_text([diag("E_KAZE_BACKEND_UNSUPPORTED", 1, refusal)])
+        return compile_program_source(program)
     if backend == "native":
         return emit_qbe_source(src)
     return emit_c_source(src)
@@ -1977,17 +2030,14 @@ action compile_program(program: AstNode) -> text:
     if len(unread) > 0:
         let status = exit_code(1)
         return ("compile: E_KAZE_PARSE at line " + unread + ": the parser could not read this source; no module written\n")
-    # The checker's tables (call graph, SCC rows, per-node worklists) are dead
-    # once the diagnostics are known, and the bytecode writer's state is dead
-    # once the module text exists. Both phases run in the scratch arena, one
-    # after the other, so the blocks the checker filled are handed back to the
-    # allocator and reused for emission instead of being added to the main
-    # program's footprint. Only the module text is copied out, so a caller can
-    # keep it after the next phase begins.
-    scratch_begin()
+    # The checker phases each routine in the scratch arena itself and lifts
+    # its diagnostics home, so no outer phase is needed here: a nested
+    # scratch_begin would free the blocks holding the checker's cross-item
+    # tables. The bytecode writer's state is dead once the module text
+    # exists, so emission still runs in one scratch phase whose text is
+    # copied out for the caller to keep.
     let diags = check_program(program)
     if len(diags) > 0:
-        scratch_end()
         let status = exit_code(1)
         return compile_diag_text(diags)
     scratch_begin()

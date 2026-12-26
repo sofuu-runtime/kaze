@@ -41,6 +41,39 @@ action diag(code, line, msg):
 action diag_in(code, line, msg, file):
     return Diagnostic(code: code, line: line, msg: msg, file: file)
 
+# Copy a piece of text into the arena that is currently home. Used to lift a
+# diagnostic out of a scratch phase into the main arena it is reported from:
+# the record's fields may point at scratch text, which dies at the next phase.
+action copy_text_home(s: text) -> text:
+    let out = ""
+    let i = 0
+    while i < len(s) bounded 1000000000:
+        out += ((s)[i] otherwise "")
+        i += 1
+    return out
+
+action diag_copy_home(d: Diagnostic):
+    ensure (result).line == (d).line
+    return diag_in(copy_text_home((d).code), (d).line, copy_text_home((d).msg), copy_text_home((d).file))
+
+# Shallow-copy a list home: the container is rebuilt in the current arena,
+# the elements (AST strings, numbers) already live there.
+action copy_list_home(xs: list) -> list:
+    ensure len(result) == len(xs)
+    let out = []
+    for x in xs:
+        out += [x]
+    return out
+
+action copy_rows_home(rows: list) -> list:
+    ensure len(result) == len(rows)
+    let out = []
+    for r in rows:
+        out += [copy_list_home(r)]
+    return out
+
+# Shallow-copy a list home: the container is rebuilt in the current arena,
+# the elements (AST strings, numbers) already live there.
 action render_diag(d: Diagnostic):
     if (d).file != "":
         return ((d).file + ":" + (d).line + ": " + (d).code + ": " + (d).msg)
@@ -711,6 +744,88 @@ action tail_from(s, prefix):
         out += ((s)[i] otherwise "")
         i += 1
     return out
+
+# ── target and backend feasibility ────────────────────────────────────
+# A program that cannot run where it is being sent must be refused here, with
+# the reason and the backend that does support it -- never at link time or as
+# an exit 70 in the field.
+
+action tree_has_kind(n: AstNode, want: text) -> num:
+    recursion bounded 256
+    if (n).kind == want:
+        return 1
+    for c in (n).children:
+        if tree_has_kind(c, want) == 1:
+            return 1
+    return 0
+
+action tree_has_call_prefix(n: AstNode, prefix: text) -> num:
+    recursion bounded 256
+    if (n).kind == "CALL":
+        if starts_with((n).name, prefix) == 1:
+            return 1
+    for c in (n).children:
+        if tree_has_call_prefix(c, prefix) == 1:
+            return 1
+    return 0
+
+action program_uses_leaf(prog: AstNode, leaf: text) -> num:
+    let suffix = ("/" + leaf + ".kaze")
+    let bare = (leaf + ".kaze")
+    for u in (program_uses(prog)).children:
+        let spec = (u).name
+        if (spec == bare) or (spec == ("std/" + leaf)) or (spec == ("std/" + leaf + ".kaze")):
+            return 1
+        if len(spec) >= len(suffix):
+            if slice(spec, (len(spec) - len(suffix)), len(spec)) == suffix:
+                return 1
+    return 0
+
+action program_needs_family(prog: AstNode, family: text) -> num:
+    for n in (program_needs(prog)).children:
+        if family_of_word((n).name) == family:
+            return 1
+    return 0
+
+action bytecode_feasibility(prog: AstNode) -> text:
+    if program_uses_leaf(prog, "http") == 1:
+        return "std/http has no bytecode-VM host; use --backend=c99"
+    if program_uses_leaf(prog, "bin") == 1:
+        return "std/bin has no bytecode-VM host; use --backend=c99"
+    if program_uses_leaf(prog, "bit") == 1:
+        return "std/bit has no bytecode-VM host; use --backend=c99"
+    if program_uses_leaf(prog, "ioq") == 1:
+        return "std/ioq has no bytecode-VM host; use --backend=c99"
+    if program_needs_family(prog, "regs") == 1:
+        return "needs: regs has no bytecode-VM host; use --backend=c99"
+    if program_needs_family(prog, "swarm") == 1:
+        return "needs: swarm has no bytecode-VM host; use --backend=c99"
+    return ""
+
+action feasibility_error(prog: AstNode, backend: text, target: text) -> text:
+    if target == "wasm32":
+        if program_needs_family(prog, "swarm") == 1:
+            return "needs: swarm opens UDP sockets, which wasm32 has no host for; build for the native target"
+        if program_needs_family(prog, "regs") == 1:
+            return "needs: regs reads MMIO, which wasm32 has no host for; build for a bare-metal or native target"
+        if program_uses_leaf(prog, "ioq") == 1:
+            return "std/ioq needs pthreads, which wasm32 has no host for; build for the native target"
+        if program_uses_leaf(prog, "http") == 1:
+            return "std/http needs libcurl, which wasm32 has no host for; build for the native target"
+    if backend == "native":
+        if tree_has_kind(prog, "TRY") == 1:
+            return "try/otherwise has no native lowering yet; use --backend=c99"
+        if (tree_has_call_prefix(prog, "model_") == 1) or (tree_has_call_prefix(prog, "tensor_") == 1):
+            return "model_/tensor_ calls run only on the C99 host; use --backend=c99"
+        if program_uses_leaf(prog, "bin") == 1:
+            return "std/bin is a C99 runtime surface; use --backend=c99"
+        if program_uses_leaf(prog, "bit") == 1:
+            return "std/bit is a C99 runtime surface; use --backend=c99"
+        if program_uses_leaf(prog, "ioq") == 1:
+            return "std/ioq is a C99 runtime surface; use --backend=c99"
+    if backend == "bytecode":
+        return bytecode_feasibility(prog)
+    return ""
 
 action find_len_fact(facts, ck):
     let i = 0
@@ -1742,31 +1857,45 @@ action contract_diags(item: AstNode):
 action tta_cycles_per_us() -> num:
     return 480
 
-action wcet_expr(e: AstNode, items, depth) -> num:
-    recursion bounded 32
-    if depth > 8:
+action wcet_sat(v) -> num:
+    if v > 1000000000:
         return 1000000000
+    return v
+
+# How many live frames of `name` are already on the active call path. The
+# declared ceiling counts a routine's own live frames (SPEC 3.7), so this is
+# what bounds the expansion of a recursive call; a depth cap over all calls
+# would silently undercount a routine reached through helpers.
+action wcet_live(active, name) -> num:
+    let seen = 0
+    for a in active:
+        if a == name:
+            seen += 1
+    return seen
+
+action wcet_expr(e: AstNode, items, active) -> num:
+    recursion bounded 256
     let k = (e).kind
     if (k == "NUM") or (k == "STR") or (k == "BOOL") or (k == "IDENT"):
         return 1
     if (k == "INDEX") or (k == "FIELD") or (k == "LEN") or (k == "LEN_LIT"):
         let total = 4
         for c in (e).children:
-            total += wcet_expr(c, items, depth)
+            total = wcet_sat((total + wcet_expr(c, items, active)))
         return total
     if k == "BIN":
         let total = 4
         if ((e).name == "/") or ((e).name == "%"):
             total = 16
         for c in (e).children:
-            total += wcet_expr(c, items, depth)
+            total = wcet_sat((total + wcet_expr(c, items, active)))
         return total
     if k == "FALLBACK":
-        let a = wcet_expr(child_at(e, 0), items, depth)
-        let b = wcet_expr(child_at(e, 1), items, depth)
-        return (a + b)
+        let a = wcet_expr(child_at(e, 0), items, active)
+        let b = wcet_expr(child_at(e, 1), items, active)
+        return wcet_sat((a + b))
     if k == "IN_UNIT":
-        return (4 + wcet_expr(child_at(e, 0), items, depth))
+        return wcet_sat((4 + wcet_expr(child_at(e, 0), items, active)))
     if k == "CALL":
         let total = 16
         if has_dot((e).name) == 1:
@@ -1775,94 +1904,84 @@ action wcet_expr(e: AstNode, items, depth) -> num:
             let callee = routine_named(items, (e).name)
             if (callee).kind != "NONE":
                 let cb = child_at(callee, 2)
-                let cc = child_at(callee, 1)
-                let rbound = 0
-                let ri = 0
-                while ri < len((cc).children) bounded 1000:
-                    let cnode = child_at(cc, ri)
-                    if (cnode).kind == "RECURSION_BOUND":
-                        rbound = text_to_num((cnode).val_str)
-                    ri += 1
-                if rbound >= 1:
-                    if depth >= rbound:
-                        total = 16
-                    else:
-                        total = (16 + wcet_stmts((cb).children, items, (depth + 1)))
+                let rbound = recursion_bound_of(callee)
+                let live = wcet_live(active, (e).name)
+                if (len(active) >= 256) or ((rbound >= 1) and (live >= rbound)):
+                    total = 16
                 else:
-                    total = (16 + wcet_stmts((cb).children, items, (depth + 1)))
+                    let next_active = (active + [(e).name])
+                    total = wcet_sat((16 + wcet_stmts((cb).children, items, next_active)))
         for a in (e).children:
-            total += wcet_expr(a, items, depth)
+            total = wcet_sat((total + wcet_expr(a, items, active)))
         return total
     if k == "LIST":
         let total = 4
         for c in (e).children:
-            total += wcet_expr(c, items, depth)
+            total = wcet_sat((total + wcet_expr(c, items, active)))
         return total
     let total = 1
     for c in (e).children:
-        total += wcet_expr(c, items, depth)
+        total = wcet_sat((total + wcet_expr(c, items, active)))
     return total
 
-action wcet_stmt(s: AstNode, items, depth) -> num:
-    recursion bounded 32
-    if depth > 8:
-        return 1000000000
+action wcet_stmt(s: AstNode, items, active) -> num:
+    recursion bounded 256
     let k = (s).kind
     if (k == "LET") or (k == "SET") or (k == "EXPR") or (k == "RETURN"):
         let total = 1
         for c in (s).children:
-            total += wcet_expr(c, items, depth)
+            total = wcet_sat((total + wcet_expr(c, items, active)))
         return total
     if k == "GUARD":
-        return (1 + wcet_expr(child_at(s, 0), items, depth))
+        return wcet_sat((1 + wcet_expr(child_at(s, 0), items, active)))
     if (k == "BREAK") or (k == "CONTINUE"):
         return 1
     if k == "IF":
-        let c = wcet_expr(child_at(s, 0), items, depth)
-        let a = wcet_stmts(kids_of(child_at(s, 1)), items, depth)
-        let b = wcet_stmts(kids_of(child_at(s, 2)), items, depth)
+        let c = wcet_expr(child_at(s, 0), items, active)
+        let a = wcet_stmts(kids_of(child_at(s, 1)), items, active)
+        let b = wcet_stmts(kids_of(child_at(s, 2)), items, active)
         let worst = a
         if b > worst:
             worst = b
-        return (1 + c + worst)
+        return wcet_sat((1 + c + worst))
     if k == "WHILE":
-        let cond = wcet_expr(child_at(s, 0), items, depth)
-        let body = wcet_stmts(kids_of(child_at(s, 1)), items, depth)
+        let cond = wcet_expr(child_at(s, 0), items, active)
+        let body = wcet_stmts(kids_of(child_at(s, 1)), items, active)
         let bound = text_to_num((child_at(s, 2)).val_str)
         if ((child_at(s, 2)).val_str == "?") or ((child_at(s, 2)).val_str == "") or (bound < 1):
             bound = 1000000
-        return (((cond + body) * bound) + cond)
+        return wcet_sat((((cond + body) * bound) + cond))
     if k == "FOR_EACH":
-        let body = wcet_stmts(kids_of(child_at(s, 1)), items, depth)
-        return (((4 + body) * 1000000) + 8)
+        let body = wcet_stmts(kids_of(child_at(s, 1)), items, active)
+        return wcet_sat((((4 + body) * 1000000) + 8))
     if k == "PARALLEL_FOR":
         let iter = child_at(s, 0)
-        let body = wcet_stmts(kids_of(child_at(s, 1)), items, depth)
+        let body = wcet_stmts(kids_of(child_at(s, 1)), items, active)
         let count = 1000000
         if (iter).kind == "LIST":
             count = len((iter).children)
-        return (((4 + body) * count) + 8)
+        return wcet_sat((((4 + body) * count) + 8))
     if k == "REPEAT":
-        let count = wcet_expr(child_at(s, 0), items, depth)
-        let body = wcet_stmts(kids_of(child_at(s, 1)), items, depth)
+        let count = wcet_expr(child_at(s, 0), items, active)
+        let body = wcet_stmts(kids_of(child_at(s, 1)), items, active)
         let n = constant_value(child_at(s, 0))
         if n < 0:
             n = 1000000
-        return (count + (body * n) + 1)
+        return wcet_sat((count + (body * n) + 1))
     if k == "TRY":
-        return (4 + wcet_stmts(kids_of(child_at(s, 0)), items, depth) + wcet_stmts(kids_of(child_at(s, 1)), items, depth))
+        return wcet_sat((4 + wcet_stmts(kids_of(child_at(s, 0)), items, active) + wcet_stmts(kids_of(child_at(s, 1)), items, active)))
     if (k == "SPAWN") or (k == "YIELD") or (k == "JOIN") or (k == "SEND"):
         return 64
     let total = 1
     for c in (s).children:
-        total += wcet_stmt(c, items, depth)
+        total = wcet_sat((total + wcet_stmt(c, items, active)))
     return total
 
-action wcet_stmts(stmts, items, depth) -> num:
-    recursion bounded 32
+action wcet_stmts(stmts, items, active) -> num:
+    recursion bounded 256
     let total = 0
     for s in stmts:
-        total += wcet_stmt(s, items, depth)
+        total = wcet_sat((total + wcet_stmt(s, items, active)))
     return total
 
 # The case label and unit carried by a @deadline/@wcet contract, or zero when
@@ -1886,7 +2005,7 @@ action deadline_diags(item: AstNode, items) -> list:
     if timed == 0:
         return out
     let body = child_at(item, 2)
-    let est = wcet_stmts((body).children, items, 0)
+    let est = wcet_stmts((body).children, items, [(item).name])
     i = 0
     while i < n bounded 1000:
         let c = child_at(contracts, i)
@@ -2985,10 +3104,18 @@ action check_program(prog: AstNode):
 
 action check_program_impl(prog: AstNode):
     recursion bounded 200
+    # The cross-item tables below must outlive every per-item phase, so they
+    # are built in the main arena even when a caller wrapped the whole check
+    # in a phase of its own. scratch_end only reseats the home; it frees
+    # nothing, so a caller's phase values stay readable until its next begin.
+    scratch_end()
     let out = []
     let items = program_items(prog)
     let needs_node = program_needs(prog)
-    let need_list = need_names(needs_node)
+    scratch_begin()
+    let need_raw = need_names(needs_node)
+    scratch_end()
+    let need_list = copy_list_home(need_raw)
     let open = 0
     let use_node = program_uses(prog)
     if len((use_node).children) > 0:
@@ -3008,11 +3135,21 @@ action check_program_impl(prog: AstNode):
         i += 1
     # 2. every routine and hook. The call graph is built once here: rebuilding it
     # per routine made the recursion check quadratic in the module.
-    let declared = declared_families(need_list)
-    let names_all = routine_names(items)
+    scratch_begin()
+    let declared_raw = declared_families(need_list)
+    let names_raw = routine_names(items)
+    scratch_end()
+    let declared = copy_list_home(declared_raw)
+    let names_all = copy_list_home(names_raw)
     let seen_actions = vbuf_new()
-    let adj = call_graph(items, names_all)
-    let cyclic = cyclic_nodes(adj)
+    scratch_begin()
+    let adj_raw = call_graph(items, names_all)
+    scratch_end()
+    let adj = copy_rows_home(adj_raw)
+    scratch_begin()
+    let cyc_raw = cyclic_nodes(adj)
+    scratch_end()
+    let cyclic = copy_list_home(cyc_raw)
     i = 0
     while i < len(items) bounded 1000000000:
         let item = node_at(items, i)
@@ -3024,7 +3161,15 @@ action check_program_impl(prog: AstNode):
                 out += [diag("E_KAZE_DUPLICATE_ROUTINE", (item).line, ("routine '" + (item).name + "' is declared more than once"))]
             vbuf_add(seen_actions, (item).name)
         if is_callable_item(item) == 1:
-            out += check_item(item, declared, items, names_all, cyclic, open)
+            # One routine's facts and diagnostics are dead when it ends, so
+            # they are built in a scratch phase and only the diagnostics
+            # (copied home) survive: checking a large program no longer
+            # leaves every expression's fact lists in the main arena.
+            scratch_begin()
+            let item_diags = check_item(item, declared, items, names_all, cyclic, open)
+            scratch_end()
+            for d in item_diags:
+                out += [diag_copy_home(d)]
         if (item).kind == "RECORD":
             if is_upper((item).name) == 0:
                 out += [diag("E_KAZE_CASING", (item).line, ("record '" + (item).name + "' must start with a capital letter (PascalCase)"))]
@@ -3052,7 +3197,11 @@ action check_program_impl(prog: AstNode):
             out += [diag(code, (item).line, msg)]
         if ((item).kind == "WHEN") or ((item).kind == "EVERY"):
             let body = child_at(item, 1)
-            out = check_stmts((body).children, [], [], items, declared, open, out)
+            scratch_begin()
+            let hook_diags = check_stmts((body).children, [], [], items, declared, open, [])
+            scratch_end()
+            for d in hook_diags:
+                out += [diag_copy_home(d)]
         i += 1
     # 2b. A callable may not reuse a builtin's name. The emitter resolves builder
     #     names before program routines, so a routine called 'code' would leave every
@@ -3062,10 +3211,22 @@ action check_program_impl(prog: AstNode):
             if pure_builtin((item).name) == 1:
                 out += [diag("E_KAZE_RESERVED_NAME", (item).line, ("'" + (item).name + "' is a builtin; a routine may not reuse the name"))]
     # 3. the phase 13 rules: yield placement, fiber calls, fiber effects.
-    out += concurrency_diags(items)
+    scratch_begin()
+    let conc_diags = concurrency_diags(items)
+    scratch_end()
+    for d in conc_diags:
+        out += [diag_copy_home(d)]
     # 3b. the phase 12 tensor shape algebra.
-    out += tensor_diags(items, need_list, needs_node)
+    scratch_begin()
+    let tens_diags = tensor_diags(items, need_list, needs_node)
+    scratch_end()
+    for d in tens_diags:
+        out += [diag_copy_home(d)]
     # 4. the _kz_ prefix is the compiler's, in every body and every parameter list.
     for item in items:
-        out += reserved_diags(item, [], 0)
+        scratch_begin()
+        let res_diags = reserved_diags(item, [], 0)
+        scratch_end()
+        for d in res_diags:
+            out += [diag_copy_home(d)]
     return out

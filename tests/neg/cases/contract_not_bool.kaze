@@ -1,0 +1,6 @@
+action foo(x: num) -> num:
+    requires x
+    return x
+
+action main():
+    return foo(1)

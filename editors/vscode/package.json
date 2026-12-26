@@ -43,8 +43,8 @@
           ".kaze"
         ],
         "icon": {
-          "light": "./icon.png",
-          "dark": "./icon.png"
+          "light": "./file-icon.png",
+          "dark": "./file-icon.png"
         },
         "configuration": "./language-configuration.json"
       }
@@ -101,5 +101,15 @@
   },
   "scripts": {
     "test": "node test/lsp.test.js"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Kaze language support runs the Kaze toolchain; trust the workspace before enabling."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "The Kaze language server needs local workspace files."
+    }
   }
 }

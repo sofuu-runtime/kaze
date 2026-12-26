@@ -1,0 +1,331 @@
+(kaze 2
+(action main () -> num
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(try
+(body
+(let x 1)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+)
+(otherwise (let y 1))
+)
+(return 0)
+)
+)

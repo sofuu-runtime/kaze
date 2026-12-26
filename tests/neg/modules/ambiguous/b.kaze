@@ -1,0 +1,2 @@
+pub action same() -> num:
+    return 20

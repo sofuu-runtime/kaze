@@ -1,0 +1,3 @@
+action main() -> num:
+    let q = channel(0)
+    return 1

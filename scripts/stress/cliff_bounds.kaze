@@ -1,0 +1,105 @@
+# cliff_bounds.kaze -- boundary fixture for scripts/stress/cliff_driver.py.
+#
+# Exercises the documented bounds that are cheap to check in-process:
+#   * a while loop at 0, 1, bound-1, bound and bound+1 iterations
+#   * std/bin buffers at 0, 1, 4095, 4096 and 4097 bytes (write/read/CRC)
+#   * unaligned bin_mmap starts at 1, 13, 4095 and 4097
+#
+# The driver runs this file as-is for the passing side and generates small
+# variants for the trap side (E_KAZE_LOOP_BOUND, E_KAZE_RECURSION_DEPTH,
+# E_KAZE_FUEL_EXHAUSTED) and for the 255/256 list-literal cliff. It is a normal
+# Kaze program: `bin/kaze run scripts/stress/cliff_bounds.kaze` prints
+# `OK cliff_bounds` and exits 0.
+use "std/bin"
+use "std/fs"
+needs log, memory
+
+# One loop that never exceeds its declared bound, called at the edges.
+action bounded_loop(n: num) -> num:
+    let i = 0
+    while i < n bounded 1000:
+        i += 1
+    return i
+
+# Write n patterned bytes to a file, read them back and compare length, CRC
+# and the first/last byte. Answers 0 when every check held.
+action round_trip(dir: text, n: num) -> num:
+    let path = (dir + "/size_" + n + ".bin")
+    let b = bin_buf_new(n)
+    let i = 0
+    while i < n bounded 5000:
+        bin_buf_set(b, i, (((i * 7) + 3) & 255))
+        i += 1
+    if bin_write_all(path, b) == false:
+        bin_buf_free(b)
+        return 1
+    let r = bin_read_all(path)
+    if r == 0:
+        bin_buf_free(b)
+        return 2
+    let bad = 0
+    if bin_buf_len(r) != n:
+        bad += 1
+    if bin_crc32c(r, 0, n) != bin_crc32c(b, 0, n):
+        bad += 1
+    if n > 0:
+        if bin_buf_get(r, 0) != bin_buf_get(b, 0):
+            bad += 1
+        if bin_buf_get(r, (n - 1)) != bin_buf_get(b, (n - 1)):
+            bad += 1
+    bin_buf_free(r)
+    bin_buf_free(b)
+    return bad
+
+action main() -> num:
+    let dir = "/tmp/kaze_cliff_bounds"
+    if mkdir_p(dir) == false:
+        return 1
+    let fails = 0
+    # Loop bounds: 0 and 1 are the floor, bound-1/bound are inside, and a
+    # further iteration would be the trap the driver tests separately.
+    if bounded_loop(0) != 0:
+        fails += 1
+    if bounded_loop(1) != 1:
+        fails += 1
+    if bounded_loop(999) != 999:
+        fails += 1
+    if bounded_loop(1000) != 1000:
+        fails += 1
+    # Data sizes at the 4 KiB block edges.
+    let sizes = [0, 1, 4095, 4096, 4097]
+    let k = 0
+    while k < len(sizes) bounded 8:
+        fails += round_trip(dir, ((sizes)[k] otherwise 0))
+        k += 1
+    # Unaligned mmap starts over a 16 KiB patterned file.
+    let map_path = (dir + "/map.bin")
+    let big = bin_buf_new(16384)
+    let i = 0
+    while i < 16384 bounded 20000:
+        bin_buf_set(big, i, (((i * 13) + 5) & 255))
+        i += 1
+    if bin_write_all(map_path, big) == false:
+        fails += 1
+    bin_buf_free(big)
+    let offsets = [1, 13, 4095, 4097]
+    k = 0
+    while k < len(offsets) bounded 8:
+        let off = ((offsets)[k] otherwise 0)
+        let m = bin_mmap(map_path, off, 32)
+        if m == 0:
+            fails += 1
+        else:
+            if bin_buf_len(m) != 32:
+                fails += 1
+            if bin_buf_get(m, 0) != (((off * 13) + 5) & 255):
+                fails += 1
+            if bin_buf_get(m, 31) != ((((off + 31) * 13) + 5) & 255):
+                fails += 1
+            bin_buf_free(m)
+        k += 1
+    if fails == 0:
+        log.info("OK cliff_bounds")
+    else:
+        log.info(("FAIL cliff_bounds: " + fails))
+    return fails

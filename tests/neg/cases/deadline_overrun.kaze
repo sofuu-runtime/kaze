@@ -1,0 +1,11 @@
+action busy(n) -> num:
+    @deadline(1 us)
+    let total = 0
+    let i = 0
+    while i < 60 bounded 64:
+        set total to total + i
+        set i to i + 1
+    return total
+
+action main() -> num:
+    return busy(60)

@@ -1,0 +1,24 @@
+# Extended swarm authentication probe (Plan 28 ws 4.6).
+#
+# Node 1 joins the mesh, drains the mailbox and prints the authenticated peer
+# count, the nearest live peer distance and the first queued payload. The
+# harness injects authentic, tampered, unauthenticated, seq==0, NaN and
+# non-numeric-prefix frames and checks the observable result.
+needs: swarm, log
+
+action main():
+    swarm.start()
+    let msg = ""
+    let round = 0
+    while round < 80 bounded 96:
+        let m = swarm.wait(25)
+        if len(m) > 0:
+            set msg to m
+            set round to 80
+        else:
+            set round to round + 1
+    let peers = swarm.peer_count()
+    let near = swarm.min_distance(47.6001, 8.5001, 15)
+    log.info("AUTH PROBE peers " + float_text(peers) + " near " + float_text(near))
+    log.info("AUTH PROBE msg " + msg)
+    return 0

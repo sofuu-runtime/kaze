@@ -1,0 +1,3 @@
+action main():
+    let _kz_x = 1
+    return _kz_x

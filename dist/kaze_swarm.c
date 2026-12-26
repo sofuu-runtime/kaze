@@ -340,6 +340,19 @@ KZ_MAYBE_UNUSED static int kz_sw_pt_eq(const kz_sw_pt* p, const kz_sw_pt* q) {
     kz_sw_fe_mul(&l, &p->Y, &q->Z); kz_sw_fe_mul(&r, &q->Y, &p->Z);
     return kz_sw_fe_eq(&l, &r);
 }
+/* RFC 8032 requires the public key (and R) to be a full-order point: a
+ * small-order encoding makes every signature verify as the identity. Clear the
+ * cofactor (multiply by 8) and ask whether the result is the identity. */
+KZ_MAYBE_UNUSED static int kz_sw_pt_small_order(const kz_sw_pt* p) {
+    kz_sw_pt q = *p, t;
+    kz_sw_fe zero;
+    int i;
+    for (i = 0; i < 3; i++) { kz_sw_pt_dbl(&t, &q); q = t; }
+    kz_sw_fe_zero(&zero);
+    if (!kz_sw_fe_eq(&q.X, &zero)) return 0;
+    return kz_sw_fe_eq(&q.Y, &q.Z);
+}
+
 KZ_MAYBE_UNUSED static void kz_sw_base(kz_sw_pt* b) {
     static const kz_sw_fe bx = {{54554,36645,11616,51542,42930,38181,51040,26924,56412,64982,57905,49316,21502,52590,14035,8553}};
     static const kz_sw_fe by = {{26200,26214,26214,26214,26214,26214,26214,26214,26214,26214,26214,26214,26214,26214,26214,26214}};
@@ -566,6 +579,8 @@ KZ_MAYBE_UNUSED static int kz_sw_ed25519_verify(const uint8_t pk[32], const uint
     if (msglen > KZ_SW_BODY_MAX) return 0;
     if (!kz_sw_decode(pk, &a_dec)) return 0;
     if (!kz_sw_decode(sig, &r_dec)) return 0;
+    if (kz_sw_pt_small_order(&a_dec)) return 0;
+    if (kz_sw_pt_small_order(&r_dec)) return 0;
     kz_sw_scalar_bytes(sig + 32, s);
     if (kz_sw_scalar_ge(s, kz_sw_l)) return 0;
     memcpy(mbuf, sig, 32);
@@ -800,6 +815,13 @@ KZ_MAYBE_UNUSED static int kz_sw_send_frame(int type, double lat, double lon, do
     struct sockaddr_in dst;
     ssize_t n;
     if (plen > KZ_SW_PAYLOAD_MAX) plen = KZ_SW_PAYLOAD_MAX;
+    if (!kz_sw.have_seed) {
+        /* Receivers verify every frame; an unsigned one can only be rejected.
+         * Fail closed instead of sending zeros and reporting success. */
+        if (getenv("KAZE_SWARM_DEBUG") != NULL)
+            fprintf(stderr, "kaze-swarm: send refused: no signing seed for node %d\n", kz_sw.id);
+        return 0;
+    }
     kz_sw.seq++;
     kz_sw_put32(frame, KZ_SW_MAGIC);
     frame[4] = 1;

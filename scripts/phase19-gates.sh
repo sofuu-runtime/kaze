@@ -176,24 +176,29 @@ except Exception as e:
     print("no JSON"); sys.exit(1)
 faulted = next((r for r in d["results"] if r["node"] == node), {})
 rep = faulted.get("report") or {}
+expected_reason = "link-loss" if fault == "packet-loss" else fault
+def landing(r):
+    return (r.get("report") or {}).get("landing_error_m")
 safe = [r for r in d["results"]
         if (r.get("report") or {}).get("disarmed_at_s") is not None
-        and ((r.get("report") or {}).get("landing_error_m") or 9) <= 0.5]
+        and landing(r) is not None and landing(r) <= 0.5]
 ok = (d.get("landed_safe_nodes") == 4
       and d.get("rtl_fired_nodes") == 4
       and d.get("separation_warnings") == 0
       and d.get("violations") == []
-      and str(rep.get("rtl_source", "")).startswith("failsafe:" + fault)
-      and fault in (rep.get("failsafe_reasons") or [])
+      and str(rep.get("rtl_source", "")).startswith("failsafe:" + expected_reason)
+      and expected_reason in (rep.get("failsafe_reasons") or [])
       and rep.get("landing_error_m") is not None and rep.get("landing_error_m") <= 0.5
       and len(safe) == 4)
 print("n%d rtl=%s reasons=%s landing=%.2f exits=%s" % (
     node, rep.get("rtl_source"), rep.get("failsafe_reasons"),
-    rep.get("landing_error_m") or -1, d.get("all_exit")))
+    rep.get("landing_error_m") if rep.get("landing_error_m") is not None else -1,
+    d.get("all_exit")))
 sys.exit(0 if ok else 1)
 PY
 )
-    if [ "$rc" -eq 0 ] && printf '%s' "$verdict" | grep -q 'rtl=failsafe:'; then
+    vrc=$?
+    if [ "$rc" -eq 0 ] && [ "$vrc" -eq 0 ]; then
       seed_ok=$((seed_ok + 1))
       details="$details seed$seed:$verdict;"
     else

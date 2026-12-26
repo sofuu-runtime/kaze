@@ -1,0 +1,2 @@
+action main(x: num) -> num:
+    return x

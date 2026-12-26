@@ -13,6 +13,7 @@
 struct kz_compiler_t {
     kaze_arena_t arena;
     int arena_ready;
+    size_t arena_bytes;
     char *out;
     size_t out_cap;
     size_t out_len;
@@ -30,12 +31,21 @@ typedef struct kz_embed_saved_t {
     kz_fiber *tasks_tail;
     kz_fiber *rr_cursor;
     kz_fiber *current;
-    long switch_count;
-    long tasks_declared;
+    int64_t switch_count;
+    int64_t tasks_declared;
     char source_path_buf[4096];
     int argc_g;
     char **argv_g;
     int exit_code_g;
+    uintptr_t arena_lo;
+    uintptr_t arena_hi;
+    kaze_arena_t *alloc_home;
+    int64_t try_depth;
+    int64_t call_depth;
+    int64_t cap_call_line;
+    char last_err_code[64];
+    char last_err_msg[512];
+    int64_t last_err_line;
 } kz_embed_saved_t;
 
 static kz_embed_result_t kz_embed_empty(const char *code)
@@ -117,8 +127,14 @@ static int kz_embed_copy_value(kz_compiler_t *c, KzValue v)
     }
 }
 
-static void kz_embed_enter(kz_compiler_t *c, kz_embed_saved_t *s)
+static int kz_embed_enter(kz_compiler_t *c, kz_embed_saved_t *s)
 {
+    if (!c->arena_ready) {
+        if (!kaze_arena_init_heap(&c->arena, c->arena_bytes)) {
+            return 0;
+        }
+        c->arena_ready = 1;
+    }
     s->arena = kz_arena;
     memcpy(s->site_name, kz_site_name, sizeof kz_site_name);
     memcpy(s->site_bytes, kz_site_bytes, sizeof kz_site_bytes);
@@ -133,9 +149,33 @@ static void kz_embed_enter(kz_compiler_t *c, kz_embed_saved_t *s)
     s->argc_g = kz_argc_g;
     s->argv_g = kz_argv_g;
     s->exit_code_g = kz_exit_code_g;
+    s->arena_lo = kz_arena_lo;
+    s->arena_hi = kz_arena_hi;
+    s->alloc_home = kz_alloc_home;
+    s->try_depth = kz_try_depth;
+    s->call_depth = kz_call_depth;
+    s->cap_call_line = kz_cap_call_line;
+    memcpy(s->last_err_code, kz_last_err_code, sizeof s->last_err_code);
+    memcpy(s->last_err_msg, kz_last_err_msg, sizeof s->last_err_msg);
+    s->last_err_line = kz_last_err_line;
 
+    if (kz_scratch_ready) {
+        kaze_arena_free(&kz_scratch_arena);
+        kz_scratch_ready = 0;
+        kz_scratch_lo = 0;
+        kz_scratch_hi = 0;
+    }
     kz_arena = c->arena;
     kaze_arena_reset(&kz_arena);
+    kz_arena_lo = 0;
+    kz_arena_hi = 0;
+    kz_alloc_home = &kz_arena;
+    kz_try_depth = 0;
+    kz_call_depth = 0;
+    kz_cap_call_line = 0;
+    kz_last_err_code[0] = 0;
+    kz_last_err_msg[0] = 0;
+    kz_last_err_line = 0;
     memset(kz_site_name, 0, sizeof kz_site_name);
     memset(kz_site_bytes, 0, sizeof kz_site_bytes);
     memset(kz_site_calls, 0, sizeof kz_site_calls);
@@ -150,13 +190,30 @@ static void kz_embed_enter(kz_compiler_t *c, kz_embed_saved_t *s)
     kz_argv_g = NULL;
     kz_exit_code_g = 0;
     c->trap_code = 0;
+    return 1;
 }
 
 static void kz_embed_leave(kz_compiler_t *c, kz_embed_saved_t *s)
 {
+    if (kz_scratch_ready) {
+        kaze_arena_free(&kz_scratch_arena);
+        kz_scratch_ready = 0;
+        kz_scratch_lo = 0;
+        kz_scratch_hi = 0;
+    }
+    kz_alloc_home = &kz_arena;
     c->arena = kz_arena;
     c->trap_code = kz_exit_code_g;
     kz_arena = s->arena;
+    kz_arena_lo = s->arena_lo;
+    kz_arena_hi = s->arena_hi;
+    kz_alloc_home = s->alloc_home;
+    kz_try_depth = s->try_depth;
+    kz_call_depth = s->call_depth;
+    kz_cap_call_line = s->cap_call_line;
+    memcpy(kz_last_err_code, s->last_err_code, sizeof kz_last_err_code);
+    memcpy(kz_last_err_msg, s->last_err_msg, sizeof kz_last_err_msg);
+    kz_last_err_line = s->last_err_line;
     memcpy(kz_site_name, s->site_name, sizeof kz_site_name);
     memcpy(kz_site_bytes, s->site_bytes, sizeof kz_site_bytes);
     memcpy(kz_site_calls, s->site_calls, sizeof kz_site_calls);
@@ -198,8 +255,25 @@ kz_compiler_t *kz_embed_compiler_new(size_t arena_bytes)
         free(c);
         return NULL;
     }
+    c->arena_bytes = arena_bytes;
     c->arena_ready = 1;
     return c;
+}
+
+void kz_embed_compiler_reset(kz_compiler_t *c)
+{
+    if (c == NULL) {
+        return;
+    }
+    if (c->arena_ready) {
+        kaze_arena_free(&c->arena);
+        c->arena_ready = 0;
+    }
+    free(c->out);
+    c->out = NULL;
+    c->out_cap = 0;
+    c->out_len = 0;
+    c->trap_code = 0;
 }
 
 void kz_embed_compiler_free(kz_compiler_t *c)
@@ -228,7 +302,10 @@ static kz_embed_result_t kz_embed_check_at(kz_compiler_t *c, const char *src, si
     if (copy == NULL) {
         return kz_embed_empty("E_KAZE_MEMORY");
     }
-    kz_embed_enter(c, &saved);
+    if (!kz_embed_enter(c, &saved)) {
+        free(copy);
+        return kz_embed_empty("E_KAZE_MEMORY");
+    }
     /* The buffer entry has no path, so the compiler must leave the module DAG
        alone. The path entry sets it after enter resets file-scope state. */
     if (path != NULL) {
@@ -311,7 +388,10 @@ kz_embed_result_t kz_embed_compile(kz_compiler_t *c, const char *src, size_t len
     if (copy == NULL) {
         return kz_embed_empty("E_KAZE_MEMORY");
     }
-    kz_embed_enter(c, &saved);
+    if (!kz_embed_enter(c, &saved)) {
+        free(copy);
+        return kz_embed_empty("E_KAZE_MEMORY");
+    }
     v = kaze_fn_api_compile(kz_str(copy));
     (void)kz_embed_copy_value(c, v);
     ok = c->out_len > 0u && !(c->out_len >= 8u && memcmp(c->out, "compile:", 8u) == 0) &&
@@ -337,7 +417,10 @@ kz_embed_result_t kz_embed_emit_c(kz_compiler_t *c, const char *src, size_t len,
     if (copy == NULL) {
         return kz_embed_empty("E_KAZE_MEMORY");
     }
-    kz_embed_enter(c, &saved);
+    if (!kz_embed_enter(c, &saved)) {
+        free(copy);
+        return kz_embed_empty("E_KAZE_MEMORY");
+    }
     v = kaze_fn_api_emit_c(kz_str(copy), kz_bool(standalone ? 1 : 0));
     (void)kz_embed_copy_value(c, v);
     ok = c->out_len > 0u && strstr(c->out, "Kaze module resolution failed") == NULL &&
@@ -362,7 +445,10 @@ kz_embed_result_t kz_embed_to_machine(kz_compiler_t *c, const char *src, size_t 
     if (copy == NULL) {
         return kz_embed_empty("E_KAZE_MEMORY");
     }
-    kz_embed_enter(c, &saved);
+    if (!kz_embed_enter(c, &saved)) {
+        free(copy);
+        return kz_embed_empty("E_KAZE_MEMORY");
+    }
     v = kaze_fn_api_to_machine(kz_str(copy));
     (void)kz_embed_copy_value(c, v);
     kz_embed_leave(c, &saved);
@@ -382,7 +468,10 @@ kz_embed_result_t kz_embed_to_human(kz_compiler_t *c, const char *src, size_t le
     if (copy == NULL) {
         return kz_embed_empty("E_KAZE_MEMORY");
     }
-    kz_embed_enter(c, &saved);
+    if (!kz_embed_enter(c, &saved)) {
+        free(copy);
+        return kz_embed_empty("E_KAZE_MEMORY");
+    }
     v = kaze_fn_api_to_human(kz_str(copy));
     (void)kz_embed_copy_value(c, v);
     kz_embed_leave(c, &saved);
@@ -397,7 +486,9 @@ kz_embed_result_t kz_embed_version(kz_compiler_t *c)
     if (c == NULL) {
         return kz_embed_empty("E_KAZE_STATE");
     }
-    kz_embed_enter(c, &saved);
+    if (!kz_embed_enter(c, &saved)) {
+        return kz_embed_empty("E_KAZE_MEMORY");
+    }
     v = kaze_fn_api_version();
     (void)kz_embed_copy_value(c, v);
     kz_embed_leave(c, &saved);

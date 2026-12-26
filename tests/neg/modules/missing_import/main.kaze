@@ -1,0 +1,4 @@
+use "./nope.kaze"
+
+action main():
+    return 1

@@ -143,9 +143,11 @@ def main() -> int:
             run = harness.fly(MISSIONS / "failsafe_leg.kaze", twin_args=twin_args, seed=seed,
                               speed=30, binary=failsafe_bin)
             rep = run.get("report") or {}
-            ok = (run.get("exit") == 70
-                  and any("E_SAFETY_VIOLATION" in s for s in run.get("stderr", []))
+            reason = source.split(":", 1)[1]
+            ok = (run.get("exit") == 0
                   and str(rep.get("rtl_source", "")).startswith(source)
+                  and reason in (rep.get("failsafe_reasons") or [])
+                  and (rep.get("failsafe_count") or 0) >= 1
                   and num(rep, "landing_error_m") <= 0.5
                   and rep.get("disarmed_at_s") is not None)
             if ok:

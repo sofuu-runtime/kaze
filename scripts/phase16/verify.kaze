@@ -254,7 +254,15 @@ action vf_lin_of(e: AstNode, env: list) -> list:
         if (inner).kind == "STR":
             return vf_lin_const(len((inner).val_str))
         if (inner).kind == "IDENT":
+            let bound = vf_env_get(env, ("len(" + (inner).name + ")"))
+            if len(bound) > 0:
+                return bound
             return vf_lin_atom(("len(" + (inner).name + ")"))
+        return []
+    if k == "FIELD":
+        let base = child_at(e, 0)
+        if (base).kind == "IDENT":
+            return vf_env_get(env, ((base).name + "." + (e).name))
         return []
     if k == "LEN_LIT":
         return vf_lin_const((e).val_num)
@@ -492,6 +500,14 @@ action vf_len_lin_of(e: AstNode, env: list) -> list:
         return vf_lin_const(len((e).val_str))
     if (e).kind == "IDENT":
         return vf_lin_atom(("len(" + (e).name + ")"))
+    if (e).kind == "FALLBACK":
+        return vf_len_lin_of(child_at(e, 0), env)
+    if ((e).kind == "BIN") and ((e).name == "+"):
+        let la = vf_len_lin_of(child_at(e, 0), env)
+        let lb = vf_len_lin_of(child_at(e, 1), env)
+        if (len(la) > 0) and (len(lb) > 0):
+            return vf_lin_add(la, lb)
+        return []
     return []
 
 action vf_index_goal(coll: AstNode, idx: AstNode, env: list) -> list:
@@ -669,6 +685,13 @@ action vf_scan_stmt(s: AstNode, st: VfState, routine: text) -> VfState:
             cur = vf_scan_expr(ret, cur, routine)
         if len((cur).ensures) > 0:
             let env2 = vf_env_set((cur).env, "result", vf_lin_of(ret, (cur).env))
+            if (ret).kind == "CALL":
+                for a in (ret).children:
+                    if (a).kind == "NAMED_ARG":
+                        env2 = vf_env_set(env2, ("result." + (a).name), vf_lin_of(child_at(a, 0), (cur).env))
+            let rlen = vf_len_lin_of(ret, (cur).env)
+            if len(rlen) > 0:
+                env2 = vf_env_set(env2, "len(result)", rlen)
             let goal = vf_true()
             let line = (s).line
             for c in (cur).ensures:

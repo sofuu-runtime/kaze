@@ -122,7 +122,7 @@ for src in "$ROOT"/tests/native/cases/*.kaze; do
     fi
 done
 
-full_cases=0; full_passed=0; full_skipped=0; full_failed=0
+full_cases=0; full_passed=0; full_refused=0; full_failed=0
 if [ "$FULL" -eq 1 ] && [ "$ONLY" = '' ]; then
     # Whole programs, run through the unified front end exactly as a user
     # would. The fixture loop above deliberately disables the checker for
@@ -131,15 +131,18 @@ if [ "$FULL" -eq 1 ] && [ "$ONLY" = '' ]; then
     ftmp="$TMP/full"
     mkdir -p "$ftmp"
 
-    # A gap is only a skip when it is named here with the date it was accepted
-    # and the reason. Anything else is a failure, so new coverage loss cannot
-    # hide behind an "unsupported" line.
+    # A backend gap is no longer a skip: the compiler must refuse the pair
+    # upfront in `kaze check`, and this harness proves that refusal instead of
+    # waiving the divergence. A native run that says UNSUPPORTED without the
+    # matching check-time diagnostic is a failure.
     waivers="$ROOT/scripts/backend-diff.waivers"
-    waived() {
-        [ -f "$waivers" ] || return 1
-        awk -v n="$1" '$1 == n && $2 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ { found = 1 } END { exit !found }' "$waivers"
+    if [ -f "$waivers" ] && awk '$1 !~ /^#/ && NF > 0 { found = 1 } END { exit !found }' "$waivers"; then
+        die "backend-diff.waivers still has entries; unsupported backends must be refused in kaze check"
+    fi
+    refused() {
+        "$KAZE" check --backend=native "$1" >"$TMP/refused.out" 2>&1
+        grep -q 'E_KAZE_BACKEND_UNSUPPORTED' "$TMP/refused.out"
     }
-    waive_reason() { awk -v n="$1" '$1 == n { $1 = ""; $2 = ""; sub(/^ +/, ""); print; exit }' "$waivers" 2>/dev/null; }
 
     for src in "$ROOT"/tests/fixtures/strict/*.kaze; do
         [ -f "$src" ] || continue
@@ -185,31 +188,23 @@ if [ "$FULL" -eq 1 ] && [ "$ONLY" = '' ]; then
         "$KAZE" run --backend=native "$src" ${case_args[@]+"${case_args[@]}"} >"$ftmp/$name.n.out" 2>"$ftmp/$name.n.err"; nrc=$?
         "$KAZE" run "$src" ${case_args[@]+"${case_args[@]}"} >"$ftmp/$name.c.out" 2>"$ftmp/$name.c.err"; crc=$?
         if grep -q 'E_KAZE_BACKEND_UNSUPPORTED' "$ftmp/$name.n.err" 2>/dev/null; then
-            if waived "$name"; then
-                full_skipped=$((full_skipped + 1))
-                printf 'FULL WAIVED %-22s %s\n' "$name" "$(waive_reason "$name")"
+            if refused "$src"; then
+                full_refused=$((full_refused + 1))
+                printf 'FULL REFUSED %-22s kaze check --backend=native names E_KAZE_BACKEND_UNSUPPORTED\n' "$name"
                 continue
             fi
             full_failed=$((full_failed + 1))
-            printf 'FULL FAIL   %-22s native does not implement it and it is not waived\n' "$name"
+            printf 'FULL FAIL   %-22s native does not implement it and kaze check does not refuse it\n' "$name"
             continue
         fi
         if [ "$nrc" -eq "$crc" ] && cmp -s "$ftmp/$name.n.out" "$ftmp/$name.c.out" && cmp -s "$ftmp/$name.n.err" "$ftmp/$name.c.err"; then
             if [ "$expect" != "ok" ] && [ "$expect" != "<missing>" ] && ! grep -q -- "$expect" "$ftmp/$name.c.err"; then
-                if waived "$name"; then
-                    full_skipped=$((full_skipped + 1))
-                    printf 'FULL WAIVED %-22s %s\n' "$name" "$(waive_reason "$name")"
-                    continue
-                fi
                 full_failed=$((full_failed + 1))
                 printf 'FULL FAIL   %-22s ran without stopping at %s\n' "$name" "$expect"
                 sed -n '1,4p' "$ftmp/$name.c.err" | sed 's/^/    /'
                 continue
             fi
             full_passed=$((full_passed + 1))
-        elif waived "$name"; then
-            full_skipped=$((full_skipped + 1))
-            printf 'FULL WAIVED %-22s %s\n' "$name" "$(waive_reason "$name")"
         else
             full_failed=$((full_failed + 1))
             printf 'FULL FAIL   %-22s native rc=%d c99 rc=%d\n' "$name" "$nrc" "$crc"
@@ -223,11 +218,13 @@ if [ "$FULL" -eq 1 ] && [ "$ONLY" = '' ]; then
         full_cases=$((full_cases + 1))
         "$NATIVE" run "$src" --ticks 4 >"$ftmp/$name.n.out" 2>"$ftmp/$name.n.err"; nrc=$?
         "$KAZE" run "$src" --ticks 4 >"$ftmp/$name.c.out" 2>"$ftmp/$name.c.err"; crc=$?
+        if grep -q 'E_KAZE_BACKEND_UNSUPPORTED' "$ftmp/$name.n.err" 2>/dev/null && refused "$src"; then
+            full_refused=$((full_refused + 1))
+            printf 'FULL REFUSED %-22s kaze check --backend=native names E_KAZE_BACKEND_UNSUPPORTED\n' "$name"
+            continue
+        fi
         if [ "$nrc" -eq "$crc" ] && cmp -s "$ftmp/$name.n.out" "$ftmp/$name.c.out" && cmp -s "$ftmp/$name.n.err" "$ftmp/$name.c.err"; then
             full_passed=$((full_passed + 1))
-        elif waived "$name"; then
-            full_skipped=$((full_skipped + 1))
-            printf 'FULL WAIVED %-22s %s\n' "$name" "$(waive_reason "$name")"
         else
             full_failed=$((full_failed + 1))
             printf 'FULL FAIL   %-22s native rc=%d c99 rc=%d\n' "$name" "$nrc" "$crc"
@@ -245,20 +242,13 @@ if [ "$FULL" -eq 1 ] && [ "$ONLY" = '' ]; then
         "$KAZE" run "$src" >"$ftmp/$name.c.out" 2>"$ftmp/$name.c.err"; crc=$?
         if [ "$nrc" -eq "$crc" ] && cmp -s "$ftmp/$name.n.out" "$ftmp/$name.c.out" && cmp -s "$ftmp/$name.n.err" "$ftmp/$name.c.err"; then
             full_passed=$((full_passed + 1))
-        elif waived "$name"; then
-            full_skipped=$((full_skipped + 1))
-            printf 'FULL WAIVED %-22s %s\n' "$name" "$(waive_reason "$name")"
         else
             full_failed=$((full_failed + 1))
             printf 'FULL FAIL   %-22s native rc=%d c99 rc=%d\n' "$name" "$nrc" "$crc"
             diff -u "$ftmp/$name.c.out" "$ftmp/$name.n.out" | sed 's/^/    /' | head -8
         fi
     done
-    if [ "$full_skipped" -gt 0 ]; then
-        printf 'FULL        %d of %d match, %d waived (see scripts/backend-diff.waivers)\n' "$full_passed" "$full_cases" "$full_skipped"
-    else
-        printf 'FULL        %d of %d strict+stdlib+parallel programs match\n' "$full_passed" "$full_cases"
-    fi
+    printf 'FULL        %d of %d match, %d refused upfront with E_KAZE_BACKEND_UNSUPPORTED\n' "$full_passed" "$full_cases" "$full_refused"
 fi
 
 abi=1

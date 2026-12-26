@@ -79,6 +79,10 @@ action main():
 
     arm drone
     takeoff to 15 meters
+    if (drone.telemetry("failsafe")) or (drone.telemetry("armed") == false):
+        log.info("VEHICLE ABORTED the climb; emergency return to launch")
+        return to launch
+        return
     swarm.announce(drone.telemetry("latitude"), drone.telemetry("longitude"), drone.telemetry("altitude"))
     swarm.wait(100)
 
@@ -117,6 +121,12 @@ action main():
             return
         let target = drone.formation_slot(slot, count, radius, lat0, lon0, 15)
         fly to target at 15 meters
+        # The leg wait returns early when the vehicle failsafes or disarms.
+        # Command our own RTL now rather than flying the next leg blind.
+        if (drone.telemetry("failsafe")) or (drone.telemetry("armed") == false):
+            log.info("VEHICLE ABORTED the leg; emergency return to launch")
+            return to launch
+            return
         # Leg barrier: announce the new position and wait for every peer's
         # authenticated sync, so the whole ring turns the corner together and
         # the separation check compares fresh positions, not stale ones.

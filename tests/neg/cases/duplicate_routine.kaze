@@ -1,0 +1,5 @@
+action foo() -> num:
+    return 1
+
+action foo() -> num:
+    return 2

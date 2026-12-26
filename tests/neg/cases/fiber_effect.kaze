@@ -1,0 +1,8 @@
+needs log
+fiber worker():
+    log.info("hi")
+    return 1
+
+action main():
+    spawn worker() as w
+    join w

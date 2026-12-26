@@ -48,12 +48,16 @@ record HeapPopResult:
 # so the strict checker sees a total expression, and no index they cover can be
 # out of range given the guards in heap_push/heap_pop.
 action heap_empty_node() -> HeapNode:
+    ensure (result).priority == 0
+    ensure (result).seq == 0
     return HeapNode(priority: 0, seq: 0, item: 0)
 
 action heap_create_min() -> Heap:
+    ensure (result).next_seq == 0
     return Heap(nodes: [], min_mode: true, next_seq: 0)
 
 action heap_create_max() -> Heap:
+    ensure (result).next_seq == 0
     return Heap(nodes: [], min_mode: false, next_seq: 0)
 
 action heap_size(h: Heap) -> num:

@@ -9,9 +9,11 @@
 # implementation serves vectors of numbers, text, records or points alike.
 
 action vector_new() -> list:
+    ensure len(result) == 0
     return []
 
 action vector_push(xs, x) -> list:
+    ensure len(result) == len(xs)
     # A Kaze list is a shared, arena-backed header. `xs + [x]` allocates a
     # second list and copies every element, so a loop that builds an n-element
     # vector that way costs O(n^2) arena bytes. `list_push` reserves one slot
@@ -75,6 +77,7 @@ action vector_slice(xs, from, count) -> list:
     return out
 
 action vector_concat(a, b) -> list:
+    ensure len(result) == (len(a) + len(b))
     return (a + b)
 
 action vector_reverse(xs) -> list:

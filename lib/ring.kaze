@@ -53,6 +53,8 @@ action ring_set_slot(data, i, v) -> list:
 # Capacity is laid down once, here. cap is expected to be a non-negative whole number;
 # the loop bound of a million is also the largest capacity this module can build.
 action ring_new(cap) -> Ring:
+    ensure (result).head == 0
+    ensure (result).count == 0
     let n = cap
     if n < 0:
         n = 0
@@ -137,4 +139,6 @@ action ring_to_list(r: Ring) -> list:
 
 # Emptying resets the two indexes and keeps the slots, so the capacity survives.
 action ring_clear(r: Ring) -> Ring:
+    ensure (result).head == 0
+    ensure (result).count == 0
     return Ring(data: (r).data, head: 0, count: 0)

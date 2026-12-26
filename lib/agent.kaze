@@ -50,6 +50,9 @@ record AgentTrace:
 # A fresh trace with no committed work. The confidence starts neutral (0) and
 # only `agent_score` turns observations into a decision.
 action agent_trace_new(goal: text, fuel_limit: num) -> AgentTrace:
+    ensure (result).step == 0
+    ensure (result).fuel_used == 0
+    ensure (result).fuel_limit >= 0
     let limit = fuel_limit
     if limit < 0:
         limit = 0
@@ -73,6 +76,10 @@ action agent_fuel_left(trace: AgentTrace) -> num:
 # Confidence score clamped to [0, 1] and compared against a threshold in the
 # same range. A score at or above the threshold is accepted.
 action agent_score(value: num, threshold: num) -> ConfidenceScore:
+    ensure (result).value >= 0
+    ensure (result).value <= 1
+    ensure (result).threshold >= 0
+    ensure (result).threshold <= 1
     let v = value
     if v < 0:
         v = 0
@@ -107,6 +114,7 @@ action agent_budget_ok(plan_needs: list, authorized: list) -> bool:
 # `fuel` is charged per call regardless of success so a failing loop cannot run
 # forever.
 action agent_dispatch(goal: text, call: ToolCall, cost: num) -> ToolCall:
+    ensure (result).fuel >= 0
     let c = cost
     if c < 0:
         c = 0

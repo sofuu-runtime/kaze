@@ -1,0 +1,3 @@
+action main():
+    let Bad = 1
+    return Bad

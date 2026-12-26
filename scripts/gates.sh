@@ -43,7 +43,7 @@ run() {
     printf '%-32s' "$name"
     reason=$(waived_reason "$name")
     if out=$("$@" 2>&1); then
-        summary=$(printf '%s' "$out" | grep -E 'summary|agree|match|valid|checks|current|OK|PASS|failures|formatted' | tail -1 | cut -c1-62)
+        summary=$(printf '%s' "$out" | grep -E 'summary|agree|match|valid|checks|current|OK|PASS|failures|formatted|passed|skipped|identical' | tail -1 | cut -c1-62)
         echo "PASS  $summary"
     else
         # Keep the whole output: the last five lines are rarely the reason, and a
@@ -52,15 +52,26 @@ run() {
         mkdir -p "$LOGDIR" 2>/dev/null || true
         log="$LOGDIR/$(printf '%s' "$name" | tr -c 'a-zA-Z0-9._-' '_').log"
         printf '%s\n' "$out" > "$log" 2>/dev/null || true
+        failed_here=0
         if [ -n "$reason" ] && [ "$STRICT" -eq 0 ]; then
             WAIVED=$((WAIVED + 1))
             echo "WAIVED  $reason"
         else
             FAILED=$((FAILED + 1))
+            failed_here=1
             echo 'FAIL'
         fi
         printf '%s\n' "$out" | tail -5 | sed 's/^/    /'
         printf '    (full output: %s)\n' "$log"
+        if [ "$failed_here" -eq 1 ] && [ -f "$log" ] && command -v python3 >/dev/null 2>&1; then
+            # Plan 28 failure repro bundle: keep the log directory, print the
+            # config vector, metrics snapshot, stderr tail and one-line repro.
+            python3 scripts/stress/repro_bundle.py \
+                --tmp "$LOGDIR" --stderr-file "$log" \
+                --metrics "{\"gate\":\"$name\",\"log\":\"$log\"}" \
+                --repro "bash scripts/gates.sh" \
+                --reason "gate '$name' failed" --root "$ROOT" >/dev/null || true
+        fi
     fi
 }
 
@@ -135,6 +146,42 @@ run 'parallel' bash scripts/phase7-bench.sh
 run 'sitl (phase 15)' bash scripts/phase15-gates.sh
 run 'std portability (plan 22)' bash scripts/std-portability-check.sh
 run 'dist regenerates itself' bash scripts/regen-dist.sh
+
+# Plan 28 (Plan 4) — testing, fuzzing, stress, configuration matrix, performance
+# envelopes and trap diagnostics. These run after the existing gates so their
+# order is untouched; unavailable host toolchains/models print SKIP inside the
+# harnesses and never fabricate a PASS.
+run 'static pattern linter' bash scripts/lint-patterns.sh
+run 'negative diagnostics (plan 28)' env KAZE_BIN="$ROOT/bin/kaze" python3 scripts/neg-coverage.py
+run 'regression suite (plan 28)' python3 tests/regression/run.py --allow-skip
+run 'fuzz pkg (plan 28)' python3 scripts/fuzz/fuzz_pkg.py --seed 1 --cases 500
+run 'fuzz dap (plan 28)' python3 scripts/fuzz/fuzz_dap.py --seed 1 --cases 200
+run 'fuzz parser (plan 28)' python3 scripts/fuzz/fuzz_parser.py --seed 1 --cases 1000
+run 'config matrix (plan 28)' bash scripts/config-matrix.sh
+run 'env stress (plan 28)' python3 scripts/stress/env_stress.py
+run 'cliff bounds (plan 28)' python3 scripts/stress/cliff_driver.py
+run 'ioq stress (plan 28)' bash -c '
+    T=$(mktemp -d "${TMPDIR:-/tmp}/kaze-ioq-gate.XXXXXX") || exit 2
+    if ! "${CC:-cc}" -std=c99 -O2 -pthread -DKAZE_FS_NO_ARENA -I dist \
+            scripts/stress/ioq_stress.c dist/kaze_ioq.c dist/kaze_fs.c -lm \
+            -o "$T/ioq_stress"; then
+        echo "ioq gate: workdir kept at $T"
+        exit 2
+    fi
+    if "$T/ioq_stress" --matrix scripts/stress/ioq_stress.c dist; then
+        rm -rf "$T"
+        exit 0
+    else
+        rc=$?
+        echo "ioq gate: workdir kept at $T"
+        exit $rc
+    fi
+'
+run 'parallel stress (plan 28)' python3 scripts/stress/parallel_stress.py
+run 'swarm chaos (plan 28)' python3 scripts/stress/swarm_chaos.py
+run 'sustained soak (plan 28)' python3 scripts/stress/soak_test.py
+run 'performance envelope (plan 28)' python3 scripts/perf-envelope.py
+run 'phase 19 auth (plan 28)' python3 scripts/phase19_auth.py
 
 echo
 if [ "$FAILED" -eq 0 ]; then

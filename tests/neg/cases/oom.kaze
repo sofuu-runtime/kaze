@@ -1,0 +1,7 @@
+action main() -> num:
+    let s = "x"
+    let i = 0
+    while i < 20 bounded 20:
+        set s to (s + s)
+        i += 1
+    return len(s)

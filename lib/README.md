@@ -139,25 +139,38 @@ the harness under the sanitizers.
 civil-from-days requires it; a truncating division returned an invalid date for
 day numbers before the epoch (`time_civil_from_days(-719469)` is `0000-02-29`).
 
-### Agentic runtime and edge RAG (Phase 18)
+### Agentic runtime, edge RAG and swarm mesh (Phases 18–19)
 
-Added by Phase 18. Both modules are pure Kaze records and helpers with bounded
-loops and explicit `needs:` declarations.
+Added by Phases 18 and 19. All three modules are pure Kaze records and helpers
+with bounded loops and explicit `needs:` declarations.
 
 | Module | Provides | Needs |
 | :--- | :--- | :--- |
-| `lib/agent.kaze` | `AgentTrace`, `ToolCall`, `ConfidenceScore`, `agent_trace_new`, `agent_fuel_ok/left`, `agent_score`, `agent_budget_missing/ok`, `agent_dispatch`, `agent_react`, `agent_trace_text` | `tool`, `ai`, `log` |
-| `lib/rag.kaze` | `RagDocument`, `RagMatch`, `RagResult`, `rag_retrieve`, `rag_context`, `rag_infer`, `rag_pipeline` | `memory` (imports `lib/embeddings.kaze`) |
+| `lib/agent.kaze` | `AgentTrace`, `ToolCall`, `ConfidenceScore`, `agent_trace_new`, `agent_fuel_ok/left`, `agent_score`, `agent_budget_missing/ok`, `agent_dispatch`, `agent_commit`, `agent_rollback`, `agent_react`, `agent_reason`, `agent_trace_text` | `tool`, `ai`, `log` |
+| `lib/rag.kaze` | `RagDocument`, `RagMatch`, `RagResult`, `rag_retrieve`, `rag_context`, `rag_infer` | `memory` (imports `lib/embeddings.kaze`) |
+| `lib/swarm.kaze` | `swarm_frame_build`, `swarm_frame_well_formed`, `swarm_frame_verify`, `swarm_quorum`, `swarm_leader`, `swarm_wait_satisfied`, `swarm_separation_ok`, `swarm_separation_m`, `swarm_formation_slot`, `swarm_payload_safe` | `[]` (imports `lib/ed25519.kaze`) |
 
-`agent` records every tool attempt in an `AgentTrace` and replaces the committed
-trace only after a call succeeds; a catchable host failure runs the recovery
-branch and leaves the prior state intact. Fuel quotas are checked before every
-step, capability budgets are compared against the authorised envelope, and
-confidence is clamped to `[0, 1]` before thresholding. `rag` couples
-`vec_top_k` from `lib/embeddings.kaze` with zero-copy GGUF inference through
-`model_open`/`model_forward`/`model_close`; the model handle closes its meta,
-scratch and KV arenas so `ASAN=1` runs report no leaks. Suites:
-`tests/stdlib/agent_test.kaze` and `tests/stdlib/rag_test.kaze`.
+`agent_commit` records confidence `1.0` on success (callers with model-supplied
+scores should evaluate them via `agent_score`); on failure it preserves
+`before.step`, resets confidence to `0`, charges the attempted fuel, and appends
+the failed step with status `"rolled_back"`. Use `agent_rollback` to restore the
+exact prior snapshot without charging fuel or appending to `history`. Fuel quotas
+are checked before every step, capability budgets are compared against the
+authorised envelope, and confidence is clamped to `[0, 1]` before thresholding.
+
+`rag_infer` couples `vec_top_k` from `lib/embeddings.kaze` with zero-copy GGUF
+inference through `model_open`/`model_forward`/`model_close`. Callers supply
+pre-tokenized `tokens`; retrieved `context` and `matches` are returned alongside
+the next-token prediction. `model_forward`/`argmax` are wrapped in
+`try ... otherwise` so `model_close` runs on catchable VM/host failures (note:
+the C99 backend emits `try ... otherwise` as a dead `if (0)` block, so C-level
+runtime traps are not caught).
+
+`swarm` is the pure-Kaze reference codec/predicate suite paired with
+`dist/kaze_swarm.c`; `swarm_payload_safe` rejects `|`, `\n`, and CR
+(`character(13)`). Suites: `tests/stdlib/agent_test.kaze` (38 checks),
+`tests/stdlib/rag_test.kaze` (21 checks), and `tests/stdlib/swarm_test.kaze`
+(24 checks).
 
 ### Pervasive Multicore Parallelism
 

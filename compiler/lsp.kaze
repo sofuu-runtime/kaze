@@ -157,11 +157,11 @@ action lsp_slice(s, start, count):
         i = 0
     if stop > n:
         stop = n
-    let out = ""
+    let out = buf_new()
     while i < stop bounded 4000000:
-        out += ((s)[i] otherwise "")
+        buf_add(out, ((s)[i] otherwise ""))
         i += 1
-    return out
+    return buf_text(out)
 
 # The index of the next newline at or after from, or the text length.
 action lsp_find_nl(s, from):
@@ -176,9 +176,10 @@ action lsp_find_nl(s, from):
         return n
     return found
 
-# A line without its trailing carriage return. The language has no
-# carriage-return escape, so a control byte is recognised by comparing it
-# against a space rather than by naming CR.
+# A line without its trailing carriage return. The language has a
+# carriage-return byte (character(13)); trimming any control byte keeps a
+# stray CR or other whitespace-like terminator out of a line without relying
+# on a source-level escape the lexer may not share.
 action lsp_trim_eol(line):
     let i = len(line)
     let going = 1
@@ -286,7 +287,7 @@ action lsp_char_from_code(code):
     if code == 10:
         return "\n"
     if code == 13:
-        return "\n"
+        return character(13)
     return lsp_printable((code - 32))
 
 action lsp_parse_hex4(s, from):
@@ -305,18 +306,21 @@ action lsp_parse_hex4(s, from):
     return [value, i]
 
 # One escape sequence as text, and the index after it. Escape handling lives
-# in one place so the reader cannot disagree with itself about newline, tab and
-# backslash-u. Carriage return, backspace and formfeed are dropped: the language
-# has no literal for those bytes, and a dropped one is safer than a wrong one.
+# in one place so the reader cannot disagree with itself about the standard
+# escapes: newline, tab, carriage return, quote, backslash and backslash-u.
+# Backspace and formfeed have no named source literal, so they are dropped
+# rather than mapped to the wrong byte.
 action lsp_decode_escape(e, s, from):
     if e == "n":
         return ["\n", from]
     if e == "t":
         return ["\t", from]
+    if e == "r":
+        return [character(13), from]
     if e == "u":
         let h = lsp_parse_hex4(s, from)
         return [lsp_char_from_code(((h)[0] otherwise 0)), ((h)[1] otherwise from)]
-    if (e == "b") or (e == "f") or (e == "r"):
+    if (e == "b") or (e == "f"):
         return ["", from]
     return [e, from]
 
@@ -483,13 +487,14 @@ action lsp_get_num(node: LspJson, key) -> num:
 #
 # The compiler's own emitter prints main's return value with printf, so the
 # reply stream never contains a NUL byte. Quote, backslash and the three
-# whitespace controls are escaped; any other control byte is replaced by "?"
-# for the reason given at the top of the file.
+# whitespace controls (newline, carriage return, tab) are escaped; any other
+# control byte is replaced by "?" for the reason given at the top of the file.
 
 action lsp_jstr(s):
     let n = len(s)
     let i = 0
-    let out = "\""
+    let out = buf_new()
+    buf_add(out, "\"")
     while i < n bounded 4000000:
         let c = ((s)[i] otherwise "")
         let escaped = c
@@ -501,11 +506,14 @@ action lsp_jstr(s):
             escaped = "\\n"
         elif c == "\t":
             escaped = "\\t"
+        elif c == character(13):
+            escaped = "\\r"
         elif c < " ":
             escaped = "?"
-        out += escaped
+        buf_add(out, escaped)
         i += 1
-    return (out + "\"")
+    buf_add(out, "\"")
+    return buf_text(out)
 
 # An id is echoed exactly: a string keeps its quotes, a number keeps its text.
 action lsp_id_json(node: LspJson) -> text:

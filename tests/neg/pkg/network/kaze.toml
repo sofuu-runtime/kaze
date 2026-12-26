@@ -1,0 +1,13 @@
+[package]
+name = "netapp"
+version = "0.1.0"
+entry = "src/main.kaze"
+
+[dependencies]
+netkit = { url = "https://example.com/netkit.tgz" }
+
+[capabilities]
+allow = []
+
+[target]
+backend = "c99"

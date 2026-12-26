@@ -1319,6 +1319,7 @@ action sha256_rr(x, n) -> num:
 # table is rebuilt on every call because Kaze has no module-level storage; call it once
 # per message, not once per block.
 action sha256_round_constants() -> list:
+    ensure len(result) == (len(part1) + len(part2) + len(part3) + len(part4))
     let part1 = [1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221, 3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580]
     let part2 = [3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986, 2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895]
     let part3 = [666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037, 2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344]
@@ -1328,6 +1329,7 @@ action sha256_round_constants() -> list:
 # The eight initial hash words: fractional parts of the square roots of the first 8
 # primes, in FIPS 180-4 order.
 action sha256_initial_state() -> list:
+    ensure len(result) == 8
     return [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
 
 # The bytes of a text, in order, as numbers 0..255.
@@ -1495,6 +1497,33 @@ action is_alphanumeric(c):
         return 1
     return 0
 
+# Decode a string literal's body. Keeping the accumulator here means its only
+# reads are appends and the final return, so the append-only planner grows it in
+# place instead of copying every escaped character into a fresh slack buffer.
+action unescape_text(src, from, to) -> text:
+    let out = ""
+    let i = from
+    while i < to bounded 1000000000:
+        if ((src)[i] otherwise "") == "\\":
+            i += 1
+            if i < to:
+                if ((src)[i] otherwise "") == "n":
+                    out += "\n"
+                elif ((src)[i] otherwise "") == "t":
+                    out += "\t"
+                elif ((src)[i] otherwise "") == "r":
+                    out += character(13)
+                elif ((src)[i] otherwise "") == "\"":
+                    out += "\""
+                elif ((src)[i] otherwise "") == "\\":
+                    out += "\\"
+                else:
+                    out += ((src)[i] otherwise "")
+        else:
+            out += ((src)[i] otherwise "")
+        i += 1
+    return out
+
 # Tokens accumulate in fixed-size chunks and are flattened once at the end, and the
 # The tokens accumulate in one list. It is appended to and returned and never
 # read in between, which is exactly the shape the append-only planner proves, so
@@ -1503,12 +1532,14 @@ action tokenize(src):
     let meta = nums_new()
     let lens = nums_new()
     let strs = vbuf_new()
-    # A Kaze token averages about 4.7 bytes of source (measured on the 1 MB
-    # compiler monolith: 221k tokens), and the arena never takes an array back:
-    # geometric growth leaves every intermediate array behind. Reserving a
-    # quarter of the source is still above the measured density, so the buffers
-    # do not grow on real code, while len/2 over-reserved by more than 2x.
-    let est = ((len(src) / 4) otherwise 0)
+    # A Kaze token averages about 4.7 bytes of source (measured on the
+    # compiler monolith: 228k tokens in 1.07 MB), and the arena never takes
+    # an array back: geometric growth leaves every intermediate array behind.
+    # Reserving 14/64 of the source sits a few percent above the measured
+    # density, so the buffers do not grow on real code (a denser program
+    # pays one doubling of growth instead), while len/2 over-reserved by
+    # more than 2x and len/4 wasted a sixth of the stream.
+    let est = ((len(src) * 14 / 64) otherwise 0)
     nums_reserve(meta, est)
     nums_reserve(lens, est)
     vbuf_reserve(strs, ((est / 16) otherwise 0))
@@ -1521,8 +1552,8 @@ action tokenize(src):
     # million token steps on its own, and the old bound aborted the compiler.
     while i < len bounded 100000000000:
         let c = ((src)[i] otherwise " ")
-        # 1. Skip spaces and tabs
-        if (c == " ") or (c == "\t"):
+        # 1. Skip spaces, tabs and a carriage return (CRLF line endings)
+        if (c == " ") or (c == "\t") or (c == "\r"):
             i += 1
         # 2. Comments
 
@@ -1565,28 +1596,17 @@ action tokenize(src):
         elif c == "\"":
             let start = i
             i += 1
-            let text = ""
-            let escaped = 0
+            let body_start = i
+            let esc_set = 0
             while (i < len) and (((src)[i] otherwise "\"") != "\"") bounded 1000000000:
                 if (src)[i] == "\\":
-                    # The first escape turns the literal into text that has to be
-                    # built; everything before it is still a window.
-                    if escaped == 0:
-                        text = slice(src, (start + 1), i)
-                    escaped = 1
+                    esc_set = 1
+                    i += 2
+                else:
                     i += 1
-                    if i < len:
-                        if (src)[i] == "n":
-                            text += "\n"
-                        elif (src)[i] == "t":
-                            text += "\t"
-                        else:
-                            text += ((src)[i] otherwise "")
-                elif escaped == 1:
-                    text += ((src)[i] otherwise "")
-                i += 1
-            if escaped == 0:
-                text = slice(src, (start + 1), i)
+            let text = slice(src, body_start, i)
+            if esc_set == 1:
+                text = unescape_text(src, body_start, i)
             # A string that never closes is a parse error, not something to
             # recover from: handing the parser a token it cannot read makes
             # the checker report E_KAZE_PARSE, which is what the reference
@@ -3477,6 +3497,39 @@ action diag(code, line, msg):
 action diag_in(code, line, msg, file):
     return Diagnostic(code: code, line: line, msg: msg, file: file)
 
+# Copy a piece of text into the arena that is currently home. Used to lift a
+# diagnostic out of a scratch phase into the main arena it is reported from:
+# the record's fields may point at scratch text, which dies at the next phase.
+action copy_text_home(s: text) -> text:
+    let out = ""
+    let i = 0
+    while i < len(s) bounded 1000000000:
+        out += ((s)[i] otherwise "")
+        i += 1
+    return out
+
+action diag_copy_home(d: Diagnostic):
+    ensure (result).line == (d).line
+    return diag_in(copy_text_home((d).code), (d).line, copy_text_home((d).msg), copy_text_home((d).file))
+
+# Shallow-copy a list home: the container is rebuilt in the current arena,
+# the elements (AST strings, numbers) already live there.
+action copy_list_home(xs: list) -> list:
+    ensure len(result) == len(xs)
+    let out = []
+    for x in xs:
+        out += [x]
+    return out
+
+action copy_rows_home(rows: list) -> list:
+    ensure len(result) == len(rows)
+    let out = []
+    for r in rows:
+        out += [copy_list_home(r)]
+    return out
+
+# Shallow-copy a list home: the container is rebuilt in the current arena,
+# the elements (AST strings, numbers) already live there.
 action render_diag(d: Diagnostic):
     if (d).file != "":
         return ((d).file + ":" + (d).line + ": " + (d).code + ": " + (d).msg)
@@ -4147,6 +4200,88 @@ action tail_from(s, prefix):
         out += ((s)[i] otherwise "")
         i += 1
     return out
+
+# ── target and backend feasibility ────────────────────────────────────
+# A program that cannot run where it is being sent must be refused here, with
+# the reason and the backend that does support it -- never at link time or as
+# an exit 70 in the field.
+
+action tree_has_kind(n: AstNode, want: text) -> num:
+    recursion bounded 256
+    if (n).kind == want:
+        return 1
+    for c in (n).children:
+        if tree_has_kind(c, want) == 1:
+            return 1
+    return 0
+
+action tree_has_call_prefix(n: AstNode, prefix: text) -> num:
+    recursion bounded 256
+    if (n).kind == "CALL":
+        if starts_with((n).name, prefix) == 1:
+            return 1
+    for c in (n).children:
+        if tree_has_call_prefix(c, prefix) == 1:
+            return 1
+    return 0
+
+action program_uses_leaf(prog: AstNode, leaf: text) -> num:
+    let suffix = ("/" + leaf + ".kaze")
+    let bare = (leaf + ".kaze")
+    for u in (program_uses(prog)).children:
+        let spec = (u).name
+        if (spec == bare) or (spec == ("std/" + leaf)) or (spec == ("std/" + leaf + ".kaze")):
+            return 1
+        if len(spec) >= len(suffix):
+            if slice(spec, (len(spec) - len(suffix)), len(spec)) == suffix:
+                return 1
+    return 0
+
+action program_needs_family(prog: AstNode, family: text) -> num:
+    for n in (program_needs(prog)).children:
+        if family_of_word((n).name) == family:
+            return 1
+    return 0
+
+action bytecode_feasibility(prog: AstNode) -> text:
+    if program_uses_leaf(prog, "http") == 1:
+        return "std/http has no bytecode-VM host; use --backend=c99"
+    if program_uses_leaf(prog, "bin") == 1:
+        return "std/bin has no bytecode-VM host; use --backend=c99"
+    if program_uses_leaf(prog, "bit") == 1:
+        return "std/bit has no bytecode-VM host; use --backend=c99"
+    if program_uses_leaf(prog, "ioq") == 1:
+        return "std/ioq has no bytecode-VM host; use --backend=c99"
+    if program_needs_family(prog, "regs") == 1:
+        return "needs: regs has no bytecode-VM host; use --backend=c99"
+    if program_needs_family(prog, "swarm") == 1:
+        return "needs: swarm has no bytecode-VM host; use --backend=c99"
+    return ""
+
+action feasibility_error(prog: AstNode, backend: text, target: text) -> text:
+    if target == "wasm32":
+        if program_needs_family(prog, "swarm") == 1:
+            return "needs: swarm opens UDP sockets, which wasm32 has no host for; build for the native target"
+        if program_needs_family(prog, "regs") == 1:
+            return "needs: regs reads MMIO, which wasm32 has no host for; build for a bare-metal or native target"
+        if program_uses_leaf(prog, "ioq") == 1:
+            return "std/ioq needs pthreads, which wasm32 has no host for; build for the native target"
+        if program_uses_leaf(prog, "http") == 1:
+            return "std/http needs libcurl, which wasm32 has no host for; build for the native target"
+    if backend == "native":
+        if tree_has_kind(prog, "TRY") == 1:
+            return "try/otherwise has no native lowering yet; use --backend=c99"
+        if (tree_has_call_prefix(prog, "model_") == 1) or (tree_has_call_prefix(prog, "tensor_") == 1):
+            return "model_/tensor_ calls run only on the C99 host; use --backend=c99"
+        if program_uses_leaf(prog, "bin") == 1:
+            return "std/bin is a C99 runtime surface; use --backend=c99"
+        if program_uses_leaf(prog, "bit") == 1:
+            return "std/bit is a C99 runtime surface; use --backend=c99"
+        if program_uses_leaf(prog, "ioq") == 1:
+            return "std/ioq is a C99 runtime surface; use --backend=c99"
+    if backend == "bytecode":
+        return bytecode_feasibility(prog)
+    return ""
 
 action find_len_fact(facts, ck):
     let i = 0
@@ -5178,31 +5313,45 @@ action contract_diags(item: AstNode):
 action tta_cycles_per_us() -> num:
     return 480
 
-action wcet_expr(e: AstNode, items, depth) -> num:
-    recursion bounded 32
-    if depth > 8:
+action wcet_sat(v) -> num:
+    if v > 1000000000:
         return 1000000000
+    return v
+
+# How many live frames of `name` are already on the active call path. The
+# declared ceiling counts a routine's own live frames (SPEC 3.7), so this is
+# what bounds the expansion of a recursive call; a depth cap over all calls
+# would silently undercount a routine reached through helpers.
+action wcet_live(active, name) -> num:
+    let seen = 0
+    for a in active:
+        if a == name:
+            seen += 1
+    return seen
+
+action wcet_expr(e: AstNode, items, active) -> num:
+    recursion bounded 256
     let k = (e).kind
     if (k == "NUM") or (k == "STR") or (k == "BOOL") or (k == "IDENT"):
         return 1
     if (k == "INDEX") or (k == "FIELD") or (k == "LEN") or (k == "LEN_LIT"):
         let total = 4
         for c in (e).children:
-            total += wcet_expr(c, items, depth)
+            total = wcet_sat((total + wcet_expr(c, items, active)))
         return total
     if k == "BIN":
         let total = 4
         if ((e).name == "/") or ((e).name == "%"):
             total = 16
         for c in (e).children:
-            total += wcet_expr(c, items, depth)
+            total = wcet_sat((total + wcet_expr(c, items, active)))
         return total
     if k == "FALLBACK":
-        let a = wcet_expr(child_at(e, 0), items, depth)
-        let b = wcet_expr(child_at(e, 1), items, depth)
-        return (a + b)
+        let a = wcet_expr(child_at(e, 0), items, active)
+        let b = wcet_expr(child_at(e, 1), items, active)
+        return wcet_sat((a + b))
     if k == "IN_UNIT":
-        return (4 + wcet_expr(child_at(e, 0), items, depth))
+        return wcet_sat((4 + wcet_expr(child_at(e, 0), items, active)))
     if k == "CALL":
         let total = 16
         if has_dot((e).name) == 1:
@@ -5211,94 +5360,84 @@ action wcet_expr(e: AstNode, items, depth) -> num:
             let callee = routine_named(items, (e).name)
             if (callee).kind != "NONE":
                 let cb = child_at(callee, 2)
-                let cc = child_at(callee, 1)
-                let rbound = 0
-                let ri = 0
-                while ri < len((cc).children) bounded 1000:
-                    let cnode = child_at(cc, ri)
-                    if (cnode).kind == "RECURSION_BOUND":
-                        rbound = text_to_num((cnode).val_str)
-                    ri += 1
-                if rbound >= 1:
-                    if depth >= rbound:
-                        total = 16
-                    else:
-                        total = (16 + wcet_stmts((cb).children, items, (depth + 1)))
+                let rbound = recursion_bound_of(callee)
+                let live = wcet_live(active, (e).name)
+                if (len(active) >= 256) or ((rbound >= 1) and (live >= rbound)):
+                    total = 16
                 else:
-                    total = (16 + wcet_stmts((cb).children, items, (depth + 1)))
+                    let next_active = (active + [(e).name])
+                    total = wcet_sat((16 + wcet_stmts((cb).children, items, next_active)))
         for a in (e).children:
-            total += wcet_expr(a, items, depth)
+            total = wcet_sat((total + wcet_expr(a, items, active)))
         return total
     if k == "LIST":
         let total = 4
         for c in (e).children:
-            total += wcet_expr(c, items, depth)
+            total = wcet_sat((total + wcet_expr(c, items, active)))
         return total
     let total = 1
     for c in (e).children:
-        total += wcet_expr(c, items, depth)
+        total = wcet_sat((total + wcet_expr(c, items, active)))
     return total
 
-action wcet_stmt(s: AstNode, items, depth) -> num:
-    recursion bounded 32
-    if depth > 8:
-        return 1000000000
+action wcet_stmt(s: AstNode, items, active) -> num:
+    recursion bounded 256
     let k = (s).kind
     if (k == "LET") or (k == "SET") or (k == "EXPR") or (k == "RETURN"):
         let total = 1
         for c in (s).children:
-            total += wcet_expr(c, items, depth)
+            total = wcet_sat((total + wcet_expr(c, items, active)))
         return total
     if k == "GUARD":
-        return (1 + wcet_expr(child_at(s, 0), items, depth))
+        return wcet_sat((1 + wcet_expr(child_at(s, 0), items, active)))
     if (k == "BREAK") or (k == "CONTINUE"):
         return 1
     if k == "IF":
-        let c = wcet_expr(child_at(s, 0), items, depth)
-        let a = wcet_stmts(kids_of(child_at(s, 1)), items, depth)
-        let b = wcet_stmts(kids_of(child_at(s, 2)), items, depth)
+        let c = wcet_expr(child_at(s, 0), items, active)
+        let a = wcet_stmts(kids_of(child_at(s, 1)), items, active)
+        let b = wcet_stmts(kids_of(child_at(s, 2)), items, active)
         let worst = a
         if b > worst:
             worst = b
-        return (1 + c + worst)
+        return wcet_sat((1 + c + worst))
     if k == "WHILE":
-        let cond = wcet_expr(child_at(s, 0), items, depth)
-        let body = wcet_stmts(kids_of(child_at(s, 1)), items, depth)
+        let cond = wcet_expr(child_at(s, 0), items, active)
+        let body = wcet_stmts(kids_of(child_at(s, 1)), items, active)
         let bound = text_to_num((child_at(s, 2)).val_str)
         if ((child_at(s, 2)).val_str == "?") or ((child_at(s, 2)).val_str == "") or (bound < 1):
             bound = 1000000
-        return (((cond + body) * bound) + cond)
+        return wcet_sat((((cond + body) * bound) + cond))
     if k == "FOR_EACH":
-        let body = wcet_stmts(kids_of(child_at(s, 1)), items, depth)
-        return (((4 + body) * 1000000) + 8)
+        let body = wcet_stmts(kids_of(child_at(s, 1)), items, active)
+        return wcet_sat((((4 + body) * 1000000) + 8))
     if k == "PARALLEL_FOR":
         let iter = child_at(s, 0)
-        let body = wcet_stmts(kids_of(child_at(s, 1)), items, depth)
+        let body = wcet_stmts(kids_of(child_at(s, 1)), items, active)
         let count = 1000000
         if (iter).kind == "LIST":
             count = len((iter).children)
-        return (((4 + body) * count) + 8)
+        return wcet_sat((((4 + body) * count) + 8))
     if k == "REPEAT":
-        let count = wcet_expr(child_at(s, 0), items, depth)
-        let body = wcet_stmts(kids_of(child_at(s, 1)), items, depth)
+        let count = wcet_expr(child_at(s, 0), items, active)
+        let body = wcet_stmts(kids_of(child_at(s, 1)), items, active)
         let n = constant_value(child_at(s, 0))
         if n < 0:
             n = 1000000
-        return (count + (body * n) + 1)
+        return wcet_sat((count + (body * n) + 1))
     if k == "TRY":
-        return (4 + wcet_stmts(kids_of(child_at(s, 0)), items, depth) + wcet_stmts(kids_of(child_at(s, 1)), items, depth))
+        return wcet_sat((4 + wcet_stmts(kids_of(child_at(s, 0)), items, active) + wcet_stmts(kids_of(child_at(s, 1)), items, active)))
     if (k == "SPAWN") or (k == "YIELD") or (k == "JOIN") or (k == "SEND"):
         return 64
     let total = 1
     for c in (s).children:
-        total += wcet_stmt(c, items, depth)
+        total = wcet_sat((total + wcet_stmt(c, items, active)))
     return total
 
-action wcet_stmts(stmts, items, depth) -> num:
-    recursion bounded 32
+action wcet_stmts(stmts, items, active) -> num:
+    recursion bounded 256
     let total = 0
     for s in stmts:
-        total += wcet_stmt(s, items, depth)
+        total = wcet_sat((total + wcet_stmt(s, items, active)))
     return total
 
 # The case label and unit carried by a @deadline/@wcet contract, or zero when
@@ -5322,7 +5461,7 @@ action deadline_diags(item: AstNode, items) -> list:
     if timed == 0:
         return out
     let body = child_at(item, 2)
-    let est = wcet_stmts((body).children, items, 0)
+    let est = wcet_stmts((body).children, items, [(item).name])
     i = 0
     while i < n bounded 1000:
         let c = child_at(contracts, i)
@@ -6421,10 +6560,18 @@ action check_program(prog: AstNode):
 
 action check_program_impl(prog: AstNode):
     recursion bounded 200
+    # The cross-item tables below must outlive every per-item phase, so they
+    # are built in the main arena even when a caller wrapped the whole check
+    # in a phase of its own. scratch_end only reseats the home; it frees
+    # nothing, so a caller's phase values stay readable until its next begin.
+    scratch_end()
     let out = []
     let items = program_items(prog)
     let needs_node = program_needs(prog)
-    let need_list = need_names(needs_node)
+    scratch_begin()
+    let need_raw = need_names(needs_node)
+    scratch_end()
+    let need_list = copy_list_home(need_raw)
     let open = 0
     let use_node = program_uses(prog)
     if len((use_node).children) > 0:
@@ -6444,11 +6591,21 @@ action check_program_impl(prog: AstNode):
         i += 1
     # 2. every routine and hook. The call graph is built once here: rebuilding it
     # per routine made the recursion check quadratic in the module.
-    let declared = declared_families(need_list)
-    let names_all = routine_names(items)
+    scratch_begin()
+    let declared_raw = declared_families(need_list)
+    let names_raw = routine_names(items)
+    scratch_end()
+    let declared = copy_list_home(declared_raw)
+    let names_all = copy_list_home(names_raw)
     let seen_actions = vbuf_new()
-    let adj = call_graph(items, names_all)
-    let cyclic = cyclic_nodes(adj)
+    scratch_begin()
+    let adj_raw = call_graph(items, names_all)
+    scratch_end()
+    let adj = copy_rows_home(adj_raw)
+    scratch_begin()
+    let cyc_raw = cyclic_nodes(adj)
+    scratch_end()
+    let cyclic = copy_list_home(cyc_raw)
     i = 0
     while i < len(items) bounded 1000000000:
         let item = node_at(items, i)
@@ -6460,7 +6617,15 @@ action check_program_impl(prog: AstNode):
                 out += [diag("E_KAZE_DUPLICATE_ROUTINE", (item).line, ("routine '" + (item).name + "' is declared more than once"))]
             vbuf_add(seen_actions, (item).name)
         if is_callable_item(item) == 1:
-            out += check_item(item, declared, items, names_all, cyclic, open)
+            # One routine's facts and diagnostics are dead when it ends, so
+            # they are built in a scratch phase and only the diagnostics
+            # (copied home) survive: checking a large program no longer
+            # leaves every expression's fact lists in the main arena.
+            scratch_begin()
+            let item_diags = check_item(item, declared, items, names_all, cyclic, open)
+            scratch_end()
+            for d in item_diags:
+                out += [diag_copy_home(d)]
         if (item).kind == "RECORD":
             if is_upper((item).name) == 0:
                 out += [diag("E_KAZE_CASING", (item).line, ("record '" + (item).name + "' must start with a capital letter (PascalCase)"))]
@@ -6488,7 +6653,11 @@ action check_program_impl(prog: AstNode):
             out += [diag(code, (item).line, msg)]
         if ((item).kind == "WHEN") or ((item).kind == "EVERY"):
             let body = child_at(item, 1)
-            out = check_stmts((body).children, [], [], items, declared, open, out)
+            scratch_begin()
+            let hook_diags = check_stmts((body).children, [], [], items, declared, open, [])
+            scratch_end()
+            for d in hook_diags:
+                out += [diag_copy_home(d)]
         i += 1
     # 2b. A callable may not reuse a builtin's name. The emitter resolves builder
     #     names before program routines, so a routine called 'code' would leave every
@@ -6498,12 +6667,24 @@ action check_program_impl(prog: AstNode):
             if pure_builtin((item).name) == 1:
                 out += [diag("E_KAZE_RESERVED_NAME", (item).line, ("'" + (item).name + "' is a builtin; a routine may not reuse the name"))]
     # 3. the phase 13 rules: yield placement, fiber calls, fiber effects.
-    out += concurrency_diags(items)
+    scratch_begin()
+    let conc_diags = concurrency_diags(items)
+    scratch_end()
+    for d in conc_diags:
+        out += [diag_copy_home(d)]
     # 3b. the phase 12 tensor shape algebra.
-    out += tensor_diags(items, need_list, needs_node)
+    scratch_begin()
+    let tens_diags = tensor_diags(items, need_list, needs_node)
+    scratch_end()
+    for d in tens_diags:
+        out += [diag_copy_home(d)]
     # 4. the _kz_ prefix is the compiler's, in every body and every parameter list.
     for item in items:
-        out += reserved_diags(item, [], 0)
+        scratch_begin()
+        let res_diags = reserved_diags(item, [], 0)
+        scratch_end()
+        for d in res_diags:
+            out += [diag_copy_home(d)]
     return out
 
 # module.kaze — the native multi-file module loader, resolver and interface
@@ -7751,6 +7932,7 @@ record PkgMod:
     needs: list
 
 action pkg_empty_manifest() -> PkgManifest:
+    ensure (result).release == 0
     return PkgManifest(name: "", version: "", entry: "", deps: [], allow: [], backend: "c99", release: 0, output: "")
 
 action pkg_trim(s: text) -> text:
@@ -7874,6 +8056,8 @@ action pkg_list_has(items: list, want: text) -> num:
     return 0
 
 action pkg_add_unique(items: list, want: text) -> list:
+    ensure len(result) >= len(items)
+    ensure len(result) <= (len(items) + 1)
     let out = items
     if pkg_list_has(out, want) == 0:
         out += [want]
@@ -7908,6 +8092,8 @@ action pkg_has_url_key(raw: text) -> num:
     return 0
 
 action pkg_dep_value(name: text, val: text) -> PkgDep:
+    ensure (result).network >= 0
+    ensure (result).network <= 1
     let raw = pkg_trim(val)
     let network = 0
     if (pkg_has(raw, "http://") == 1) or (pkg_has(raw, "https://") == 1) or (pkg_has(raw, "git+") == 1) or (pkg_has(raw, "git://") == 1) or (pkg_has(raw, "ssh://") == 1) or (pkg_has(raw, "ftp://") == 1) or (pkg_has(raw, "git@") == 1) or (pkg_has(raw, "registry:") == 1):
@@ -8122,9 +8308,39 @@ action pkg_allow_families(words: list) -> list:
 
 # Depth-first scan of every module reachable from `filepath`.
 # Result: [mods, diags].
+# Lexical containment: a manifest, dependency path or module spec may not
+# climb out of the project root with '..'. (A symlink's target is a filesystem
+# fact the pure-Kaze reader has no primitive to ask for; this refuses every
+# escape the source text itself can express.)
+action pkg_under_root(path: text, root: text) -> num:
+    let p = mz_normalize(path)
+    let r = mz_normalize(root)
+    if (r == ".") or (r == ""):
+        # A relative root is the working directory: any relative path that
+        # does not climb out with '..' is inside it.
+        if mz_starts(p, "/") == 1:
+            return 0
+        if (p == "..") or (mz_starts(p, "../") == 1):
+            return 0
+        return 1
+    if r == "/":
+        if mz_starts(p, "/") == 1:
+            return 1
+        return 0
+    if p == r:
+        return 1
+    if mz_starts(p, (r + "/")) == 1:
+        return 1
+    return 0
+
 action pkg_scan_mod(filepath: text, root: text, visited: list, diags: list) -> list:
+    ensure len(result) == 2
     recursion bounded 256
     let norm = mz_normalize(filepath)
+    if pkg_under_root(norm, root) == 0:
+        let out_d = diags
+        out_d += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("module '" + norm + "' escapes the project root '" + mz_normalize(root) + "'"), norm)]
+        return [visited, out_d]
     let rel = pkg_relpath(norm, root)
     let seen = 0
     for m in visited:
@@ -8165,12 +8381,14 @@ action pkg_scan_mod(filepath: text, root: text, visited: list, diags: list) -> l
     return [next_visited, next_diags]
 
 action pkg_dep_candidates(depdir: text, depname: text) -> list:
+    ensure len(result) == 4
     return [(depdir + "/src/lib.kaze"), (depdir + "/lib.kaze"), (depdir + "/src/main.kaze"), (depdir + "/" + depname + ".kaze")]
 
 # Process one dependency directory: its kaze.toml (if any), its transitive
 # dependencies, and the module closure rooted at its entry module.
 # Result: [mods, diags, visited_dirs].
 action pkg_scan_dep(depdir: text, depname: text, root: text, allow_fams: list, visited_dirs: list, mods: list, diags: list) -> list:
+    ensure len(result) == 3
     recursion bounded 64
     let norm = mz_normalize(depdir)
     let seen = 0
@@ -8303,14 +8521,31 @@ action pkg_join_diags(diags: list) -> text:
         out = (out + render_diag(d) + "\n")
     return out
 
+# Same words, regardless of order: a needs list is a set of capability words,
+# so a hand reordering is not a tamper but a different word is.
+action pkg_same_words(a: list, b: list) -> num:
+    if len(a) != len(b):
+        return 0
+    for w in a:
+        if pkg_list_has(b, w) == 0:
+            return 0
+    return 1
+
 action pkg_verify_entries(mods: list, entries: list) -> list:
     let diags = []
+    let seen_paths = []
+    for e in entries:
+        if pkg_list_has(seen_paths, (e).path) == 1:
+            diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("kaze.lock records module '" + (e).path + "' more than once; remove the duplicate entry"), "kaze.lock")]
+        seen_paths += [(e).path]
     for m in mods:
         let e = pkg_find_lock(entries, (m).path)
         if (e).path == "":
             diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("module '" + (m).path + "' is not recorded in kaze.lock; run kaze pkg lock"), (m).file)]
         elif (e).sha256 != (m).sha256:
             diags += [diag_in("E_KAZE_PKG_CHECKSUM_MISMATCH", 1, ("module '" + (m).path + "' digest " + (m).sha256 + " does not match kaze.lock " + (e).sha256), (m).file)]
+        elif pkg_same_words((e).needs, (m).needs) == 0:
+            diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("module '" + (m).path + "' needs list in kaze.lock does not match the live source; run kaze pkg lock"), (m).file)]
     for e in entries:
         let found = 0
         for m in mods:
@@ -8457,6 +8692,8 @@ action quoted(s):
             out += "\\n"
         elif c == "\t":
             out += "\\t"
+        elif c == character(13):
+            out += "\\r"
         else:
             out += c
         i += 1
@@ -9036,6 +9273,10 @@ action m2_lex(src):
                             text += "\n"
                         elif e == "t":
                             text += "\t"
+                        elif e == "r":
+                            text += character(13)
+                        elif (e == "\"") or (e == "\\"):
+                            text += e
                         else:
                             text += e
                         i += 1
@@ -9313,6 +9554,16 @@ action emit_expr_m2(e: AstNode):
         return "(unknown)"
     return "(unknown)"
 
+# Close in a phase and copy the result home: the text is the whole output,
+# and closing it in the main arena copied it twice there. This is a separate
+# routine so the caller's tail-let keeps the append plan that grows its
+# output buffer in place.
+action m2_close_home(text, close):
+    scratch_begin()
+    let closed = m2_close_last(text, close)
+    scratch_end()
+    return ("" + closed)
+
 action m2_close_last(text, close):
     let n = len(text)
     if n == 0:
@@ -9550,7 +9801,7 @@ action emit_machine2(prog: AstNode):
         let piece = emit_item_m2(item, 1)
         scratch_end()
         out += piece
-    let _kzret13 = m2_close_last(out, ")")
+    let _kzret13 = m2_close_home(out, ")")
     return _kzret13
 
 # ── typed holes: structured synthesis context ──────────────────────────
@@ -9570,6 +9821,8 @@ action m2_json_str(s):
             esc = "\\n"
         elif c == "\t":
             esc = "\\t"
+        elif c == character(13):
+            esc = "\\r"
         elif c < " ":
             esc = "?"
         out += esc
@@ -11264,6 +11517,7 @@ record IRFunc:
     ret: str # "f64", "i64", "bool", "void"
     slots: list # [[name, type], ...]
     body: list # [IRInstr, ...]
+    bound: num # declared recursion ceiling, 0 when none
 
 record IRProgram:
     funcs: list
@@ -11640,6 +11894,18 @@ action ir_collect_sigs(items) -> list:
             ret = "f64"
         final += [[((s)[0] otherwise ""), ((s)[1] otherwise []), ret, ((s)[3] otherwise 0)]]
     return final
+
+# Lift a signature table out of a scratch phase: every string leaf is copied
+# home, because a name or type word may have been built during inference.
+action ir_copy_sigs_home(sigs) -> list:
+    ensure len(result) == len(sigs)
+    let out = []
+    for s in sigs:
+        let params = []
+        for p in ((s)[1] otherwise []):
+            params += [[copy_text_home(((p)[0] otherwise "")), copy_text_home(((p)[1] otherwise ""))]]
+        out += [[copy_text_home(((s)[0] otherwise "")), params, copy_text_home(((s)[2] otherwise "")), ((s)[3] otherwise 0)]]
+    return out
 
 action ir_action_named(items, name: text) -> AstNode:
     for item in items:
@@ -13020,6 +13286,14 @@ action ir_zero(g: IRGen) -> list:
     let r = ir_const_f64(g, "0")
     return [((r)[0] otherwise g), ((r)[1] otherwise "")]
 
+action ir_recursion_bound(item: AstNode) -> num:
+    let contracts = child_at(item, 1)
+    let out = 0
+    for c in (contracts).children:
+        if (c).kind == "RECURSION_BOUND":
+            out = text_to_num((c).val_str)
+    return out
+
 action ir_lower_func(item: AstNode, items, sigs) -> list:
     recursion bounded 64
     let params = []
@@ -13064,7 +13338,7 @@ action ir_lower_func(item: AstNode, items, sigs) -> list:
             let v = ((z)[1] otherwise "")
             let c = ir_coerce(g3, v, "f64", ret)
             g2 = ir_emit(((c)[0] otherwise g3), "ret", "", ((c)[1] otherwise ""), ret, "")
-    let fn = IRFunc(name: (item).name, params: params, ret: ret, slots: (g2).slots, body: ir_body_flat((g2).body))
+    let fn = IRFunc(name: (item).name, params: params, ret: ret, slots: (g2).slots, body: ir_body_flat((g2).body), bound: ir_recursion_bound(item))
     return [[fn], (g2).errors]
 
 action ir_names_add(names, name: text) -> list:
@@ -13132,8 +13406,15 @@ action ir_reachable_actions(items) -> list:
 action ir_lower_program(prog: AstNode) -> IRProgram:
     recursion bounded 32
     let items = program_items(prog)
-    let sigs = ir_collect_sigs(items)
-    let reachable = ir_reachable_actions(items)
+    # Signature inference rounds and the reachability walk are churn whose
+    # only survivors are the tables themselves: build them in a phase and
+    # copy the tables home.
+    scratch_begin()
+    let sigs_raw = ir_collect_sigs(items)
+    let reachable_raw = ir_reachable_actions(items)
+    scratch_end()
+    let sigs = ir_copy_sigs_home(sigs_raw)
+    let reachable = copy_list_home(reachable_raw)
     let funcs = []
     let errors = []
     let seen = []
@@ -13164,7 +13445,7 @@ action ir_func_named(funcs, name: text) -> IRFunc:
     for f in funcs:
         if (f).name == name:
             return f
-    return IRFunc(name: "", params: [], ret: "void", slots: [], body: [])
+    return IRFunc(name: "", params: [], ret: "void", slots: [], body: [], bound: 0)
 
 # ── textual form (for diagnostics and the report) ───────────────────────
 
@@ -13202,8 +13483,12 @@ action ir_render_func(f: IRFunc) -> text:
 action ir_render_phase(prog: AstNode) -> text:
     recursion bounded 32
     let items = program_items(prog)
-    let sigs = ir_collect_sigs(items)
-    let reachable = ir_reachable_actions(items)
+    scratch_begin()
+    let sigs_raw = ir_collect_sigs(items)
+    let reachable_raw = ir_reachable_actions(items)
+    scratch_end()
+    let sigs = ir_copy_sigs_home(sigs_raw)
+    let reachable = copy_list_home(reachable_raw)
     let head = ""
     let body = ""
     let seen = []
@@ -13216,23 +13501,42 @@ action ir_render_phase(prog: AstNode) -> text:
                     if r == (item).name:
                         skip = 0
             if skip == 0:
+                # Lowering and rendering share the phase: the funcs are dead
+                # once their text survives in the body, so rendering after
+                # scratch_end only moved the render churn into the main arena.
+                # The pieces accumulate in phase-local buffers and are
+                # appended home after scratch_end: appending into a home
+                # buffer while the phase is home would strand its fallback
+                # growth allocations in the phase.
                 scratch_begin()
                 let r = ir_lower_func(item, items, sigs)
-                scratch_end()
+                let head_piece = ""
+                let body_piece = ""
+                let phase_seen = []
                 for e in ((r)[1] otherwise []):
-                    head += ("error: " + e + "\n")
+                    head_piece += ("error: " + e + "\n")
                 for f in ((r)[0] otherwise []):
                     let nm = ((f).name + "")
-                    # Index reads cannot keep the buffer, so the duplicate scan is
-                    # written as one: the list of names then grows in place instead
-                    # of being copied once per routine.
-                    let si = 0
-                    while si < len(seen) bounded 1000000000:
-                        if ((seen)[si] otherwise "") == nm:
-                            head += ("error: E_KAZE_IR_INVALID: duplicate routine '" + nm + "'\n")
-                        si += 1
-                    seen += [nm]
-                    body += ir_render_func(f)
+                    let hits = 0
+                    for old in seen:
+                        if old == nm:
+                            hits += 1
+                    for old in phase_seen:
+                        if old == nm:
+                            hits += 1
+                    let hi = 0
+                    while hi < hits bounded 1000000:
+                        head_piece += ("error: E_KAZE_IR_INVALID: duplicate routine '" + nm + "'\n")
+                        hi += 1
+                    phase_seen += [nm]
+                    body_piece += ir_render_func(f)
+                scratch_end()
+                if head_piece != "":
+                    head += head_piece
+                if body_piece != "":
+                    body += body_piece
+                for nm in phase_seen:
+                    seen += [copy_text_home(nm)]
     return (head + body)
 
 action ir_render(prog: IRProgram) -> text:
@@ -13877,7 +14181,7 @@ action qbe_slots_with_params(f: IRFunc) -> list:
             slots += [[name, ((s)[1] otherwise "f64")]]
     return slots
 
-action qbe_stmt(ins: IRInstr, slots, msgs, strs, uid, fret) -> text:
+action qbe_stmt(ins: IRInstr, slots, msgs, strs, uid, fret, instrumented) -> text:
     let op = (ins).op
     let d = (ins).dst
     let a = (ins).a
@@ -14046,10 +14350,15 @@ action qbe_stmt(ins: IRInstr, slots, msgs, strs, uid, fret) -> text:
         let fall = ("@kz_f" + ir_num_text(uid))
         return ("    jnz " + a + ", " + qbe_label(b) + ", " + fall + "\n" + fall + "\n")
     if op == "ret":
+        let leave = ""
+        if instrumented == 1:
+            leave = "    call $kaze_native_frame_leave()\n"
         if a == "":
-            return "    ret\n"
-        return ("    ret " + a + "\n")
+            return (leave + "    ret\n")
+        return (leave + "    ret " + a + "\n")
     if op == "ret_void":
+        if instrumented == 1:
+            return "    call $kaze_native_frame_leave()\n    ret\n"
         return "    ret\n"
     if op == "trap":
         let sym = qbe_msg_sym(msgs, a)
@@ -14107,6 +14416,10 @@ action qbe_func(f: IRFunc, msgs, strs) -> text:
         head = (head + ret + " ")
     head = (head + qbe_fn((f).name) + "(" + qbe_params(f) + ") {\n")
     let out = (head + "@start\n")
+    let instrumented = 0
+    if (f).bound > 0:
+        instrumented = 1
+        out = (out + "    call $kaze_native_frame_enter(l " + qbe_str_sym(strs, (f).name) + ", l " + ir_num_text((f).bound) + ")\n")
     let slots = qbe_slots_with_params(f)
     let seen = []
     for p in (f).params:
@@ -14127,10 +14440,12 @@ action qbe_func(f: IRFunc, msgs, strs) -> text:
     let uid = 0
     let last = ""
     for ins in (f).body:
-        out += qbe_stmt(ins, slots, msgs, strs, uid, (f).ret)
+        out += qbe_stmt(ins, slots, msgs, strs, uid, (f).ret, instrumented)
         uid += 1
         last = (ins).op
     if (last != "ret") and (last != "ret_void") and (last != "br"):
+        if instrumented == 1:
+            out += "    call $kaze_native_frame_leave()\n"
         if (f).ret == "void":
             out += "    ret\n"
         else:
@@ -14270,6 +14585,9 @@ action emit_qbe_phase(prog: AstNode) -> text:
                 let fs = ((r)[0] otherwise [])
                 all_msgs += qbe_collect_msgs_funcs(fs)
                 all_strs += qbe_collect_strs_funcs(fs)
+                for f in fs:
+                    if (f).bound > 0:
+                        all_strs += [(f).name]
     let msgs = []
     for m in all_msgs:
         if has_name(msgs, m) == 0:
@@ -14322,6 +14640,187 @@ action emit_qbe_phase(prog: AstNode) -> text:
     return out
 
 # codegen.kaze — Pure Kaze C99 Emitter
+# ── per-call temporary arenas ──────────────────────────────────────────
+# A routine whose body only builds numbers, booleans and lists can run in a
+# per-call region arena. Its temporaries are discarded by one arena reset on
+# return, and only the returned value is copied into the caller's arena. The
+# copy preserves sharing with a small memo table, and pointers that came from
+# the caller (parameters, slices into them) are returned untouched. This keeps
+# helper-heavy numeric code (limb arithmetic, hashing, geometry) from turning
+# every intermediate list into permanent arena growth.
+action region_header_c():
+    let h = ""
+    h += "#ifndef KAZE_NO_HEAP\n"
+    h += "#define KZ_REGION_MAX 32\n"
+    h += "#define KZ_REGION_BLOCK (256u * 1024u)\n"
+    h += "typedef struct { kaze_arena_t arena; int ready; kaze_arena_t* prev_home; } kz_region_slot;\n"
+    h += "KZ_GLOBAL KZ_TLS kz_region_slot kz_regions[KZ_REGION_MAX];\n"
+    h += "KZ_GLOBAL KZ_TLS int kz_region_depth KZ_INIT(0);\n"
+    h += "typedef struct { const void* src; void* dst; int kind; } kz_region_memo;\n"
+    h += "#define KZ_REGION_MEMO_FIXED 256\n"
+    h += "KZ_GLOBAL KZ_TLS kz_region_memo kz_region_memo_fixed[KZ_REGION_MEMO_FIXED];\n"
+    h += "KZ_GLOBAL KZ_TLS size_t kz_region_memo_len KZ_INIT(0);\n"
+    h += "KZ_GLOBAL KZ_TLS size_t kz_region_memo_cap KZ_INIT(0);\n"
+    h += "KZ_GLOBAL KZ_TLS kz_region_memo* kz_region_memo_arr KZ_INIT(NULL);\n"
+    h += "static int kz_region_has(const kaze_arena_t* a, const void* p) {\n"
+    h += "    uintptr_t u;\n"
+    h += "    const kaze_arena_block_t* b;\n"
+    h += "    if (a == NULL || p == NULL) return 0;\n"
+    h += "    u = (uintptr_t)p;\n"
+    h += "    for (b = a->first; b != NULL; b = b->next) {\n"
+    h += "        uintptr_t lo = (uintptr_t)b->data;\n"
+    h += "        if (u >= lo && u < lo + b->cap) return 1;\n"
+    h += "    }\n"
+    h += "    return 0;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static int kz_region_enter(void) {\n"
+    h += "    int d = kz_region_depth;\n"
+    h += "    kz_region_slot* slot;\n"
+    h += "    if (d >= KZ_REGION_MAX) return 0;\n"
+    h += "    slot = &kz_regions[d];\n"
+    h += "    if (!slot->ready) {\n"
+    h += "        if (!kaze_arena_init_heap(&slot->arena, KZ_REGION_BLOCK)) return 0;\n"
+    h += "        slot->ready = 1;\n"
+    h += "    } else {\n"
+    h += "        kaze_arena_reset(&slot->arena);\n"
+    h += "    }\n"
+    h += "    slot->prev_home = kz_alloc_home;\n"
+    h += "    kz_alloc_home = &slot->arena;\n"
+    h += "    kz_region_depth = d + 1;\n"
+    h += "    return 1;\n"
+    h += "}\n"
+    h += "static void kz_region_memo_reset(void) {\n"
+    h += "    kz_region_memo_len = 0;\n"
+    h += "    kz_region_memo_cap = KZ_REGION_MEMO_FIXED;\n"
+    h += "    kz_region_memo_arr = kz_region_memo_fixed;\n"
+    h += "}\n"
+    h += "static void* kz_region_memo_find(const void* src, int kind) {\n"
+    h += "    size_t i;\n"
+    h += "    for (i = 0; i < kz_region_memo_len; i++) {\n"
+    h += "        if (kz_region_memo_arr[i].src == src && kz_region_memo_arr[i].kind == kind) return kz_region_memo_arr[i].dst;\n"
+    h += "    }\n"
+    h += "    return NULL;\n"
+    h += "}\n"
+    h += "static void kz_region_memo_add(const void* src, void* dst, int kind) {\n"
+    h += "    if (kz_region_memo_len == kz_region_memo_cap) {\n"
+    h += "        size_t ncap = kz_region_memo_cap * 2u;\n"
+    h += "        kz_region_memo* next = (kz_region_memo*)kz_alloc(ncap * sizeof(kz_region_memo));\n"
+    h += "        if (next == NULL) return;\n"
+    h += "        if (kz_region_memo_len > 0) memcpy(next, kz_region_memo_arr, kz_region_memo_len * sizeof(kz_region_memo));\n"
+    h += "        kz_region_memo_arr = next;\n"
+    h += "        kz_region_memo_cap = ncap;\n"
+    h += "    }\n"
+    h += "    kz_region_memo_arr[kz_region_memo_len].src = src;\n"
+    h += "    kz_region_memo_arr[kz_region_memo_len].dst = dst;\n"
+    h += "    kz_region_memo_arr[kz_region_memo_len].kind = kind;\n"
+    h += "    kz_region_memo_len++;\n"
+    h += "}\n"
+    h += "static KzValue kz_region_copy_value(KzValue v, const kaze_arena_t* src);\n"
+    h += "static KzValue kz_region_copy_value(KzValue v, const kaze_arena_t* src) {\n"
+    h += "    if (v.kind == KZ_VAL_LIST && v.as.list != NULL) {\n"
+    h += "        KzList* l = v.as.list;\n"
+    h += "        int in_header = kz_region_has(src, (const void*)l);\n"
+    h += "        int in_items = kz_region_has(src, (const void*)l->items);\n"
+    h += "        void* found;\n"
+    h += "        KzValue out;\n"
+    h += "        size_t i;\n"
+    h += "        if (!in_header && !in_items) return v;\n"
+    h += "        found = kz_region_memo_find((const void*)l, 1);\n"
+    h += "        if (found != NULL) { v.as.list = (KzList*)found; return v; }\n"
+    h += "        if (in_items && !in_header) {\n"
+    h += "            KzValue* items = NULL;\n"
+    h += "            if (l->len > 0) {\n"
+    h += "                items = (KzValue*)kz_alloc(l->len * sizeof(KzValue));\n"
+    h += "                for (i = 0; i < l->len; i++) items[i] = kz_region_copy_value(l->items[i], src);\n"
+    h += "            }\n"
+    h += "            l->items = items;\n"
+    h += "            l->cap = l->len;\n"
+    h += "            kz_region_memo_add((const void*)l, (void*)l, 1);\n"
+    h += "            return v;\n"
+    h += "        }\n"
+    h += "        out = kz_list_new_at(\"region\", l->len);\n"
+    h += "        kz_region_memo_add((const void*)l, (void*)out.as.list, 1);\n"
+    h += "        if (l->len > 0 && l->items != NULL) {\n"
+    h += "            for (i = 0; i < l->len; i++) out.as.list->items[i] = kz_region_copy_value(l->items[i], src);\n"
+    h += "        }\n"
+    h += "        out.as.list->len = l->len;\n"
+    h += "        return out;\n"
+    h += "    }\n"
+    h += "    if (v.kind == KZ_VAL_STR && v.as.str.data != NULL && kz_region_has(src, (const void*)v.as.str.data)) {\n"
+    h += "        size_t n = v.as.str.len;\n"
+    h += "        char* dst = (char*)kz_alloc(n + 1);\n"
+    h += "        if (dst == NULL) return v;\n"
+    h += "        if (n > 0) memcpy(dst, v.as.str.data, n);\n"
+    h += "        dst[n] = 0;\n"
+    h += "        v.as.str.data = dst;\n"
+    h += "        return v;\n"
+    h += "    }\n"
+    h += "    if (v.kind == KZ_VAL_RECORD && v.as.record != NULL) {\n"
+    h += "        KzRecord* r = v.as.record;\n"
+    h += "        int ir = kz_region_has(src, (const void*)r);\n"
+    h += "        int iv = kz_region_has(src, (const void*)r->values);\n"
+    h += "        int ik = kz_region_has(src, (const void*)r->keys);\n"
+    h += "        void* found;\n"
+    h += "        KzValue out;\n"
+    h += "        size_t i;\n"
+    h += "        if (!ir && !iv && !ik) return v;\n"
+    h += "        found = kz_region_memo_find((const void*)r, 3);\n"
+    h += "        if (found != NULL) { v.as.record = (KzRecord*)found; return v; }\n"
+    h += "        out = kz_record_create_at(\"region\", r->type_name, r->field_count, r->keys, NULL);\n"
+    h += "        kz_region_memo_add((const void*)r, (void*)out.as.record, 3);\n"
+    h += "        if (r->field_count > 0 && r->values != NULL) {\n"
+    h += "            for (i = 0; i < r->field_count; i++) out.as.record->values[i] = kz_region_copy_value(r->values[i], src);\n"
+    h += "        }\n"
+    h += "        return out;\n"
+    h += "    }\n"
+    h += "    return v;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_region_leave(KzValue v) {\n"
+    h += "    int d = kz_region_depth - 1;\n"
+    h += "    kz_region_slot* slot;\n"
+    h += "    kaze_arena_t* parent;\n"
+    h += "    KzValue out;\n"
+    h += "    if (d < 0) return v;\n"
+    h += "    slot = &kz_regions[d];\n"
+    h += "    parent = slot->prev_home != NULL ? slot->prev_home : &kz_arena;\n"
+    h += "    kz_alloc_home = parent;\n"
+    h += "    kz_region_memo_reset();\n"
+    h += "    out = kz_region_copy_value(v, &slot->arena);\n"
+    h += "    kaze_arena_reset(&slot->arena);\n"
+    h += "    kz_region_depth = d;\n"
+    h += "    return out;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_region_finish(int on, KzValue v) {\n"
+    h += "    if (!on) return v;\n"
+    h += "    return kz_region_leave(v);\n"
+    h += "}\n"
+    h += "static void* kz_list_alloc_like(KzList* l, size_t bytes) {\n"
+    h += "    kaze_arena_t* owner = NULL;\n"
+    h += "    kaze_arena_t* home = kz_alloc_home;\n"
+    h += "    void* p;\n"
+    h += "    int i;\n"
+    h += "    if (kz_region_depth <= 0) return kz_alloc(bytes);\n"
+    h += "    if (kz_region_has(home, (const void*)l)) return kz_alloc(bytes);\n"
+    h += "    if (kz_region_has(&kz_arena, (const void*)l)) owner = &kz_arena;\n"
+    h += "    else if (kz_region_has(&kz_scratch_arena, (const void*)l)) owner = &kz_scratch_arena;\n"
+    h += "    else {\n"
+    h += "        for (i = kz_region_depth - 1; i >= 0; i--) {\n"
+    h += "            if (kz_region_has(&kz_regions[i].arena, (const void*)l)) { owner = &kz_regions[i].arena; break; }\n"
+    h += "        }\n"
+    h += "    }\n"
+    h += "    if (owner == NULL) owner = &kz_arena;\n"
+    h += "    kz_alloc_home = owner;\n"
+    h += "    p = kz_alloc(bytes);\n"
+    h += "    kz_alloc_home = home;\n"
+    h += "    return p;\n"
+    h += "}\n"
+    h += "#else\n"
+    h += "KZ_MAYBE_UNUSED static int kz_region_enter(void) { return 0; }\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_region_finish(int on, KzValue v) { (void)on; return v; }\n"
+    h += "static void* kz_list_alloc_like(KzList* l, size_t bytes) { (void)l; return kz_alloc(bytes); }\n"
+    h += "#endif\n\n"
+    return h
+
 action get_c_runtime_header():
     let h = "/* Generated by Kaze-in-Kaze Self-Hosted Compiler (Stage 1) */\n"
     h += "#include <stdint.h>\n"
@@ -14330,8 +14829,25 @@ action get_c_runtime_header():
     h += "#include <stdlib.h>\n"
     h += "#include <string.h>\n"
     h += "#include <stdio.h>\n"
+    h += "#include <stdarg.h>\n"
     h += "#include <math.h>\n"
     h += "#include <time.h>\n"
+    h += "#if defined(__has_include)\n"
+    h += "#if __has_include(<setjmp.h>)\n"
+    h += "#include <setjmp.h>\n"
+    h += "#define KZ_HAVE_SETJMP 1\n"
+    h += "#endif\n"
+    h += "#else\n"
+    h += "#include <setjmp.h>\n"
+    h += "#define KZ_HAVE_SETJMP 1\n"
+    h += "#endif\n"
+    h += "#ifdef KZ_HAVE_SETJMP\n"
+    h += "typedef jmp_buf kz_jmp_buf;\n"
+    h += "#else\n"
+    h += "typedef int kz_jmp_buf[1];\n"
+    h += "#define setjmp(buf) (0)\n"
+    h += "#define longjmp(buf, val) ((void)(buf), (void)(val))\n"
+    h += "#endif\n"
     h += "#include \"kaze_rt.h\"   /* arena, checked arithmetic, portable types */\n"
     h += "#pragma STDC FP_CONTRACT OFF\n\n"
     h += "#if !defined(_WIN32)\n"
@@ -14370,9 +14886,24 @@ action get_c_runtime_header():
     h += "   needs more chains another block, so the default has to be small: a big\n"
     h += "   default makes every run reserve memory it never touches, and a gigabyte\n"
     h += "   of untouched address space is still a gigabyte the host cannot use. */\n"
-    h += "static size_t kz_arena_bytes(void) {\n"
+    h += "KZ_MAYBE_UNUSED static int64_t kz_parse_i64(const char* s) {\n"
+    h += "    const char* p = s;\n"
+    h += "    int64_t v = 0;\n"
+    h += "    int neg = 0;\n"
+    h += "    if (p == NULL) return 0;\n"
+    h += "    while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++;\n"
+    h += "    if (*p == '-') { neg = 1; p++; } else if (*p == '+') { p++; }\n"
+    h += "    while (*p >= '0' && *p <= '9') {\n"
+    h += "        int d = (int)(*p - '0');\n"
+    h += "        if (v > (9223372036854775807LL - d) / 10) { v = 9223372036854775807LL; break; }\n"
+    h += "        v = v * 10 + d;\n"
+    h += "        p++;\n"
+    h += "    }\n"
+    h += "    return neg ? -v : v;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static size_t kz_arena_bytes(void) {\n"
     h += "    const char* env = getenv(\"KAZE_ARENA_BYTES\");\n"
-    h += "    if (env && env[0]) { long n = strtol(env, NULL, 10); if (n > 0) return (size_t)n; }\n"
+    h += "    if (env && env[0]) { int64_t n = kz_parse_i64(env); if (n > 0) return (size_t)n; }\n"
     h += "    return (size_t)16 * 1024 * 1024;\n"
     h += "}\n"
     h += "/* The step arena holds the tensors a program derives (matmul, add, the\n"
@@ -14438,6 +14969,76 @@ action get_c_runtime_header():
     h += "/* The allocation home is per thread: a parallel worker must not move the\n"
     h += "   main thread's cursor. */\n"
     h += "KZ_GLOBAL KZ_TLS kaze_arena_t* kz_alloc_home KZ_INIT(&kz_arena);\n"
+    h += "/* --- catchable operational errors and try frames -------------------- */\n"
+    h += "/* Operational failures (a lost link, a rejected command, a host fault) are\n"
+    h += "   recovered by the innermost active try block. The frame stack is static\n"
+    h += "   and per thread: a longjmp only moves a jmp_buf that is still live, and\n"
+    h += "   the error slots live beside it instead of on a dead stack. */\n"
+    h += "#define KZ_TRY_MAX 64\n"
+    h += "#define KZ_CALL_STACK_MAX 256\n"
+    h += "typedef struct { kz_jmp_buf env; int64_t call_depth; } kz_try_frame;\n"
+    h += "KZ_GLOBAL KZ_TLS kz_try_frame kz_try_stack[KZ_TRY_MAX];\n"
+    h += "KZ_GLOBAL KZ_TLS int64_t kz_try_depth KZ_INIT(0);\n"
+    h += "KZ_GLOBAL KZ_TLS char kz_last_err_code[64];\n"
+    h += "KZ_GLOBAL KZ_TLS char kz_last_err_msg[512];\n"
+    h += "KZ_GLOBAL KZ_TLS int64_t kz_last_err_line KZ_INIT(0);\n"
+    h += "KZ_GLOBAL KZ_TLS int64_t kz_call_depth KZ_INIT(0);\n"
+    h += "KZ_GLOBAL KZ_TLS const char* kz_call_stack[KZ_CALL_STACK_MAX];\n"
+    h += "KZ_GLOBAL KZ_TLS int64_t kz_cap_call_line KZ_INIT(0);\n"
+    h += "KZ_MAYBE_UNUSED static int kz_error_is_catchable(const char* code) {\n"
+    h += "    if (code == NULL) return 0;\n"
+    h += "    return strcmp(code, \"E_KAZE_LINK\") == 0 ||\n"
+    h += "           strcmp(code, \"E_KAZE_LINK_TIMEOUT\") == 0 ||\n"
+    h += "           strcmp(code, \"E_COMMAND_REJECTED\") == 0 ||\n"
+    h += "           strcmp(code, \"E_ARMING_DENIED\") == 0 ||\n"
+    h += "           strcmp(code, \"E_KAZE_HOST\") == 0;\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static void kz_raise_catchable(const char* code, const char* msg, int64_t line) {\n"
+    h += "    const char* c = (code != NULL) ? code : \"E_KAZE_TRAP\";\n"
+    h += "    const char* m = (msg != NULL) ? msg : \"\";\n"
+    h += "    if (kz_error_is_catchable(c)) {\n"
+    h += "#ifdef KZ_HAVE_SETJMP\n"
+    h += "        if (kz_try_depth > 0) {\n"
+    h += "            int64_t slot = kz_try_depth - 1;\n"
+    h += "            kz_try_frame* fr = &kz_try_stack[slot];\n"
+    h += "            size_t cn = strlen(c);\n"
+    h += "            size_t mn = strlen(m);\n"
+    h += "            if (cn >= sizeof kz_last_err_code) cn = sizeof kz_last_err_code - 1;\n"
+    h += "            memcpy(kz_last_err_code, c, cn);\n"
+    h += "            kz_last_err_code[cn] = 0;\n"
+    h += "            if (mn >= sizeof kz_last_err_msg) mn = sizeof kz_last_err_msg - 1;\n"
+    h += "            memcpy(kz_last_err_msg, m, mn);\n"
+    h += "            kz_last_err_msg[mn] = 0;\n"
+    h += "            kz_last_err_line = line;\n"
+    h += "            kz_try_depth = slot;\n"
+    h += "            kz_call_depth = fr->call_depth;\n"
+    h += "            longjmp(fr->env, 1);\n"
+    h += "        }\n"
+    h += "#endif\n"
+    h += "    }\n"
+    h += "    fprintf(stderr, \"%s: %s\\n\", c, m);\n"
+    h += "    KZ_EXIT(70);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static void kz_recursion_trap(const char* name, int64_t bound) {\n"
+    h += "    if (bound > 0) {\n"
+    h += "        fprintf(stderr, \"E_KAZE_RECURSION_DEPTH: routine '%s' exceeded its declared recursion ceiling of %lld live frames\\n\", name, (long long)bound);\n"
+    h += "    } else {\n"
+    h += "        fprintf(stderr, \"E_KAZE_RECURSION_DEPTH: the call stack exceeded the 256-frame ceiling at routine '%s'\\n\", name);\n"
+    h += "    }\n"
+    h += "    KZ_EXIT(70);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static void kz_call_push(const char* name, int64_t bound) {\n"
+    h += "    int64_t live = 0;\n"
+    h += "    if (kz_call_depth >= KZ_CALL_STACK_MAX) { kz_recursion_trap(name, 0); return; }\n"
+    h += "    if (bound > 0) {\n"
+    h += "        for (int64_t i = 0; i < kz_call_depth; i++) {\n"
+    h += "            if (kz_call_stack[i] == name) live++;\n"
+    h += "        }\n"
+    h += "        if (live >= bound) { kz_recursion_trap(name, bound); return; }\n"
+    h += "    }\n"
+    h += "    kz_call_stack[kz_call_depth] = name;\n"
+    h += "    kz_call_depth++;\n"
+    h += "}\n"
     h += "static void kz_note_site(const char* site, size_t n) {\n"
     h += "    if (kz_stats_on < 0) {\n"
     h += "        const char* e = getenv(\"KAZE_ARENA_STATS\");\n"
@@ -14491,7 +15092,7 @@ action get_c_runtime_header():
     h += "}\n"
     h += "typedef enum { KZ_VAL_NIL = 0, KZ_VAL_BOOL, KZ_VAL_NUM, KZ_VAL_STR, KZ_VAL_LIST, KZ_VAL_RECORD, KZ_VAL_POINT, KZ_VAL_CHAN, KZ_VAL_FIBER, KZ_VAL_BUF } KzValKind;\n"
     h += "struct KzValue;\n"
-    h += "typedef struct { size_t len; size_t cap; struct KzValue* items; } KzList;\n"
+    h += "typedef struct { uint32_t len; uint32_t cap; struct KzValue* items; } KzList;\n"
     h += "typedef struct { const char* type_name; size_t field_count; const char** keys; struct KzValue* values; } KzRecord;\n"
     h += "typedef struct { const char* data; size_t len; } KzStr;\n"
     h += "typedef struct { kaze_float_t x, y, z; } KzPoint;\n"
@@ -14499,6 +15100,7 @@ action get_c_runtime_header():
     h += "    KzValKind kind;\n"
     h += "    union { bool boolean; kaze_float_t number; KzStr str; KzList* list; KzRecord* record; KzPoint point; void* ptr; } as;\n"
     h += "} KzValue;\n\n"
+    h += "static void* kz_list_alloc_like(KzList* l, size_t bytes);\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_nil(void) { KzValue v; v.kind = KZ_VAL_NIL; v.as.number = 0.0; return v; }\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_bool(bool b) { KzValue v; v.kind = KZ_VAL_BOOL; v.as.boolean = b; return v; }\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_num(double n) { KzValue v; v.kind = KZ_VAL_NUM; v.as.number = n; return v; }\n"
@@ -14521,7 +15123,12 @@ action get_c_runtime_header():
     h += "/* Phase boundaries. Values made inside a phase stay readable until the next\n"
     h += "   phase begins, so a routine's IR can be rendered after its phase closes. */\n"
     h += "KZ_MAYBE_UNUSED static KzValue kz_scratch_begin(void) {\n"
-    h += "    if (kz_scratch_ready) { kaze_arena_free(&kz_scratch_arena); kz_scratch_ready = 0; }\n"
+    h += "    /* Reset, do not free: a phase-based caller (the checker, the IR\n"
+    h += "       renderer) begins hundreds of phases per command, and freeing\n"
+    h += "       and re-mallocing the blocks each time left an RSS slope in\n"
+    h += "       long-lived embedded sessions. The blocks stay at the largest\n"
+    h += "       phase the program ever ran, which the peak already paid for. */\n"
+    h += "    if (kz_scratch_ready) { kaze_arena_reset(&kz_scratch_arena); kz_alloc_home = &kz_scratch_arena; return kz_num(0); }\n"
     h += "    size_t bytes = kz_arena_bytes() / 8u;\n"
     h += "    if (bytes < (size_t)1024 * 1024) bytes = (size_t)1024 * 1024;\n"
     h += "    if (kaze_arena_init_heap(&kz_scratch_arena, bytes)) {\n"
@@ -14566,8 +15173,8 @@ action get_c_runtime_header():
     h += "   to be. The magic word is what makes the header safe to read: a static\n"
     h += "   literal, a slice into another buffer, or a string from an earlier\n"
     h += "   block simply fails the test and gets copied as before. */\n"
-    h += "#define KZ_STR_SLACK_MAGIC ((uint64_t)0x4b5a534252434150ULL)\n"
-    h += "typedef struct { uint64_t magic; uint64_t cap; } KzStrHdr;\n"
+    h += "#define KZ_STR_SLACK_MAGIC ((uint32_t)0x4b5a5353u)\n"
+    h += "typedef struct { uint32_t magic; uint32_t cap; } KzStrHdr;\n"
     h += "KZ_MAYBE_UNUSED static inline char* kz_str_slack_alloc_at(const char* kz_site, size_t need) {\n"
     h += "    /* Start small and double. The minimum was 32 bytes, which is four\n"
     h += "       times what a token, an operator name or a short identifier needs, and\n"
@@ -14578,7 +15185,7 @@ action get_c_runtime_header():
     h += "    while (cap < need) cap *= 2;\n"
     h += "    KzStrHdr* hdr = (KzStrHdr*)kz_alloc_site(kz_site, sizeof(KzStrHdr) + cap);\n"
     h += "    hdr->magic = KZ_STR_SLACK_MAGIC;\n"
-    h += "    hdr->cap = (uint64_t)cap;\n"
+    h += "    hdr->cap = (uint32_t)cap;\n"
     h += "    char* data = (char*)(hdr + 1);\n"
     h += "    data[0] = 0;\n"
     h += "    return data;\n"
@@ -14695,7 +15302,7 @@ action get_c_runtime_header():
     h += "                items = l->items;\n"
     h += "                home->offset += (cap - l->cap) * sizeof(KzValue);\n"
     h += "            } else {\n"
-    h += "                items = (KzValue*)kz_alloc(cap * sizeof(KzValue));\n"
+    h += "                items = (KzValue*)kz_list_alloc_like(l, cap * sizeof(KzValue));\n"
     h += "                if (l->len) memcpy(items, l->items, l->len * sizeof(KzValue));\n"
     h += "            }\n"
     h += "            l->items = items;\n"
@@ -14759,11 +15366,11 @@ action get_c_runtime_header():
     h += "    int (*step)(kz_fiber*);\n"
     h += "    KzValue* slots;\n"
     h += "    size_t slot_count;\n"
-    h += "    long* guards;\n"
+    h += "    int64_t* guards;\n"
     h += "    size_t guard_count;\n"
     h += "    KzValue args;\n"
     h += "    KzValue ret;\n"
-    h += "    long fuel;\n"
+    h += "    int64_t fuel;\n"
     h += "    int pc;\n"
     h += "    int done;\n"
     h += "    int cancelled;\n"
@@ -14774,12 +15381,12 @@ action get_c_runtime_header():
     h += "KZ_GLOBAL kz_fiber* kz_tasks_tail;\n"
     h += "KZ_GLOBAL kz_fiber* kz_rr_cursor;\n"
     h += "KZ_GLOBAL kz_fiber* kz_current;\n"
-    h += "KZ_GLOBAL long kz_switch_count;\n"
+    h += "KZ_GLOBAL int64_t kz_switch_count;\n"
     h += "\n"
-    h += "KZ_MAYBE_UNUSED static long kz_env_num(const char* name, long dflt) {\n"
+    h += "KZ_MAYBE_UNUSED static int64_t kz_env_num(const char* name, int64_t dflt) {\n"
     h += "    const char* env = getenv(name);\n"
     h += "    if (env == NULL || env[0] == '\\0') return dflt;\n"
-    h += "    long v = strtol(env, NULL, 10);\n"
+    h += "    int64_t v = kz_parse_i64(env);\n"
     h += "    if (v <= 0) return dflt;\n"
     h += "    return v;\n"
     h += "}\n"
@@ -14789,15 +15396,15 @@ action get_c_runtime_header():
     h += "    KZ_EXIT(70);\n"
     h += "}\n"
     h += "\n"
-    h += "KZ_GLOBAL long kz_tasks_declared;   /* the module's tasks bounded */\n"
-    h += "KZ_MAYBE_UNUSED static long kz_task_ceiling(void) {\n"
-    h += "    long v = kz_tasks_declared;\n"
+    h += "KZ_GLOBAL int64_t kz_tasks_declared;   /* the module's tasks bounded */\n"
+    h += "KZ_MAYBE_UNUSED static int64_t kz_task_ceiling(void) {\n"
+    h += "    int64_t v = kz_tasks_declared;\n"
     h += "    if (v <= 0) v = kz_env_num(\"KAZE_MAX_TASKS\", KZ_TASKS_DEFAULT);\n"
     h += "    return v > 256 ? 256 : v;\n"
     h += "}\n"
     h += "\n"
-    h += "KZ_MAYBE_UNUSED static long kz_live_tasks(void) {\n"
-    h += "    long n = 0;\n"
+    h += "KZ_MAYBE_UNUSED static int64_t kz_live_tasks(void) {\n"
+    h += "    int64_t n = 0;\n"
     h += "    kz_fiber* f;\n"
     h += "    for (f = kz_tasks_head; f != NULL; f = f->next)\n"
     h += "        if (!f->done && !f->cancelled) n += 1;\n"
@@ -14808,7 +15415,7 @@ action get_c_runtime_header():
     h += "    KzValue v; v.kind = KZ_VAL_FIBER; v.as.ptr = (void*)f; return v;\n"
     h += "}\n"
     h += "\n"
-    h += "KZ_MAYBE_UNUSED static KzValue kz_fiber_spawn(int (*step)(kz_fiber*), KzValue args, size_t slot_count, size_t guard_count, const char* name, long declared_fuel) {\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_fiber_spawn(int (*step)(kz_fiber*), KzValue args, size_t slot_count, size_t guard_count, const char* name, int64_t declared_fuel) {\n"
     h += "    kz_fiber* f;\n"
     h += "    size_t i;\n"
     h += "    if (kz_live_tasks() >= kz_task_ceiling())\n"
@@ -14821,7 +15428,7 @@ action get_c_runtime_header():
     h += "    f->slots = (KzValue*)kz_alloc(sizeof(KzValue) * (slot_count ? slot_count : 1));\n"
     h += "    for (i = 0; i < slot_count; i++) f->slots[i] = kz_nil();\n"
     h += "    f->guard_count = guard_count;\n"
-    h += "    f->guards = (long*)kz_alloc(sizeof(long) * (guard_count ? guard_count : 1));\n"
+    h += "    f->guards = (int64_t*)kz_alloc(sizeof(int64_t) * (guard_count ? guard_count : 1));\n"
     h += "    for (i = 0; i < guard_count; i++) f->guards[i] = 0;\n"
     h += "    f->args = args;\n"
     h += "    if (args.kind == KZ_VAL_LIST && args.as.list != NULL) {\n"
@@ -14834,7 +15441,7 @@ action get_c_runtime_header():
     h += "    if (kz_current != NULL) {\n"
     h += "        /* A child spends from the parent's budget, never more than half of\n"
     h += "         * it, so a spawn cannot starve the spawner. */\n"
-    h += "        long share = kz_current->fuel / 2;\n"
+    h += "        int64_t share = kz_current->fuel / 2;\n"
     h += "        if (share < 1) share = 1;\n"
     h += "        if (f->fuel > share) f->fuel = share;\n"
     h += "        kz_current->fuel -= f->fuel;\n"
@@ -14905,7 +15512,7 @@ action get_c_runtime_header():
     h += "    f->cancelled = 1;\n"
     h += "}\n"
     h += "\n"
-    h += "KZ_MAYBE_UNUSED static KzValue kz_fiber_run_root(int (*step)(kz_fiber*), size_t slot_count, size_t guard_count, long declared_fuel) {\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_fiber_run_root(int (*step)(kz_fiber*), size_t slot_count, size_t guard_count, int64_t declared_fuel) {\n"
     h += "    KzValue v = kz_fiber_spawn(step, kz_nil(), slot_count, guard_count, \"main\", declared_fuel);\n"
     h += "    return kz_fiber_join(v);\n"
     h += "}\n"
@@ -14951,7 +15558,7 @@ action get_c_runtime_header():
     h += "KZ_MAYBE_UNUSED static void kz_print_switch_stats(void) {\n"
     h += "    const char* env = getenv(\"KAZE_SWITCH_STATS\");\n"
     h += "    if (env == NULL || env[0] == 0 || env[0] == 48) return;\n"
-    h += "    fprintf(stderr, \"kaze-switch: %ld task switches\\n\", kz_switch_count);\n"
+    h += "    fprintf(stderr, \"kaze-switch: %lld task switches\\n\", (long long)kz_switch_count);\n"
     h += "}\n"
     h += "\n"
     h += "/* Make room for `need` items. A list may start with no buffer at all, so every\n"
@@ -14970,7 +15577,7 @@ action get_c_runtime_header():
     h += "        l->cap = cap;\n"
     h += "        return;\n"
     h += "    }\n"
-    h += "    KzValue* items = (KzValue*)kz_alloc(cap * sizeof(KzValue));\n"
+    h += "    KzValue* items = (KzValue*)kz_list_alloc_like(l, cap * sizeof(KzValue));\n"
     h += "    if (l->len) memcpy(items, l->items, l->len * sizeof(KzValue));\n"
     h += "    l->items = items;\n"
     h += "    l->cap = cap;\n"
@@ -15036,7 +15643,7 @@ action get_c_runtime_header():
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_list_shuffle(KzValue xs, KzValue seedv) {\n"
     h += "    KzValue out;\n"
     h += "    size_t n, k;\n"
-    h += "    long long s, m;\n"
+    h += "    int64_t s, m;\n"
     h += "    if (xs.kind != KZ_VAL_LIST || xs.as.list == NULL) return xs;\n"
     h += "    n = xs.as.list->len;\n"
     h += "    out = kz_list_from(n, xs.as.list->items);\n"
@@ -15044,7 +15651,7 @@ action get_c_runtime_header():
     h += "    if (seedv.kind != KZ_VAL_NUM || seedv.as.number != seedv.as.number) {\n"
     h += "        s = 1;\n"
     h += "    } else {\n"
-    h += "        s = (long long)floor(seedv.as.number);\n"
+    h += "        s = (int64_t)floor(seedv.as.number);\n"
     h += "        m = 2147483646LL;\n"
     h += "        s %= m;\n"
     h += "        if (s < 0) s = -s;\n"
@@ -15088,6 +15695,14 @@ action get_c_runtime_header():
     h += "        if (r->keys[i] == field || (field && strcmp(r->keys[i], field) == 0)) return r->values[i];\n"
     h += "    }\n"
     h += "    return kz_nil();\n"
+    h += "}\n\n"
+    h += "KZ_MAYBE_UNUSED static KzValue kz_try_error_record(void) {\n"
+    h += "    static const char* keys[3] = { \"code\", \"message\", \"line\" };\n"
+    h += "    KzValue vals[3];\n"
+    h += "    vals[0] = kz_str(kz_str_alloc_copy(kz_last_err_code));\n"
+    h += "    vals[1] = kz_str(kz_str_alloc_copy(kz_last_err_msg));\n"
+    h += "    vals[2] = kz_num((double)kz_last_err_line);\n"
+    h += "    return kz_record_create(\"Error\", 3, keys, vals);\n"
     h += "}\n\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_add_at(const char* kz_site, KzValue a, KzValue b) {\n"
     h += "    if (a.kind == KZ_VAL_NUM && b.kind == KZ_VAL_NUM) return kz_num(a.as.number + b.as.number);\n"
@@ -15327,8 +15942,8 @@ action get_c_runtime_header():
     h += " * intermediate makes the whole language agree across targets, keeps the mask in\n"
     h += " * every hash and CRC correct, and costs nothing on a 64-bit host. A shift count\n"
     h += " * is masked to 0..63 so no shift is undefined. Right shift is logical. */\n"
-    h += "KZ_MAYBE_UNUSED static inline long long kz_bits_i64(KzValue v) { return (long long)((v.kind == KZ_VAL_NUM) ? v.as.number : 0.0); }\n"
-    h += "KZ_MAYBE_UNUSED static inline unsigned long long kz_bits_u64(KzValue v) { return (unsigned long long)((v.kind == KZ_VAL_NUM) ? v.as.number : 0.0); }\n"
+    h += "KZ_MAYBE_UNUSED static inline int64_t kz_bits_i64(KzValue v) { return (int64_t)((v.kind == KZ_VAL_NUM) ? v.as.number : 0.0); }\n"
+    h += "KZ_MAYBE_UNUSED static inline uint64_t kz_bits_u64(KzValue v) { return (uint64_t)((v.kind == KZ_VAL_NUM) ? v.as.number : 0.0); }\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_band(KzValue a, KzValue b) {\n"
     h += "    return kz_num((kaze_float_t)(kz_bits_i64(a) & kz_bits_i64(b)));\n"
     h += "}\n"
@@ -15339,11 +15954,11 @@ action get_c_runtime_header():
     h += "    return kz_num((kaze_float_t)(kz_bits_i64(a) ^ kz_bits_i64(b)));\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_shl(KzValue a, KzValue b) {\n"
-    h += "    long long n = kz_bits_i64(b) & 63;\n"
+    h += "    int64_t n = kz_bits_i64(b) & 63;\n"
     h += "    return kz_num((kaze_float_t)(kz_bits_i64(a) << n));\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_shr(KzValue a, KzValue b) {\n"
-    h += "    long long n = kz_bits_i64(b) & 63;\n"
+    h += "    int64_t n = kz_bits_i64(b) & 63;\n"
     h += "    return kz_num((kaze_float_t)(kz_bits_u64(a) >> n));\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_sub(KzValue a, KzValue b) {\n"
@@ -15517,7 +16132,7 @@ action get_c_runtime_header():
     h += "    FILE* f = fopen(path_or_str, \"rb\");\n"
     h += "    if (!f) return kz_str(path_or_str);\n"
     h += "    snprintf(kz_source_path_buf, sizeof kz_source_path_buf, \"%s\", path_or_str);\n"
-    h += "    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);\n"
+    h += "    fseek(f, 0, SEEK_END); int64_t sz = (int64_t)ftell(f); fseek(f, 0, SEEK_SET);\n"
     h += "    if (sz < 0) { fclose(f); return kz_str(path_or_str); }\n"
     h += "    char* buf = (char*)kz_alloc((size_t)sz + 1);\n"
     h += "    if (!buf) { fclose(f); return kz_str(path_or_str); }\n"
@@ -15529,7 +16144,7 @@ action get_c_runtime_header():
     h += "    if (p.kind != KZ_VAL_STR || !p.as.str.data) return kz_str(\"\");\n"
     h += "    FILE* f = fopen(p.as.str.data, \"rb\");\n"
     h += "    if (!f) return kz_str(\"\");\n"
-    h += "    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);\n"
+    h += "    fseek(f, 0, SEEK_END); int64_t sz = (int64_t)ftell(f); fseek(f, 0, SEEK_SET);\n"
     h += "    if (sz < 0) { fclose(f); return kz_str(\"\"); }\n"
     h += "    char* buf = (char*)kz_alloc((size_t)sz + 1);\n"
     h += "    if (!buf) { fclose(f); return kz_str(\"\"); }\n"
@@ -15737,8 +16352,8 @@ action get_c_runtime_header():
     h += "KZ_MAYBE_UNUSED static inline double kz_str_view_byte(kz_str_view_t v, size_t i) {\n"
     h += "    return (i < v.len) ? (double)(unsigned char)v.ptr[i] : 0.0;\n"
     h += "}\n"
-    h += "KZ_MAYBE_UNUSED static inline long long kz_str_view_byte_i(kz_str_view_t v, size_t i) {\n"
-    h += "    return (i < v.len) ? (long long)(unsigned char)v.ptr[i] : 0LL;\n"
+    h += "KZ_MAYBE_UNUSED static inline int64_t kz_str_view_byte_i(kz_str_view_t v, size_t i) {\n"
+    h += "    return (i < v.len) ? (int64_t)(unsigned char)v.ptr[i] : INT64_C(0);\n"
     h += "}\n"
     h += "/* Phase 17: allocation-free byte read and clocks. byte_at is total: it\n"
     h += " * returns 0 outside the value, so a scanner never allocates a one-character\n"
@@ -15891,26 +16506,79 @@ action get_c_runtime_header():
     h += "   only answers when KAZE_SITL names a vehicle. Without the define, or without\n"
     h += "   KAZE_SITL, every call still fails closed. */\n"
     h += "#if defined(KAZE_SITL_LINK)\n"
+    h += "/* The SITL link reports operational failures with a formatted stderr line\n"
+    h += "   and exit(70). Route those through the catchable-error door without\n"
+    h += "   editing the fragment: buffered lines that name one of the recoverable\n"
+    h += "   codes become kz_raise_catchable, everything else still fails closed. */\n"
+    h += "KZ_GLOBAL KZ_TLS char kz_sitl_code_buf[64];\n"
+    h += "KZ_GLOBAL KZ_TLS char kz_sitl_msg_buf[512];\n"
+    h += "KZ_GLOBAL KZ_TLS int kz_sitl_pending KZ_INIT(0);\n"
+    h += "KZ_MAYBE_UNUSED static int kz_sitl_fprintf(FILE* stream, const char* fmt, ...) {\n"
+    h += "    char buf[1024];\n"
+    h += "    va_list ap;\n"
+    h += "    va_start(ap, fmt);\n"
+    h += "    vsnprintf(buf, sizeof buf, fmt, ap);\n"
+    h += "    va_end(ap);\n"
+    h += "    if (stream == stderr) {\n"
+    h += "        char* colon = strchr(buf, ':');\n"
+    h += "        if (colon != NULL) {\n"
+    h += "            size_t clen = (size_t)(colon - buf);\n"
+    h += "            if (clen > 0 && clen < sizeof kz_sitl_code_buf) {\n"
+    h += "                memcpy(kz_sitl_code_buf, buf, clen);\n"
+    h += "                kz_sitl_code_buf[clen] = 0;\n"
+    h += "                if (kz_error_is_catchable(kz_sitl_code_buf)) {\n"
+    h += "                    const char* msg = colon + 1;\n"
+    h += "                    size_t mlen;\n"
+    h += "                    if (*msg == ' ') msg++;\n"
+    h += "                    mlen = strlen(msg);\n"
+    h += "                    while (mlen > 0 && (msg[mlen - 1] == '\\n' || msg[mlen - 1] == '\\r')) mlen--;\n"
+    h += "                    if (mlen >= sizeof kz_sitl_msg_buf) mlen = sizeof kz_sitl_msg_buf - 1;\n"
+    h += "                    memcpy(kz_sitl_msg_buf, msg, mlen);\n"
+    h += "                    kz_sitl_msg_buf[mlen] = 0;\n"
+    h += "                    kz_sitl_pending = 1;\n"
+    h += "                    return (int)strlen(buf);\n"
+    h += "                }\n"
+    h += "            }\n"
+    h += "        }\n"
+    h += "    }\n"
+    h += "    fputs(buf, stream);\n"
+    h += "    return (int)strlen(buf);\n"
+    h += "}\n"
+    h += "KZ_MAYBE_UNUSED static void kz_sitl_exit(int code) {\n"
+    h += "    if (code == 70 && kz_sitl_pending) {\n"
+    h += "        kz_sitl_pending = 0;\n"
+    h += "        kz_raise_catchable(kz_sitl_code_buf, kz_sitl_msg_buf, kz_cap_call_line);\n"
+    h += "        return;\n"
+    h += "    }\n"
+    h += "    exit(code);\n"
+    h += "}\n"
+    h += "#define fprintf(...) kz_sitl_fprintf(__VA_ARGS__)\n"
+    h += "#define exit(code) kz_sitl_exit(code)\n"
     h += "#include \"kaze_sitl_client.c\"\n"
+    h += "#undef fprintf\n"
+    h += "#undef exit\n"
     h += "#else\n"
     h += "KZ_MAYBE_UNUSED static inline int kz_sitl_enabled(void) { return 0; }\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_sitl_call(const char* r, const char* o, int n, KzValue* a) { (void)r; (void)o; (void)n; (void)a; return kz_nil(); }\n"
     h += "KZ_MAYBE_UNUSED static inline KzValue kz_sitl_field(const char* f, const char* g) { (void)f; (void)g; return kz_nil(); }\n"
     h += "#endif\n\n"
-    h += "KZ_MAYBE_UNUSED static inline KzValue kz_cap_get(const char* family, const char* field) {\n"
+    h += "KZ_MAYBE_UNUSED static inline KzValue kz_cap_get(const char* family, const char* field, int64_t line) {\n"
+    h += "    kz_cap_call_line = line;\n"
     h += "    if (kz_sitl_enabled() == 1) return kz_sitl_field(family, field);\n"
     h += "    fprintf(stderr, \"E_CAP_MISSING: the native emitter has no host for %s.%s\\n\", family, field);\n"
     h += "    KZ_EXIT(70);\n"
     h += "    return kz_nil();\n"
     h += "}\n\n"
-    h += "KZ_MAYBE_UNUSED static inline KzValue kz_cap_call(const char* recv, const char* op, int n, KzValue* args) {\n"
+    h += "KZ_MAYBE_UNUSED static inline KzValue kz_cap_call(const char* recv, const char* op, int n, KzValue* args, int64_t line) {\n"
+    h += "    kz_cap_call_line = line;\n"
     h += "    if (kz_sitl_enabled() == 1) return kz_sitl_call(recv, op, n, args);\n"
-    h += "    (void)n; (void)args;\n"
+    h += "    (void)n; (void)args; (void)line;\n"
     h += "    fprintf(stderr, \"E_CAP_MISSING: the native emitter has no host for %s.%s\\n\", recv, op);\n"
     h += "    KZ_EXIT(70);\n"
     h += "    return kz_nil();\n"
     h += "}\n"
     h += "KZ_MAYBE_UNUSED static inline void kz_builtin_alert(KzValue msg) { fprintf(stderr, \"[alert] %s\\n\", kz_to_string(msg)); }\n"
+    h += region_header_c()
     return h
 
 action sanitize_c_id(name):
@@ -15932,6 +16600,8 @@ action escape_c_str(s):
             res += "\\n"
         elif c == "\t":
             res += "\\t"
+        elif c == character(13):
+            res += "\\r"
         else:
             res += c
         i += 1
@@ -16162,7 +16832,7 @@ action emit_c_call(node: AstNode):
             arr = ("(KzValue[]){ " + arg_str + " }")
         if head == "swarm":
             return ("kz_swarm_call(" + escape_c_str(tail) + ", " + cnt + ", " + arr + ")")
-        return ("kz_cap_call(" + escape_c_str(head) + ", " + escape_c_str(tail) + ", " + cnt + ", " + arr + ")")
+        return ("kz_cap_call(" + escape_c_str(head) + ", " + escape_c_str(tail) + ", " + cnt + ", " + arr + ", (int64_t)_kz_fn_line)")
     # 3. Phase 13: a bounded channel, and a task handle join.
     if name == "channel":
         return ("kz_chan_new(" + nth_arg(args, 0) + ")")
@@ -16805,7 +17475,7 @@ action emit_c_expr(node: AstNode):
         return ("kz_bool(" + (node).val_str + ")")
     if k == "TELEMETRY":
         # A bare telemetry word that no declaration shadows: a capability read.
-        return ("kz_cap_get(" + escape_c_str((node).val_str) + ", " + escape_c_str((node).name) + ")")
+        return ("kz_cap_get(" + escape_c_str((node).val_str) + ", " + escape_c_str((node).name) + ", (int64_t)_kz_fn_line)")
     if k == "IDENT":
         # A declared name: parameter, local, or record field. Telemetry words that
         # no declaration shadows were already rewritten to TELEMETRY above.
@@ -16861,9 +17531,87 @@ record EmitFx:
     fiber: num
     slots: list
     guards: list
+    # C variable holding the try depth at function/step entry. A return inside
+    # a try block restores it so the jmp_buf frame cannot outlive the scope.
+    try_base: text
+    # C variable holding the try depth at the nearest enclosing loop's entry:
+    # break/continue restore it instead of the function's entry depth.
+    loop_try: text
+    # C variable holding the saved recursion depth for an instrumented routine.
+    saved_depth: text
+    # 1 when the routine contains a try block and its KzValue locals must be
+    # volatile to survive a longjmp back into the handler.
+    tvol: num
+    # 1 when the routine runs its temporaries in a per-call region arena and
+    # copies the returned value back to the caller's arena at every return.
+    region: num
+    # 1 when this program can observe an error line (it has a try block, a
+    # telemetry read, or a capability call), so loops keep _kz_fn_line current.
+    line: num
 
 action fx_plain():
-    return EmitFx(fiber: 0, slots: [], guards: [])
+    return EmitFx(fiber: 0, slots: [], guards: [], try_base: "", loop_try: "", saved_depth: "", tvol: 0, region: 0, line: 0)
+
+action fx_with_loop(fx: EmitFx, loop_try: text) -> EmitFx:
+    ensure (result).loop_try == loop_try
+    return EmitFx(fiber: (fx).fiber, slots: (fx).slots, guards: (fx).guards, try_base: (fx).try_base, loop_try: loop_try, saved_depth: (fx).saved_depth, tvol: (fx).tvol, region: (fx).region, line: (fx).line)
+
+action fx_cleanup(fx: EmitFx) -> text:
+    let out = ""
+    if (fx).try_base != "":
+        out = (out + "kz_try_depth = " + (fx).try_base + "; ")
+    if (fx).saved_depth != "":
+        out = (out + "kz_call_depth = " + (fx).saved_depth + "; ")
+    return out
+
+action fx_loop_cleanup(fx: EmitFx) -> text:
+    if (fx).loop_try != "":
+        return ("kz_try_depth = " + (fx).loop_try + "; ")
+    return ""
+
+action has_try_node(n: AstNode, depth) -> num:
+    recursion bounded 64
+    if depth > 60:
+        return 0
+    if (n).kind == "TRY":
+        return 1
+    for c in (n).children:
+        if has_try_node(c, (depth + 1)) == 1:
+            return 1
+    return 0
+
+# Does any node in this program observe the line number? Only try handlers and
+# capability/telemetry reads do, so pure programs do not pay to keep a line
+# variable current on every loop iteration.
+action node_tracks_line(n: AstNode) -> num:
+    recursion bounded 256
+    if ((n).kind == "TRY") or ((n).kind == "TELEMETRY"):
+        return 1
+    if ((n).kind == "CALL") and (c_has_dot((n).name) == 1):
+        return 1
+    for c in (n).children:
+        if node_tracks_line(c) == 1:
+            return 1
+    return 0
+
+action program_tracks_line(items) -> num:
+    recursion bounded 64
+    for item in items:
+        if node_tracks_line(item) == 1:
+            return 1
+    return 0
+
+action cg_recursion_bound(item: AstNode) -> num:
+    let contracts = child_at(item, 1)
+    let i = 0
+    let len = len((contracts).children)
+    let out = 0
+    while i < len bounded 1000:
+        let c = child_at(contracts, i)
+        if (c).kind == "RECURSION_BOUND":
+            out = text_to_num((c).val_str)
+        i += 1
+    return out
 
 action slot_of(slots, name) -> num:
     let i = 0
@@ -16894,6 +17642,8 @@ action collect_bindings(n: AstNode, out, depth) -> list:
             nm = (n).name
         if (n).kind == "SPAWN":
             nm = (n).val_str
+        if (n).kind == "TRY":
+            nm = (n).name
         if (nm != "") and (slot_of(acc, nm) < 0):
             acc += [nm]
         for c in (n).children:
@@ -16912,6 +17662,8 @@ action collect_guards(n: AstNode, out, depth) -> list:
             # like a while guard.
             acc += [("_kz_rep" + (n).line)]
             acc += [("_kz_rep" + (n).line + "_end")]
+        if ((n).kind == "WHILE") or ((n).kind == "REPEAT") or ((n).kind == "FOR_EACH") or ((n).kind == "PARALLEL_FOR"):
+            acc += [("_kz_ltry_l" + (n).line)]
         for c in (n).children:
             acc = collect_guards(c, acc, (depth + 1))
     return acc
@@ -16932,9 +17684,12 @@ action fx_restore(fx: EmitFx, ind) -> text:
     if (fx).fiber == 0:
         return out
     for nm in (fx).slots:
-        out = (out + ind + "KzValue " + sanitize_c_id(nm) + " = _kz_task->slots[" + slot_of((fx).slots, nm) + "];\n")
+        if (fx).tvol == 1:
+            out = (out + ind + "volatile KzValue " + sanitize_c_id(nm) + " = _kz_task->slots[" + slot_of((fx).slots, nm) + "];\n")
+        else:
+            out = (out + ind + "KzValue " + sanitize_c_id(nm) + " = _kz_task->slots[" + slot_of((fx).slots, nm) + "];\n")
     for g in (fx).guards:
-        out = (out + ind + "long " + g + " = _kz_task->guards[" + guard_of((fx).guards, g) + "];\n")
+        out = (out + ind + "int64_t " + g + " = _kz_task->guards[" + guard_of((fx).guards, g) + "];\n")
     return out
 
 # Spill them back before handing the task to the scheduler.
@@ -16965,19 +17720,46 @@ action emit_c_stmt_inner(stmt: AstNode, ind, fx: EmitFx):
     if k == "LET":
         if (fx).fiber == 1:
             return (ind + sanitize_c_id((stmt).name) + " = " + emit_c_expr(child_at(stmt, 0)) + ";\n")
+        if (fx).tvol == 1:
+            return (ind + "volatile KzValue " + sanitize_c_id((stmt).name) + " = " + emit_c_expr(child_at(stmt, 0)) + ";\n")
         return (ind + "KzValue " + sanitize_c_id((stmt).name) + " = " + emit_c_expr(child_at(stmt, 0)) + ";\n")
     if k == "SET":
         return (ind + sanitize_c_id((stmt).name) + " = " + emit_c_expr(child_at(stmt, 0)) + ";\n")
     if k == "RETURN":
+        let clean = fx_cleanup(fx)
         if (fx).fiber == 1:
+            let out = ""
             if len((stmt).children) > 0:
-                return (ind + "_kz_task->ret = " + emit_c_expr(child_at(stmt, 0)) + "; return 0;\n")
-            return (ind + "_kz_task->ret = kz_nil(); return 0;\n")
+                out = (ind + "_kz_task->ret = " + emit_c_expr(child_at(stmt, 0)) + ";\n")
+            else:
+                out = (ind + "_kz_task->ret = kz_nil();\n")
+            if clean != "":
+                out = (out + ind + clean + "\n")
+            return (out + ind + "return 0;\n")
+        if (fx).region == 1:
+            let val = "kz_nil()"
+            if len((stmt).children) > 0:
+                val = emit_c_expr(child_at(stmt, 0))
+            let out = (ind + "{\n")
+            out = (out + ind + "    KzValue _kz_ret = " + val + ";\n")
+            if clean != "":
+                out = (out + ind + "    " + clean + "\n")
+            out = (out + ind + "    return kz_region_finish(_kz_region_on, _kz_ret);\n")
+            return (out + ind + "}\n")
+        if clean == "":
+            if len((stmt).children) > 0:
+                return (ind + "return " + emit_c_expr(child_at(stmt, 0)) + ";\n")
+            return (ind + "return kz_nil();\n")
         if len((stmt).children) > 0:
-            return (ind + "return " + emit_c_expr(child_at(stmt, 0)) + ";\n")
-        return (ind + "return kz_nil();\n")
+            let out = (ind + "{\n")
+            out = (out + ind + "    KzValue _kz_ret = " + emit_c_expr(child_at(stmt, 0)) + ";\n")
+            out = (out + ind + "    " + clean + "\n")
+            out = (out + ind + "    return _kz_ret;\n")
+            return (out + ind + "}\n")
+        return (ind + "{ " + clean + "return kz_nil(); }\n")
     if k == "RETURN_CHECKED":
         # A return site in a routine with ensures clauses: bind, check, return.
+        let clean = fx_cleanup(fx)
         let out = (ind + "KzValue _kz_ret = " + emit_c_expr(child_at(stmt, 0)) + ";\n")
         let i = 1
         while i < len((stmt).children) bounded 32:
@@ -16986,8 +17768,12 @@ action emit_c_stmt_inner(stmt: AstNode, ind, fx: EmitFx):
             out = (out + ind + "    KZ_EXIT(70);\n")
             out = (out + ind + "}\n")
             i += 1
+        if clean != "":
+            out = (out + ind + clean + "\n")
         if (fx).fiber == 1:
             out = (out + ind + "_kz_task->ret = _kz_ret; return 0;\n")
+        elif (fx).region == 1:
+            out = (out + ind + "return kz_region_finish(_kz_region_on, _kz_ret);\n")
         else:
             out = (out + ind + "return _kz_ret;\n")
         return out
@@ -17009,38 +17795,60 @@ action emit_c_stmt_inner(stmt: AstNode, ind, fx: EmitFx):
     if k == "GUARD":
         if len((stmt).children) > 1:
             let exit_stmt = child_at(stmt, 1)
-            let action = "break;"
+            let clean = fx_cleanup(fx)
+            let lclean = fx_loop_cleanup(fx)
+            let action = (lclean + "break;")
             if (exit_stmt).kind == "RETURN":
                 if (fx).fiber == 1:
-                    action = "_kz_task->ret = kz_nil(); return 0;"
                     if len((exit_stmt).children) > 0:
-                        action = ("_kz_task->ret = " + emit_c_expr(child_at(exit_stmt, 0)) + "; return 0;")
+                        action = ("_kz_task->ret = " + emit_c_expr(child_at(exit_stmt, 0)) + "; " + clean + "return 0;")
+                    else:
+                        action = ("_kz_task->ret = kz_nil(); " + clean + "return 0;")
+                elif (fx).region == 1:
+                    if len((exit_stmt).children) > 0:
+                        action = ("{ KzValue _kz_gv = " + emit_c_expr(child_at(exit_stmt, 0)) + "; " + clean + "return kz_region_finish(_kz_region_on, _kz_gv); }")
+                    else:
+                        action = ("{ " + clean + "return kz_region_finish(_kz_region_on, kz_nil()); }")
+                elif len((exit_stmt).children) > 0:
+                    action = ("{ KzValue _kz_gv = " + emit_c_expr(child_at(exit_stmt, 0)) + "; " + clean + "return _kz_gv; }")
                 else:
-                    action = "return kz_nil();"
-                    if len((exit_stmt).children) > 0:
-                        action = ("return " + emit_c_expr(child_at(exit_stmt, 0)) + ";")
+                    action = ("{ " + clean + "return kz_nil(); }")
             if (exit_stmt).kind == "CONTINUE":
-                action = "continue;"
+                action = (lclean + "continue;")
+            if (exit_stmt).kind == "BREAK":
+                action = (lclean + "break;")
             return (ind + "if (!kz_is_truthy(" + emit_c_expr(child_at(stmt, 0)) + ")) { " + action + " }\n")
         if (fx).fiber == 1:
             return (ind + "if (!kz_is_truthy(" + emit_c_expr(child_at(stmt, 0)) + ")) { fprintf(stderr, \"E_KAZE_GUARD: the invariant at line " + (stmt).line + " is false\\n\"); KZ_EXIT(70); }\n")
         return (ind + "if (!kz_is_truthy(" + emit_c_expr(child_at(stmt, 0)) + ")) { fprintf(stderr, \"E_KAZE_GUARD: the invariant at line " + (stmt).line + " is false\\n\"); KZ_EXIT(70); }\n")
     if k == "BREAK":
-        return (ind + "break;\n")
+        return (ind + fx_loop_cleanup(fx) + "break;\n")
     if k == "CONTINUE":
-        return (ind + "continue;\n")
+        return (ind + fx_loop_cleanup(fx) + "continue;\n")
     if k == "REPEAT":
         let loop_id = ("_kz_rep" + (stmt).line)
+        let loop_try = ""
+        if (fx).line == 1:
+            loop_try = ("_kz_ltry_l" + (stmt).line)
+        let lfx = fx_with_loop(fx, loop_try)
         let out = ""
         if (fx).fiber == 1:
             # Do not redeclare the counter: fx_restore already declared it and
             # filled it from the frame. Only entering at the loop head resets it.
-            out = (ind + loop_id + "_end = (long long)kz_to_num(" + emit_c_expr(child_at(stmt, 0)) + ");\n")
+            if loop_try != "":
+                out = (ind + loop_try + " = kz_try_depth;\n")
+            out += (ind + loop_id + "_end = (int64_t)kz_to_num(" + emit_c_expr(child_at(stmt, 0)) + ");\n")
             out += (ind + "for (" + loop_id + " = 0; " + loop_id + " < " + loop_id + "_end; " + loop_id + "++) {\n")
+            if (fx).line == 1:
+                out += (ind + "    _kz_fn_line = " + (stmt).line + "LL;\n")
         else:
-            out = (ind + "for (long long " + loop_id + " = 0, " + loop_id + "_end = (long long)kz_to_num(" + emit_c_expr(child_at(stmt, 0)) + "); " + loop_id + " < " + loop_id + "_end; " + loop_id + "++) {\n")
+            if loop_try != "":
+                out = (ind + "int64_t " + loop_try + " = kz_try_depth; (void)" + loop_try + ";\n")
+            out += (ind + "for (int64_t " + loop_id + " = 0, " + loop_id + "_end = (int64_t)kz_to_num(" + emit_c_expr(child_at(stmt, 0)) + "); " + loop_id + " < " + loop_id + "_end; " + loop_id + "++) {\n")
+            if (fx).line == 1:
+                out += (ind + "    _kz_fn_line = " + (stmt).line + "LL;\n")
         for s in (child_at(stmt, 1)).children:
-            out += emit_c_stmt(s, (ind + "    "), fx)
+            out += emit_c_stmt(s, (ind + "    "), lfx)
         out = (out + ind + "}\n")
         return out
     if k == "IF":
@@ -17062,43 +17870,71 @@ action emit_c_stmt_inner(stmt: AstNode, ind, fx: EmitFx):
         let body = child_at(stmt, 1)
         let bound = child_at(stmt, 2)
         let guard_id = ("_kz_loop_l" + (stmt).line)
+        let loop_try = ""
+        if (fx).line == 1:
+            loop_try = ("_kz_ltry_l" + (stmt).line)
+        let lfx = fx_with_loop(fx, loop_try)
+        let cond_c = ("kz_is_truthy(" + emit_c_expr(cond) + ")")
+        let cond_head = cond_c
+        if (fx).line == 1:
+            cond_head = ("(_kz_fn_line = " + (stmt).line + "LL, " + cond_c + ")")
         if (fx).fiber == 1:
-            let fout = (ind + "while (kz_is_truthy(" + emit_c_expr(cond) + ")) {\n")
+            let fout = ""
+            if loop_try != "":
+                fout = (ind + loop_try + " = kz_try_depth;\n")
+            fout += (ind + "while (" + cond_head + ") {\n")
             if ((bound).val_str == "") or ((bound).val_str == "?"):
                 fout = (fout + ind + "    /* no ceiling declared */\n")
             else:
-                fout = (fout + ind + "    if (" + guard_id + " >= " + (bound).val_str + "L) { fprintf(stderr, \"E_KAZE_LOOP_BOUND: loop exceeded its declared bound\\n\"); KZ_EXIT(70); }\n")
+                fout = (fout + ind + "    if (" + guard_id + " >= " + (bound).val_str + "LL) { fprintf(stderr, \"E_KAZE_LOOP_BOUND: loop exceeded its declared bound\\n\"); KZ_EXIT(70); }\n")
             fout = (fout + ind + "    " + guard_id + " = " + guard_id + " + 1;\n")
             for s in (body).children:
-                fout += emit_c_stmt(s, (ind + "    "), fx)
+                fout += emit_c_stmt(s, (ind + "    "), lfx)
             fout = (fout + ind + "}\n")
             return fout
-        let out = (ind + "{ long " + guard_id + " = 0;\n")
-        out = (out + ind + "    while (kz_is_truthy(" + emit_c_expr(cond) + ")) {\n")
+        let out = (ind + "{ int64_t " + guard_id + " = 0;\n")
+        if loop_try != "":
+            out = (out + ind + "    int64_t " + loop_try + " = kz_try_depth; (void)" + loop_try + ";\n")
+        out = (out + ind + "    while (" + cond_head + ") {\n")
         if ((bound).val_str == "") or ((bound).val_str == "?"):
             out = (out + ind + "        /* no ceiling declared */\n")
         else:
-            out = (out + ind + "        if (" + guard_id + " >= " + (bound).val_str + "L) { fprintf(stderr, \"E_KAZE_LOOP_BOUND: loop exceeded its declared bound\\n\"); KZ_EXIT(70); }\n")
+            out = (out + ind + "        if (" + guard_id + " >= " + (bound).val_str + "LL) { fprintf(stderr, \"E_KAZE_LOOP_BOUND: loop exceeded its declared bound\\n\"); KZ_EXIT(70); }\n")
         out = (out + ind + "        " + guard_id + " = " + guard_id + " + 1;\n")
         for s in (body).children:
-            out += emit_c_stmt(s, (ind + "        "), fx)
+            out += emit_c_stmt(s, (ind + "        "), lfx)
         out = (out + ind + "    }\n")
         out = (out + ind + "}\n")
         return out
     if (k == "FOR_EACH") or (k == "PARALLEL_FOR"):
         let list_e = child_at(stmt, 0)
         let body = child_at(stmt, 1)
+        let loop_try = ""
+        if (fx).line == 1:
+            loop_try = ("_kz_ltry_l" + (stmt).line)
+        let lfx = fx_with_loop(fx, loop_try)
         let out = (ind + "{\n")
+        if loop_try != "":
+            if (fx).fiber == 1:
+                out = (out + ind + "    " + loop_try + " = kz_try_depth;\n")
+            else:
+                out = (out + ind + "    int64_t " + loop_try + " = kz_try_depth; (void)" + loop_try + ";\n")
         out = (out + ind + "    KzValue _iter_target = " + emit_c_expr(list_e) + ";\n")
+        if (fx).line == 1:
+            out = (out + ind + "    _kz_fn_line = " + (stmt).line + "LL;\n")
         out = (out + ind + "    if (_iter_target.kind == KZ_VAL_LIST && _iter_target.as.list) {\n")
         out = (out + ind + "        size_t _len = _iter_target.as.list->len;\n")
         out = (out + ind + "        for (size_t _i = 0; _i < _len; _i++) {\n")
+        if (fx).line == 1:
+            out = (out + ind + "            _kz_fn_line = " + (stmt).line + "LL;\n")
         if (fx).fiber == 1:
             out = (out + ind + "            " + sanitize_c_id((stmt).name) + " = _iter_target.as.list->items[_i];\n")
+        elif (fx).tvol == 1:
+            out = (out + ind + "            volatile KzValue " + sanitize_c_id((stmt).name) + " = _iter_target.as.list->items[_i];\n")
         else:
             out = (out + ind + "            KzValue " + sanitize_c_id((stmt).name) + " = _iter_target.as.list->items[_i];\n")
         for s in (body).children:
-            out += emit_c_stmt(s, (ind + "            "), fx)
+            out += emit_c_stmt(s, (ind + "            "), lfx)
         out = (out + ind + "        }\n")
         out = (out + ind + "    } else if (_iter_target.kind == KZ_VAL_STR) {\n")
         out = (out + ind + "        /* Text is bytes with a length in this language, so a\n")
@@ -17106,34 +17942,56 @@ action emit_c_stmt_inner(stmt: AstNode, ind, fx: EmitFx):
         out = (out + ind + "           indexing the text does. */\n")
         out = (out + ind + "        size_t _len = _iter_target.as.str.len;\n")
         out = (out + ind + "        for (size_t _i = 0; _i < _len; _i++) {\n")
+        if (fx).line == 1:
+            out = (out + ind + "            _kz_fn_line = " + (stmt).line + "LL;\n")
         if (fx).fiber == 1:
             out = (out + ind + "            " + sanitize_c_id((stmt).name) + " = kz_index(_iter_target, kz_num((double)_i));\n")
+        elif (fx).tvol == 1:
+            out = (out + ind + "            volatile KzValue " + sanitize_c_id((stmt).name) + " = kz_index(_iter_target, kz_num((double)_i));\n")
         else:
             out = (out + ind + "            KzValue " + sanitize_c_id((stmt).name) + " = kz_index(_iter_target, kz_num((double)_i));\n")
         for s in (body).children:
-            out += emit_c_stmt(s, (ind + "            "), fx)
+            out += emit_c_stmt(s, (ind + "            "), lfx)
         out = (out + ind + "        }\n")
         out = (out + ind + "    }\n")
         out = (out + ind + "}\n")
         return out
-    # try: the recovery block runs only in the virtual machine today.
+    # try ... otherwise: a real setjmp frame makes operational failures
+    # recoverable here exactly as they are in the VM. The frame stack is static
+    # and TLS; the depth is restored on every normal exit and on return/break.
     if k == "TRY":
         let body = child_at(stmt, 0)
         let other = child_at(stmt, 1)
+        let v = ("_kz_try_l" + (stmt).line)
         let out = (ind + "{\n")
-        out = (out + ind + "    /* try block */\n")
+        out = (out + ind + "    volatile int64_t " + v + "_depth = kz_try_depth;\n")
+        out = (out + ind + "    volatile int64_t " + v + "_cdepth = kz_call_depth;\n")
+        out = (out + ind + "    if (kz_try_depth >= KZ_TRY_MAX) {\n")
+        out = (out + ind + "        fprintf(stderr, \"E_KAZE_STACK: more than 64 nested 'try' blocks\\n\");\n")
+        out = (out + ind + "        KZ_EXIT(70);\n")
+        if (fx).fiber == 1:
+            out = (out + ind + "        return 0;\n")
+        else:
+            out = (out + ind + "        return kz_nil();\n")
+        out = (out + ind + "    }\n")
+        out = (out + ind + "    kz_try_stack[" + v + "_depth].call_depth = " + v + "_cdepth;\n")
+        out = (out + ind + "    kz_try_depth = " + v + "_depth + 1;\n")
+        out = (out + ind + "    if (setjmp(kz_try_stack[" + v + "_depth].env) == 0) {\n")
         for s in (body).children:
+            out += emit_c_stmt(s, (ind + "        "), fx)
+        out = (out + ind + "        kz_try_depth = " + v + "_depth;\n")
+        out = (out + ind + "        goto " + v + "_end;\n")
+        out = (out + ind + "    }\n")
+        out = (out + ind + "    kz_try_depth = " + v + "_depth;\n")
+        out = (out + ind + "    kz_call_depth = " + v + "_cdepth;\n")
+        if (stmt).name != "":
+            if (fx).fiber == 1:
+                out = (out + ind + "    " + sanitize_c_id((stmt).name) + " = kz_try_error_record();\n")
+            else:
+                out = (out + ind + "    volatile KzValue " + sanitize_c_id((stmt).name) + " = kz_try_error_record(); (void)" + sanitize_c_id((stmt).name) + ";\n")
+        for s in (other).children:
             out += emit_c_stmt(s, (ind + "    "), fx)
-        if len((other).children) > 0:
-            out = (out + ind + "    if (0) {\n")
-            if (stmt).name != "":
-                if (fx).fiber == 1:
-                    out = (out + ind + "        " + sanitize_c_id((stmt).name) + " = kz_nil();\n")
-                else:
-                    out = (out + ind + "        KzValue " + sanitize_c_id((stmt).name) + " = kz_nil(); (void)" + sanitize_c_id((stmt).name) + ";\n")
-            for s in (other).children:
-                out += emit_c_stmt(s, (ind + "        "), fx)
-            out = (out + ind + "    }\n")
+        out = (out + ind + v + "_end: ;\n")
         out = (out + ind + "}\n")
         return out
     # ── phase 13: spawn / yield / join / cancel / send ─────────────────
@@ -17160,6 +18018,8 @@ action emit_c_stmt_inner(stmt: AstNode, ind, fx: EmitFx):
         if (fx).fiber == 0:
             return (ind + "/* yield outside a fiber: refused before this point */\n")
         let out = fx_spill(fx, ind)
+        if (fx).try_base != "":
+            out = (out + ind + "kz_try_depth = " + (fx).try_base + ";\n")
         out = (out + ind + "_kz_task->pc = " + (stmt).line + ";\n")
         out = (out + ind + "return 1;\n")
         out = (out + "kz_L" + (stmt).line + ": ;\n")
@@ -17183,6 +18043,19 @@ action param_list(params_node: AstNode):
         if first == 0:
             out += ", "
         out = (out + "KzValue " + sanitize_c_id((p).name))
+        first = 0
+    if first == 1:
+        return "void"
+    return out
+
+action param_list_vol(params_node: AstNode):
+    recursion bounded 200
+    let out = ""
+    let first = 1
+    for p in (params_node).children:
+        if first == 0:
+            out += ", "
+        out = (out + "volatile KzValue " + sanitize_c_id((p).name))
         first = 0
     if first == 1:
         return "void"
@@ -17269,26 +18142,52 @@ action emit_requires(item: AstNode) -> text:
             out += "    }\n"
     return out
 
-action emit_routine_named(item: AstNode, fname: text):
+action emit_routine_named(item: AstNode, fname: text, region: num, track_line: num):
     recursion bounded 200
     let id = sanitize_c_id((item).name)
     let params_node = child_at(item, 0)
     let body = child_at(item, 2)
+    let ht = 0
+    if track_line == 1:
+        ht = has_try_node(body, 0)
+    let bound = cg_recursion_bound(item)
+    let tb = ""
+    let sd = ""
+    if ht == 1:
+        tb = "_kz_try_entry"
+    if bound > 0:
+        sd = "_kz_saved_depth"
+    let fx = EmitFx(fiber: 0, slots: [], guards: [], try_base: tb, loop_try: "", saved_depth: sd, tvol: ht, region: region, line: track_line)
+    let plist = param_list(params_node)
+    if ht == 1:
+        plist = param_list_vol(params_node)
     let l_tag = ""
     if (item).line > 0:
         l_tag = ("#line " + (item).line + "\n")
-    let out = (l_tag + routine_storage(item) + "KzValue " + fname + "(" + param_list(params_node) + ") {\n")
+    let out = (l_tag + routine_storage(item) + "KzValue " + fname + "(" + plist + ") {\n")
+    if track_line == 1:
+        out = (out + "    volatile int64_t _kz_fn_line = " + (item).line + "LL; (void)_kz_fn_line;\n")
+    if region == 1:
+        out += "    int _kz_region_on = kz_region_enter();\n"
+    if bound > 0:
+        out += "    int64_t _kz_saved_depth = kz_call_depth;\n"
+        out = (out + "    kz_call_push(" + escape_c_str((item).name) + ", " + bound + "LL);\n")
+    if ht == 1:
+        out += "    int64_t _kz_try_entry = kz_try_depth;\n"
     for prm in (params_node).children:
         out = (out + "    (void)" + sanitize_c_id((prm).name) + ";   /* a routine need not use every parameter */\n")
     out += emit_requires(item)
     for s in (body).children:
-        out += emit_c_stmt(s, "    ", fx_plain())
-    out += "    return kz_nil();\n"
+        out += emit_c_stmt(s, "    ", fx)
+    let tail_val = "kz_nil()"
+    if region == 1:
+        tail_val = "kz_region_finish(_kz_region_on, kz_nil())"
+    out = (out + "    " + fx_cleanup(fx) + "return " + tail_val + ";\n")
     out += "}\n\n"
     return out
 
-action emit_routine(item: AstNode):
-    return emit_routine_named(item, ("kaze_fn_" + sanitize_c_id((item).name)))
+action emit_routine(item: AstNode, region: num, track_line: num):
+    return emit_routine_named(item, ("kaze_fn_" + sanitize_c_id((item).name)), region, track_line)
 
 # A fiber lowers to two symbols: a step function the scheduler calls once per
 # turn, and a tiny accessor carrying the fuel the routine declared.
@@ -17300,7 +18199,7 @@ action fiber_fuel(item: AstNode) -> text:
             out = (c).val_str
     return out
 
-action fiber_ctx(item: AstNode) -> EmitFx:
+action fiber_ctx(item: AstNode, track_line: num) -> EmitFx:
     let params = child_at(item, 0)
     let body = child_at(item, 2)
     let slots = []
@@ -17308,20 +18207,30 @@ action fiber_ctx(item: AstNode) -> EmitFx:
         slots += [(p).name]
     slots = collect_bindings(body, slots, 0)
     let guards = collect_guards(body, [], 0)
-    return EmitFx(fiber: 1, slots: slots, guards: guards)
+    let ht = 0
+    if track_line == 1:
+        ht = has_try_node(body, 0)
+    let tb = ""
+    if ht == 1:
+        tb = "_kz_try_entry"
+    return EmitFx(fiber: 1, slots: slots, guards: guards, try_base: tb, loop_try: "", saved_depth: "", tvol: ht, region: 0, line: track_line)
 
-action emit_fiber(item: AstNode):
+action emit_fiber(item: AstNode, track_line: num):
     recursion bounded 200
     let id = sanitize_c_id((item).name)
-    let fx = fiber_ctx(item)
+    let fx = fiber_ctx(item, track_line)
     let body = child_at(item, 2)
     let yields = collect_yield_lines(body, [], 0)
     let out = ("/* fiber '" + (item).name + "': one step per turn, resuming at a yield line */\n")
-    out = (out + fiber_storage(item) + "long kz_fuel_" + id + "(void) { return " + fiber_fuel(item) + "L; }\n")
+    out = (out + fiber_storage(item) + "int64_t kz_fuel_" + id + "(void) { return " + fiber_fuel(item) + "LL; }\n")
     out = (out + fiber_storage(item) + "size_t kz_slots_" + id + "(void) { return " + len((fx).slots) + "; }\n")
     out = (out + fiber_storage(item) + "size_t kz_guards_" + id + "(void) { return " + len((fx).guards) + "; }\n")
     out = (out + "KZ_MAYBE_UNUSED " + fiber_storage(item) + "int kz_step_" + id + "(kz_fiber* _kz_task) {\n")
     out += "    (void)_kz_task;\n"
+    if track_line == 1:
+        out += ("    volatile int64_t _kz_fn_line = " + (item).line + "LL; (void)_kz_fn_line;\n")
+    if (fx).try_base != "":
+        out += ("    int64_t " + (fx).try_base + " = kz_try_depth;\n")
     out += fx_restore(fx, "    ")
     out += emit_requires(item)
     out += "    switch (_kz_task->pc) {\n"
@@ -17331,21 +18240,32 @@ action emit_fiber(item: AstNode):
     out += "    }\n"
     for s in (body).children:
         out += emit_c_stmt(s, "    ", fx)
-    out += "    _kz_task->ret = kz_nil();\n"
+    out += ("    " + fx_cleanup(fx) + "_kz_task->ret = kz_nil();\n")
     out += "    return 0;\n"
     out += "}\n\n"
     return out
 
-action emit_hook(item: AstNode):
+action emit_hook(item: AstNode, track_line: num):
     recursion bounded 200
     let body = child_at(item, 1)
     let kind = "when"
     if (item).kind == "EVERY":
         kind = "every"
+    let ht = 0
+    if track_line == 1:
+        ht = has_try_node(body, 0)
+    let tb = ""
+    if ht == 1:
+        tb = "_kz_try_entry"
+    let fx = EmitFx(fiber: 0, slots: [], guards: [], try_base: tb, loop_try: "", saved_depth: "", tvol: ht, region: 0, line: track_line)
     let out = ("static KzValue kz_hook_" + kind + "_" + (item).line + "(void) {\n")
+    if track_line == 1:
+        out = (out + "    volatile int64_t _kz_fn_line = " + (item).line + "LL; (void)_kz_fn_line;\n")
+    if ht == 1:
+        out += "    int64_t _kz_try_entry = kz_try_depth;\n"
     for s in (body).children:
-        out += emit_c_stmt(s, "    ", fx_plain())
-    out += "    return kz_nil();\n"
+        out += emit_c_stmt(s, "    ", fx)
+    out += ("    " + fx_cleanup(fx) + "return kz_nil();\n")
     out += "}\n\n"
     return out
 
@@ -17353,28 +18273,33 @@ action emit_hook(item: AstNode):
 # interpreter drives them. The tick count comes from --ticks or KAZE_TICKS, and a
 # predicate that needs telemetry the binary cannot supply is false, not assumed
 # true, so hooks stay fail-closed.
-action emit_hook_driver(items):
+action emit_hook_driver(items, track_line: num):
     recursion bounded 200
     let preds = []
     let calls = []
     for item in items:
         if (item).kind == "WHEN":
             let cond = child_at(item, 0)
-            preds += [("        if (kz_is_truthy(" + emit_c_expr(cond) + ")) { kz_hook_when_" + (item).line + "(); }\n")]
+            if track_line == 1:
+                preds += [("        _kz_fn_line = " + (item).line + "LL; if (kz_is_truthy(" + emit_c_expr(cond) + ")) { kz_hook_when_" + (item).line + "(); }\n")]
+            else:
+                preds += [("        if (kz_is_truthy(" + emit_c_expr(cond) + ")) { kz_hook_when_" + (item).line + "(); }\n")]
         if (item).kind == "EVERY":
             calls += [("        kz_hook_every_" + (item).line + "();\n")]
     let out = "/* --- Hook driver --- */\n"
-    out += "static int kz_ticks(int argc, char** argv) {\n"
+    out += "static int64_t kz_ticks(int argc, char** argv) {\n"
     out += "    for (int i = 1; i + 1 < argc; i++) {\n"
-    out += "        if (strcmp(argv[i], \"--ticks\") == 0) { long n = strtol(argv[i + 1], NULL, 10); if (n > 0) return (int)n; }\n"
+    out += "        if (strcmp(argv[i], \"--ticks\") == 0) { int64_t n = kz_parse_i64(argv[i + 1]); if (n > 0) return n; }\n"
     out += "    }\n"
     out += "    const char* env = getenv(\"KAZE_TICKS\");\n"
-    out += "    if (env && env[0]) { long n = strtol(env, NULL, 10); if (n > 0) return (int)n; }\n"
+    out += "    if (env && env[0]) { int64_t n = kz_parse_i64(env); if (n > 0) return n; }\n"
     out += "    return 0;\n"
     out += "}\n"
     out += "static void kz_run_hooks(int argc, char** argv) {\n"
-    out += "    int ticks = kz_ticks(argc, argv);\n"
-    out += "    for (int t = 0; t < ticks; t++) {\n"
+    if track_line == 1:
+        out += "    volatile int64_t _kz_fn_line = 0; (void)_kz_fn_line;\n"
+    out += "    int64_t ticks = kz_ticks(argc, argv);\n"
+    out += "    for (int64_t t = 0; t < ticks; t++) {\n"
     for p in preds:
         out += p
     for c in calls:
@@ -17456,7 +18381,7 @@ action emit_c_entry(items, config, uses_tensors):
         out += "    kz_tensor_set_argv(argc, argv);   /* also the source for cli_text arguments */\n"
     if uses_tensors == 1:
         out += "    /* tensor/model paths resolved through the same argv table */\n"
-    out = (out + "    kz_tasks_declared = " + tasks_bound_of(config) + "L;\n")
+    out = (out + "    kz_tasks_declared = " + tasks_bound_of(config) + "LL;\n")
     let entry_name = config_entry(config)
     let main_item = none_node()
     if entry_name != "":
@@ -17554,13 +18479,25 @@ action append_parts(rhs: AstNode, v: text) -> list:
             return out
     return []
 
+# The allocation-free twin of append_parts: append_plan only asks whether the
+# spine reaches v, and building the parts list thirty thousand times per emit
+# to read its length cost a megabyte of main-arena churn.
+action append_parts_any(rhs: AstNode, v: text) -> num:
+    recursion bounded 64
+    if ((rhs).kind == "BIN") and ((rhs).name == "+"):
+        let left = child_at(rhs, 0)
+        if ((left).kind == "IDENT") and ((left).name == v):
+            return 1
+        return append_parts_any(left, v)
+    return 0
+
 action count_appends(n: AstNode, v: text) -> num:
     recursion bounded 256
     let total = 0
     if ((n).kind == "SET") and ((n).name == v):
         # kz_add_own dispatches on the runtime type, so any operand shape is safe
         # here: the result is exactly what + would have produced.
-        if len(append_parts(child_at(n, 0), v)) > 0:
+        if append_parts_any(child_at(n, 0), v) == 1:
             total = 1
     for c in (n).children:
         total += count_appends(c, v)
@@ -17680,9 +18617,21 @@ action rewrite_appends(n: AstNode, plan: list) -> AstNode:
         let parts = append_parts(child_at(n, 0), (n).name)
         if len(parts) > 0:
             return make_node("APPEND_OWN", (n).name, (n).val_str, (n).val_num, parts, (n).line)
+    # A subtree with no planned append comes back as itself: cloning every
+    # node of every planned routine cost a full second AST in the main arena
+    # on the monolith. Record equality is pointer identity, so an unchanged
+    # child is the same node.
+    if len((n).children) == 0:
+        return n
     let kids = []
+    let changed = 0
     for c in (n).children:
-        kids += [rewrite_appends(c, plan)]
+        let nc = rewrite_appends(c, plan)
+        kids += [nc]
+        if nc != c:
+            changed = 1
+    if changed == 0:
+        return n
     return make_node((n).kind, (n).name, (n).val_str, (n).val_num, kids, (n).line)
 
 action has_name(names: list, w: text) -> num:
@@ -17729,9 +18678,17 @@ action relabel_telemetry(n: AstNode, declared: list) -> AstNode:
         if (is_telemetry((n).name) == 1) and (has_name(declared, (n).name) == 0):
             return make_node("TELEMETRY", (n).name, family_of_word((n).name), 0, [], (n).line)
         return n
+    if len((n).children) == 0:
+        return n
     let kids = []
+    let changed = 0
     for c in (n).children:
-        kids += [relabel_telemetry(c, declared)]
+        let nc = relabel_telemetry(c, declared)
+        kids += [nc]
+        if nc != c:
+            changed = 1
+    if changed == 0:
+        return n
     return make_node((n).kind, (n).name, (n).val_str, (n).val_num, kids, (n).line)
 
 # ── contract elision ───────────────────────────────────────────────────
@@ -17945,9 +18902,17 @@ action rewrite_returns(n: AstNode, clauses: list) -> AstNode:
         for cl in clauses:
             kids += [cl]
         return make_node("RETURN_CHECKED", (n).name, (n).val_str, (n).val_num, kids, (n).line)
+    if len((n).children) == 0:
+        return n
     let kids = []
+    let changed = 0
     for c in (n).children:
-        kids += [rewrite_returns(c, clauses)]
+        let nc = rewrite_returns(c, clauses)
+        kids += [nc]
+        if nc != c:
+            changed = 1
+    if changed == 0:
+        return n
     return make_node((n).kind, (n).name, (n).val_str, (n).val_num, kids, (n).line)
 
 action drop_proved_requires(contracts: AstNode, name: text, elided: list) -> AstNode:
@@ -18226,7 +19191,7 @@ action get_c_parallel_header() -> text:
     h += "#if defined(_WIN32)\n"
     h += "    return 4;\n"
     h += "#else\n"
-    h += "    long c = sysconf(_SC_NPROCESSORS_ONLN);\n"
+    h += "    int64_t c = (int64_t)sysconf(_SC_NPROCESSORS_ONLN);\n"
     h += "    if (c < 1) c = 1;\n"
     h += "    if (c > 32) c = 32;\n"
     h += "    return (int)c;\n"
@@ -19561,7 +20526,7 @@ action scalar_c_expr(e: AstNode, env: list) -> text:
             if of != "0.0":
                 return ("(" + scalar_num_text((e).val_str) + " + " + of + ")")
         if scalar_expr_type(e, env, []) == "int":
-            return ("((long long)" + (e).val_str + ")")
+            return ("((int64_t)" + (e).val_str + "LL)")
         return scalar_num_text((e).val_str)
     if k == "BOOL":
         if (e).val_str == "true":
@@ -19625,15 +20590,15 @@ action scalar_c_expr(e: AstNode, env: list) -> text:
             let ib = (scalar_expr_type(e, env, []) == "int")
             let body = ""
             if op == "&":
-                body = ("(long long)(" + l + ") & (long long)(" + r + ")")
+                body = ("(int64_t)(" + l + ") & (int64_t)(" + r + ")")
             if op == "|":
-                body = ("(long long)(" + l + ") | (long long)(" + r + ")")
+                body = ("(int64_t)(" + l + ") | (int64_t)(" + r + ")")
             if op == "^":
-                body = ("(long long)(" + l + ") ^ (long long)(" + r + ")")
+                body = ("(int64_t)(" + l + ") ^ (int64_t)(" + r + ")")
             if op == "<<":
-                body = ("(long long)(" + l + ") << ((long long)(" + r + ") & 63)")
+                body = ("(int64_t)(" + l + ") << ((int64_t)(" + r + ") & 63)")
             if op == ">>":
-                body = ("(unsigned long long)(" + l + ") >> ((long long)(" + r + ") & 63)")
+                body = ("(uint64_t)(" + l + ") >> ((int64_t)(" + r + ") & 63)")
             if ib == 1:
                 return ("((" + body + "))")
             return ("((double)(" + body + "))")
@@ -19653,7 +20618,7 @@ action scalar_c_expr(e: AstNode, env: list) -> text:
     if k == "LEN":
         let inner = child_at(e, 0)
         if scalar_expr_type(e, env, []) == "int":
-            return ("((long long)kz_str_view_len(" + sanitize_c_id((inner).name) + "))")
+            return ("((int64_t)kz_str_view_len(" + sanitize_c_id((inner).name) + "))")
         return ("((double)kz_str_view_len(" + sanitize_c_id((inner).name) + "))")
     if k == "CALL":
         if (e).name == "byte_at":
@@ -19704,7 +20669,7 @@ action scalar_c_stmt(s: AstNode, ind: text, env: list) -> list:
         let ty = scalar_expr_type(child_at(s, 0), env, [])
         let cty = "double"
         if (ty == "int") or (ty == "bool"):
-            cty = "long long"
+            cty = "int64_t"
         let code = (ind + cty + " " + sanitize_c_id((s).name) + " = " + scalar_c_expr(child_at(s, 0), env) + ";\n")
         let b = (0 - 1)
         if ty == "int":
@@ -19733,9 +20698,9 @@ action scalar_c_stmt(s: AstNode, ind: text, env: list) -> list:
         let cond = scalar_c_cond(child_at(s, 0), env)
         let bound = child_at(s, 2)
         let guard = ("_kz_ug_l" + (s).line)
-        let out = (ind + "{\n" + ind + "    long " + guard + " = 0;\n")
+        let out = (ind + "{\n" + ind + "    int64_t " + guard + " = 0;\n")
         if ((bound).val_str != "") and ((bound).val_str != "?"):
-            out = (out + ind + "    while ((" + cond + ") && (" + guard + " < " + (bound).val_str + "L)) {\n")
+            out = (out + ind + "    while ((" + cond + ") && (" + guard + " < " + (bound).val_str + "LL)) {\n")
         else:
             out = (out + ind + "    while (" + cond + ") {\n")
         out = (out + ind + "        " + guard + " = " + guard + " + 1;\n")
@@ -19910,6 +20875,102 @@ action dce_filter(items: list) -> list:
             out += [item]
     return out
 
+# ── per-call region eligibility ──────────────────────────────────────────
+# A routine is region-clean when its whole body is composed of numbers,
+# booleans, lists, local variables and calls to other region-clean actions or
+# a small set of pure arithmetic/list builtins. No strings are constructed, no
+# records or mutable handles are made, and no capability or I/O runs inside,
+# so its entire temporary graph can die with one arena reset at return and the
+# returned value can be copied back safely.
+action region_builtin_ok(name: text) -> num:
+    if (name == "sin") or (name == "cos") or (name == "sqrt") or (name == "atan2"):
+        return 1
+    if (name == "tan") or (name == "abs") or (name == "min") or (name == "max"):
+        return 1
+    if (name == "floor") or (name == "ceil") or (name == "round"):
+        return 1
+    if name == "vector":
+        return 1
+    return 0
+
+action region_call_ok(name: text, known: list) -> num:
+    if c_has_dot(name) == 1:
+        return 0
+    if is_record_name(name) == 1:
+        return 0
+    if has_name(known, name) == 1:
+        return 1
+    return region_builtin_ok(name)
+
+action region_kind_ok(k: text) -> num:
+    if (k == "BLOCK") or (k == "LET") or (k == "SET") or (k == "EXPR"):
+        return 1
+    if (k == "IF") or (k == "WHILE") or (k == "BOUND") or (k == "REPEAT"):
+        return 1
+    if (k == "FOR_EACH") or (k == "RETURN") or (k == "RETURN_CHECKED"):
+        return 1
+    if (k == "BREAK") or (k == "CONTINUE") or (k == "GUARD"):
+        return 1
+    if (k == "APPEND_OWN") or (k == "APPEND_LIST_OWN"):
+        return 1
+    if (k == "LIST") or (k == "BIN") or (k == "FALLBACK") or (k == "IN_UNIT"):
+        return 1
+    if (k == "INDEX") or (k == "LEN") or (k == "LEN_LIT") or (k == "BETWEEN"):
+        return 1
+    return 0
+
+action region_node_ok(n: AstNode, known: list) -> num:
+    recursion bounded 256
+    let k = (n).kind
+    if (k == "NUM") or (k == "BOOL") or (k == "IDENT"):
+        return 1
+    if k == "CALL":
+        if region_call_ok((n).name, known) == 0:
+            return 0
+        for c in (n).children:
+            if region_node_ok(c, known) == 0:
+                return 0
+        return 1
+    if region_kind_ok(k) == 0:
+        return 0
+    if (k == "GUARD") and (len((n).children) > 1):
+        return 0
+    for c in (n).children:
+        if region_node_ok(c, known) == 0:
+            return 0
+    return 1
+
+action region_params_ok(params: AstNode, known: list) -> num:
+    for p in (params).children:
+        for c in (p).children:
+            if region_node_ok(c, known) == 0:
+                return 0
+    return 1
+
+action region_routine_clean(item: AstNode, known: list) -> num:
+    let contracts = child_at(item, 1)
+    if len((contracts).children) > 0:
+        return 0
+    if region_params_ok(child_at(item, 0), known) == 0:
+        return 0
+    return region_node_ok(child_at(item, 2), known)
+
+action region_clean_names(items: list) -> list:
+    ensure len(result) <= len(items)
+    let known = []
+    let rounds = 0
+    let progress = 1
+    while (progress == 1) and (rounds < 32) bounded 64:
+        progress = 0
+        for item in items:
+            if (item).kind == "ACTION":
+                if has_name(known, (item).name) == 0:
+                    if region_routine_clean(item, known) == 1:
+                        known += [(item).name]
+                        progress = 1
+        rounds += 1
+    return known
+
 action emit_c_program(prog: AstNode):
     return emit_c_program_impl(prog, [], 1, 0)
 
@@ -19942,6 +21003,14 @@ action emit_c_program_impl(prog_in: AstNode, extras: list, want_main: num, share
     # monolith: there the bootstrap identity matters more than a micro-optimisation.
     if len(items) <= 60:
         scalars = scalar_fixpoint(items)
+    # Per-call temporary regions for bounded-size pure programs (the same
+    # conservative size gate the scalar pass uses, large enough for a library
+    # plus its tests and small enough not to slow the compiler emitting itself).
+    let regions = []
+    if len(items) <= 256:
+        regions = region_clean_names(items)
+    # Only programs that can observe an error line pay to keep it current.
+    let track_line = program_tracks_line(items)
     # The output text is only ever appended to, never prepended: a prepend
     # copies the whole text, and the append-only planner cannot grow a buffer
     # that is built from the right. The prefix goes in first instead.
@@ -19986,7 +21055,7 @@ action emit_c_program_impl(prog_in: AstNode, extras: list, want_main: num, share
                     out = (out + "KZ_MAYBE_UNUSED KzValue kaze_fn_" + sanitize_c_id((item).name) + "(" + param_list(ep) + ");\n")
                 if (item).kind == "FIBER":
                     out = (out + "KZ_MAYBE_UNUSED int kz_step_" + sanitize_c_id((item).name) + "(kz_fiber*);\n")
-                    out = (out + "KZ_MAYBE_UNUSED long kz_fuel_" + sanitize_c_id((item).name) + "(void);\n")
+                    out = (out + "KZ_MAYBE_UNUSED int64_t kz_fuel_" + sanitize_c_id((item).name) + "(void);\n")
                     out = (out + "KZ_MAYBE_UNUSED size_t kz_slots_" + sanitize_c_id((item).name) + "(void);\n")
                     out = (out + "KZ_MAYBE_UNUSED size_t kz_guards_" + sanitize_c_id((item).name) + "(void);\n")
     for item in items:
@@ -20001,7 +21070,7 @@ action emit_c_program_impl(prog_in: AstNode, extras: list, want_main: num, share
                     out = (out + routine_storage(item) + "KzValue kaze_fn_" + sanitize_c_id((item).name) + "(" + param_list(params_node) + ");\n")
             if (item).kind == "FIBER":
                 out = (out + "KZ_MAYBE_UNUSED " + fiber_storage(item) + "int kz_step_" + sanitize_c_id((item).name) + "(kz_fiber*);\n")
-                out = (out + fiber_storage(item) + "long kz_fuel_" + sanitize_c_id((item).name) + "(void);\n")
+                out = (out + fiber_storage(item) + "int64_t kz_fuel_" + sanitize_c_id((item).name) + "(void);\n")
                 out = (out + fiber_storage(item) + "size_t kz_slots_" + sanitize_c_id((item).name) + "(void);\n")
                 out = (out + fiber_storage(item) + "size_t kz_guards_" + sanitize_c_id((item).name) + "(void);\n")
             if ((item).kind == "TEST") and (test_mode == 1):
@@ -20030,22 +21099,25 @@ action emit_c_program_impl(prog_in: AstNode, extras: list, want_main: num, share
             if scalar_has(scalars, (item).name) == 1:
                 piece += emit_scalar_unboxed(item, sid)
                 if len((child_at(item, 0)).children) > 0:
-                    piece += emit_routine_named(item, ("kaze_fn_" + sid + "_boxed"))
+                    piece += emit_routine_named(item, ("kaze_fn_" + sid + "_boxed"), 0, track_line)
                 piece += emit_scalar_wrapper(item, sid)
             else:
-                piece += emit_routine(item)
+                let reg = 0
+                if has_name(regions, (item).name) == 1:
+                    reg = 1
+                piece += emit_routine(item, reg, track_line)
         else:
             if (item).kind == "FIBER":
-                piece += emit_fiber(item)
+                piece += emit_fiber(item, track_line)
             if ((item).kind == "WHEN") or ((item).kind == "EVERY"):
-                piece += emit_hook(item)
+                piece += emit_hook(item, track_line)
             if ((item).kind == "TEST") and (test_mode == 1):
-                piece += emit_routine(item)
+                piece += emit_routine(item, 0, track_line)
         scratch_end()
         out += piece
     # 4. Hook driver, then the entry point. A library unit has neither.
     if want_main == 1:
-        out = (out + "\n" + emit_hook_driver(items))
+        out = (out + "\n" + emit_hook_driver(items, track_line))
         if (test_mode == 1) and (items_have_tests(items) == 1):
             out += emit_c_test_entry(items)
         else:
@@ -20206,11 +21278,11 @@ action lsp_slice(s, start, count):
         i = 0
     if stop > n:
         stop = n
-    let out = ""
+    let out = buf_new()
     while i < stop bounded 4000000:
-        out += ((s)[i] otherwise "")
+        buf_add(out, ((s)[i] otherwise ""))
         i += 1
-    return out
+    return buf_text(out)
 
 # The index of the next newline at or after from, or the text length.
 action lsp_find_nl(s, from):
@@ -20225,9 +21297,10 @@ action lsp_find_nl(s, from):
         return n
     return found
 
-# A line without its trailing carriage return. The language has no
-# carriage-return escape, so a control byte is recognised by comparing it
-# against a space rather than by naming CR.
+# A line without its trailing carriage return. The language has a
+# carriage-return byte (character(13)); trimming any control byte keeps a
+# stray CR or other whitespace-like terminator out of a line without relying
+# on a source-level escape the lexer may not share.
 action lsp_trim_eol(line):
     let i = len(line)
     let going = 1
@@ -20335,7 +21408,7 @@ action lsp_char_from_code(code):
     if code == 10:
         return "\n"
     if code == 13:
-        return "\n"
+        return character(13)
     return lsp_printable((code - 32))
 
 action lsp_parse_hex4(s, from):
@@ -20354,18 +21427,21 @@ action lsp_parse_hex4(s, from):
     return [value, i]
 
 # One escape sequence as text, and the index after it. Escape handling lives
-# in one place so the reader cannot disagree with itself about newline, tab and
-# backslash-u. Carriage return, backspace and formfeed are dropped: the language
-# has no literal for those bytes, and a dropped one is safer than a wrong one.
+# in one place so the reader cannot disagree with itself about the standard
+# escapes: newline, tab, carriage return, quote, backslash and backslash-u.
+# Backspace and formfeed have no named source literal, so they are dropped
+# rather than mapped to the wrong byte.
 action lsp_decode_escape(e, s, from):
     if e == "n":
         return ["\n", from]
     if e == "t":
         return ["\t", from]
+    if e == "r":
+        return [character(13), from]
     if e == "u":
         let h = lsp_parse_hex4(s, from)
         return [lsp_char_from_code(((h)[0] otherwise 0)), ((h)[1] otherwise from)]
-    if (e == "b") or (e == "f") or (e == "r"):
+    if (e == "b") or (e == "f"):
         return ["", from]
     return [e, from]
 
@@ -20532,13 +21608,14 @@ action lsp_get_num(node: LspJson, key) -> num:
 #
 # The compiler's own emitter prints main's return value with printf, so the
 # reply stream never contains a NUL byte. Quote, backslash and the three
-# whitespace controls are escaped; any other control byte is replaced by "?"
-# for the reason given at the top of the file.
+# whitespace controls (newline, carriage return, tab) are escaped; any other
+# control byte is replaced by "?" for the reason given at the top of the file.
 
 action lsp_jstr(s):
     let n = len(s)
     let i = 0
-    let out = "\""
+    let out = buf_new()
+    buf_add(out, "\"")
     while i < n bounded 4000000:
         let c = ((s)[i] otherwise "")
         let escaped = c
@@ -20550,11 +21627,14 @@ action lsp_jstr(s):
             escaped = "\\n"
         elif c == "\t":
             escaped = "\\t"
+        elif c == character(13):
+            escaped = "\\r"
         elif c < " ":
             escaped = "?"
-        out += escaped
+        buf_add(out, escaped)
         i += 1
-    return (out + "\"")
+    buf_add(out, "\"")
+    return buf_text(out)
 
 # An id is echoed exactly: a string keeps its quotes, a number keeps its text.
 action lsp_id_json(node: LspJson) -> text:
@@ -21473,6 +22553,37 @@ action check_source(src) -> text:
         return report_all(mz_check_all(path))
     return report_all(check_program(program))
 
+# Check for a named backend and target: the ordinary check plus the upfront
+# feasibility matrix, so an unsupported pair is a diagnostic here and never a
+# link error or an exit 70 in the field.
+action check_source_for(src, backend, target) -> text:
+    let program = parse_source(src)
+    let path = root_path()
+    if (program_has_uses(program) > 0) and (path != ""):
+        # The merged program drops its `use` lines, so module-level feasibility
+        # is decided on the root program as written, and the merged tree adds
+        # the call-level rules for the imported bodies.
+        let refusal = feasibility_error(program, backend, target)
+        let prepared = mz_prepare(path)
+        let mods = ((prepared)[0] otherwise [])
+        let diags = ((prepared)[1] otherwise [])
+        if len(diags) == 0:
+            diags = mz_check_modules(mods)
+        if len(diags) > 0:
+            return report_all(diags)
+        let merged = mz_merged_program(mods)
+        if refusal == "":
+            refusal = feasibility_error(merged, backend, target)
+        let out = check_program(merged)
+        if refusal != "":
+            out += [diag("E_KAZE_BACKEND_UNSUPPORTED", 1, refusal)]
+        return report_all(out)
+    let out = check_program(program)
+    let refusal = feasibility_error(program, backend, target)
+    if refusal != "":
+        out += [diag("E_KAZE_BACKEND_UNSUPPORTED", 1, refusal)]
+    return report_all(out)
+
 # Emit C for the whole dependency DAG. A module graph with any diagnostic
 # still produces C, but it is a single #error so the host reports the same
 # failure the checker did instead of compiling a half-resolved program.
@@ -21523,7 +22634,11 @@ action emit_c_unit_source(src, tag) -> text:
 # Same closure rule as emit-c, but the bytecode writer refuses a program with
 # an unresolved import instead of silently writing a module that cannot run.
 action compile_source(src) -> text:
-    let program = parse_source(src)
+    return compile_program_source(parse_source(src))
+
+# The same writer, given an already-parsed root program: the CLI's feasibility
+# guard and the writer share one parse instead of holding two ASTs.
+action compile_program_source(program) -> text:
     let path = root_path()
     if (program_has_uses(program) > 0) and (path != ""):
         let prepared = mz_prepare(path)
@@ -21696,7 +22811,15 @@ action main(mode, src, backend, extra):
                 # `check_source` would do.
                 return report_all(diags)
             let program = ((prepared)[0] otherwise parse_source(src))
-            return (report_all(check_program(program)) + native_diag_text(program))
+            let refusal = feasibility_error(parse_source(src), "native", extra)
+            if refusal == "":
+                refusal = feasibility_error(program, "native", extra)
+            let out = check_program(program)
+            if refusal != "":
+                out += [diag("E_KAZE_BACKEND_UNSUPPORTED", 1, refusal)]
+            return (report_all(out) + native_diag_text(program))
+        if (backend != "") or (extra != ""):
+            return check_source_for(src, backend, extra)
         return check_source(src)
     if selected == "pkg":
         # The host passes the manifest path as the second argument (so
@@ -21772,7 +22895,17 @@ action main(mode, src, backend, extra):
     if selected == "migrate":
         return migrate_source(src)
     if selected == "compile":
-        return compile_source(src)
+        # The bytecode VM cannot host the C99 runtime surfaces. Refuse them
+        # here, where the root source still carries its `use` lines, instead
+        # of writing a module the VM will fail to run. (The embedded
+        # api_compile entry intentionally skips this CLI-level guard so the
+        # playground does not carry the whole matrix.)
+        let program = parse_source(src)
+        let refusal = bytecode_feasibility(program)
+        if refusal != "":
+            let status = exit_code(1)
+            return compile_diag_text([diag("E_KAZE_BACKEND_UNSUPPORTED", 1, refusal)])
+        return compile_program_source(program)
     if backend == "native":
         return emit_qbe_source(src)
     return emit_c_source(src)
@@ -23354,17 +24487,14 @@ action compile_program(program: AstNode) -> text:
     if len(unread) > 0:
         let status = exit_code(1)
         return ("compile: E_KAZE_PARSE at line " + unread + ": the parser could not read this source; no module written\n")
-    # The checker's tables (call graph, SCC rows, per-node worklists) are dead
-    # once the diagnostics are known, and the bytecode writer's state is dead
-    # once the module text exists. Both phases run in the scratch arena, one
-    # after the other, so the blocks the checker filled are handed back to the
-    # allocator and reused for emission instead of being added to the main
-    # program's footprint. Only the module text is copied out, so a caller can
-    # keep it after the next phase begins.
-    scratch_begin()
+    # The checker phases each routine in the scratch arena itself and lifts
+    # its diagnostics home, so no outer phase is needed here: a nested
+    # scratch_begin would free the blocks holding the checker's cross-item
+    # tables. The bytecode writer's state is dead once the module text
+    # exists, so emission still runs in one scratch phase whose text is
+    # copied out for the caller to keep.
     let diags = check_program(program)
     if len(diags) > 0:
-        scratch_end()
         let status = exit_code(1)
         return compile_diag_text(diags)
     scratch_begin()

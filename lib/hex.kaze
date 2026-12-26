@@ -38,6 +38,7 @@ record HexResult:
     at: number
 
 action hex_result(ok, bytes, err, at) -> HexResult:
+    ensure (result).at == at
     return HexResult(ok: ok, bytes: bytes, err: err, at: at)
 
 action hex_ok(bytes) -> HexResult:

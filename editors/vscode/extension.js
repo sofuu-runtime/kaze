@@ -368,6 +368,15 @@ async function restart() {
 }
 
 async function activate(context) {
+  if (vscode.workspace && vscode.workspace.isTrusted === false) {
+    const out = vscode.window.createOutputChannel('Kaze');
+    out.appendLine('Kaze: workspace is not trusted; refusing to start the language server. Trust the workspace to enable Kaze tooling.');
+    context.subscriptions.push(out);
+    context.subscriptions.push(vscode.commands.registerCommand('kaze.restartServer', async () => {
+      vscode.window.showWarningMessage('Kaze: trust this workspace before starting the language server.');
+    }));
+    return;
+  }
   output = vscode.window.createOutputChannel('Kaze');
   diagnostics = vscode.languages.createDiagnosticCollection('kaze');
   context.subscriptions.push(output, diagnostics);

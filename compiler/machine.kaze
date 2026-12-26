@@ -80,6 +80,8 @@ action quoted(s):
             out += "\\n"
         elif c == "\t":
             out += "\\t"
+        elif c == character(13):
+            out += "\\r"
         else:
             out += c
         i += 1
@@ -659,6 +661,10 @@ action m2_lex(src):
                             text += "\n"
                         elif e == "t":
                             text += "\t"
+                        elif e == "r":
+                            text += character(13)
+                        elif (e == "\"") or (e == "\\"):
+                            text += e
                         else:
                             text += e
                         i += 1
@@ -936,6 +942,16 @@ action emit_expr_m2(e: AstNode):
         return "(unknown)"
     return "(unknown)"
 
+# Close in a phase and copy the result home: the text is the whole output,
+# and closing it in the main arena copied it twice there. This is a separate
+# routine so the caller's tail-let keeps the append plan that grows its
+# output buffer in place.
+action m2_close_home(text, close):
+    scratch_begin()
+    let closed = m2_close_last(text, close)
+    scratch_end()
+    return ("" + closed)
+
 action m2_close_last(text, close):
     let n = len(text)
     if n == 0:
@@ -1173,7 +1189,7 @@ action emit_machine2(prog: AstNode):
         let piece = emit_item_m2(item, 1)
         scratch_end()
         out += piece
-    let _kzret13 = m2_close_last(out, ")")
+    let _kzret13 = m2_close_home(out, ")")
     return _kzret13
 
 # ── typed holes: structured synthesis context ──────────────────────────
@@ -1193,6 +1209,8 @@ action m2_json_str(s):
             esc = "\\n"
         elif c == "\t":
             esc = "\\t"
+        elif c == character(13):
+            esc = "\\r"
         elif c < " ":
             esc = "?"
         out += esc

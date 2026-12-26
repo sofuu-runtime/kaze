@@ -24,6 +24,33 @@ action is_alphanumeric(c):
         return 1
     return 0
 
+# Decode a string literal's body. Keeping the accumulator here means its only
+# reads are appends and the final return, so the append-only planner grows it in
+# place instead of copying every escaped character into a fresh slack buffer.
+action unescape_text(src, from, to) -> text:
+    let out = ""
+    let i = from
+    while i < to bounded 1000000000:
+        if ((src)[i] otherwise "") == "\\":
+            i += 1
+            if i < to:
+                if ((src)[i] otherwise "") == "n":
+                    out += "\n"
+                elif ((src)[i] otherwise "") == "t":
+                    out += "\t"
+                elif ((src)[i] otherwise "") == "r":
+                    out += character(13)
+                elif ((src)[i] otherwise "") == "\"":
+                    out += "\""
+                elif ((src)[i] otherwise "") == "\\":
+                    out += "\\"
+                else:
+                    out += ((src)[i] otherwise "")
+        else:
+            out += ((src)[i] otherwise "")
+        i += 1
+    return out
+
 # Tokens accumulate in fixed-size chunks and are flattened once at the end, and the
 # The tokens accumulate in one list. It is appended to and returned and never
 # read in between, which is exactly the shape the append-only planner proves, so
@@ -32,12 +59,14 @@ action tokenize(src):
     let meta = nums_new()
     let lens = nums_new()
     let strs = vbuf_new()
-    # A Kaze token averages about 4.7 bytes of source (measured on the 1 MB
-    # compiler monolith: 221k tokens), and the arena never takes an array back:
-    # geometric growth leaves every intermediate array behind. Reserving a
-    # quarter of the source is still above the measured density, so the buffers
-    # do not grow on real code, while len/2 over-reserved by more than 2x.
-    let est = ((len(src) / 4) otherwise 0)
+    # A Kaze token averages about 4.7 bytes of source (measured on the
+    # compiler monolith: 228k tokens in 1.07 MB), and the arena never takes
+    # an array back: geometric growth leaves every intermediate array behind.
+    # Reserving 14/64 of the source sits a few percent above the measured
+    # density, so the buffers do not grow on real code (a denser program
+    # pays one doubling of growth instead), while len/2 over-reserved by
+    # more than 2x and len/4 wasted a sixth of the stream.
+    let est = ((len(src) * 14 / 64) otherwise 0)
     nums_reserve(meta, est)
     nums_reserve(lens, est)
     vbuf_reserve(strs, ((est / 16) otherwise 0))
@@ -50,8 +79,8 @@ action tokenize(src):
     # million token steps on its own, and the old bound aborted the compiler.
     while i < len bounded 100000000000:
         let c = ((src)[i] otherwise " ")
-        # 1. Skip spaces and tabs
-        if (c == " ") or (c == "\t"):
+        # 1. Skip spaces, tabs and a carriage return (CRLF line endings)
+        if (c == " ") or (c == "\t") or (c == "\r"):
             i += 1
         # 2. Comments
 
@@ -94,28 +123,17 @@ action tokenize(src):
         elif c == "\"":
             let start = i
             i += 1
-            let text = ""
-            let escaped = 0
+            let body_start = i
+            let esc_set = 0
             while (i < len) and (((src)[i] otherwise "\"") != "\"") bounded 1000000000:
                 if (src)[i] == "\\":
-                    # The first escape turns the literal into text that has to be
-                    # built; everything before it is still a window.
-                    if escaped == 0:
-                        text = slice(src, (start + 1), i)
-                    escaped = 1
+                    esc_set = 1
+                    i += 2
+                else:
                     i += 1
-                    if i < len:
-                        if (src)[i] == "n":
-                            text += "\n"
-                        elif (src)[i] == "t":
-                            text += "\t"
-                        else:
-                            text += ((src)[i] otherwise "")
-                elif escaped == 1:
-                    text += ((src)[i] otherwise "")
-                i += 1
-            if escaped == 0:
-                text = slice(src, (start + 1), i)
+            let text = slice(src, body_start, i)
+            if esc_set == 1:
+                text = unescape_text(src, body_start, i)
             # A string that never closes is a parse error, not something to
             # recover from: handing the parser a token it cannot read makes
             # the checker report E_KAZE_PARSE, which is what the reference

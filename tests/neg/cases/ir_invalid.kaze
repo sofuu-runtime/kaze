@@ -1,0 +1,5 @@
+action f(a, b) -> num:
+    return a + b
+
+action main() -> num:
+    return f(1)

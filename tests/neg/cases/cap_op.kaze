@@ -1,0 +1,3 @@
+needs sensor
+action main() -> num:
+    return sensor.bogus() otherwise 0

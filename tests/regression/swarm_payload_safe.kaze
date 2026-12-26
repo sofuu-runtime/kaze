@@ -1,0 +1,25 @@
+# Regression: Batch 1 fixed swarm_payload_safe comparing against the literal
+# "r" instead of CR (character 13). "roger" must be safe; a real CR must not.
+use "../../lib/swarm.kaze"
+needs log
+
+action main() -> num:
+    let fails = 0
+    if not swarm_payload_safe("roger"):
+        log.info("FAIL roger contains no CR and must be safe")
+        fails += 1
+    if not swarm_payload_safe("rover:47.6,8.5"):
+        log.info("FAIL a normal rover payload must be safe")
+        fails += 1
+    if swarm_payload_safe(("left" + character(13) + "right")):
+        log.info("FAIL a CR payload must be unsafe")
+        fails += 1
+    if swarm_payload_safe(("left" + "\n" + "right")):
+        log.info("FAIL an LF payload must be unsafe")
+        fails += 1
+    if swarm_payload_safe("left|right"):
+        log.info("FAIL a pipe payload must be unsafe")
+        fails += 1
+    if fails == 0:
+        log.info("OK swarm_payload_safe: roger safe, CR/LF/pipe unsafe")
+    return fails

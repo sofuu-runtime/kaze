@@ -1,0 +1,5 @@
+needs: drone
+
+pub action fly() -> num:
+    drone.takeoff(1)
+    return 1

@@ -1,0 +1,2 @@
+pub action child_a() -> num:
+    return 1

@@ -1,0 +1,3 @@
+action main():
+    spawn nope() as w
+    return 1

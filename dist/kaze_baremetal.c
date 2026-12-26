@@ -8,6 +8,18 @@ void __attribute__((weak)) kaze_board_write(const char* text) { (void)text; }
 void* memcpy(void* dst, const void* src, size_t n) {
     unsigned char* d = (unsigned char*)dst;
     const unsigned char* s = (const unsigned char*)src;
+    /* M6.4: move a machine word at a time when both sides are aligned;
+     * unaligned paths stay byte-exact. */
+    if ((((unsigned long)d | (unsigned long)s) & (sizeof(unsigned long long) - 1)) == 0) {
+        unsigned long long* dw = (unsigned long long*)d;
+        const unsigned long long* sw = (const unsigned long long*)s;
+        size_t words = n / sizeof(unsigned long long);
+        size_t i;
+        for (i = 0; i < words; i++) dw[i] = sw[i];
+        d += words * sizeof(unsigned long long);
+        s += words * sizeof(unsigned long long);
+        n -= words * sizeof(unsigned long long);
+    }
     while (n--) *d++ = *s++;
     return dst;
 }
@@ -16,15 +28,47 @@ void* memmove(void* dst, const void* src, size_t n) {
     const unsigned char* s = (const unsigned char*)src;
     if (d == s || n == 0) return dst;
     if (d < s) {
-        for (size_t i = 0; i < n; i++) d[i] = s[i];
+        size_t i = 0;
+        if ((((unsigned long)d | (unsigned long)s) & (sizeof(unsigned long long) - 1)) == 0) {
+            unsigned long long* dw = (unsigned long long*)d;
+            const unsigned long long* sw = (const unsigned long long*)s;
+            size_t words = n / sizeof(unsigned long long);
+            for (i = 0; i < words; i++) dw[i] = sw[i];
+            i = words * sizeof(unsigned long long);
+        }
+        for (; i < n; i++) d[i] = s[i];
     } else {
-        for (size_t i = n; i > 0; i--) d[i - 1] = s[i - 1];
+        size_t i = n;
+        if ((((unsigned long)d | (unsigned long)s) & (sizeof(unsigned long long) - 1)) == 0) {
+            size_t words = n / sizeof(unsigned long long);
+            unsigned long long* dw = (unsigned long long*)d;
+            const unsigned long long* sw = (const unsigned long long*)s;
+            size_t w;
+            for (w = 0; w < words; w++) {
+                dw[words - 1 - w] = sw[words - 1 - w];
+            }
+            i = n - words * sizeof(unsigned long long);
+        }
+        while (i > 0) { i--; d[i] = s[i]; }
     }
     return dst;
 }
 void* memset(void* dst, int byte, size_t n) {
     unsigned char* d = (unsigned char*)dst;
-    while (n--) *d++ = (unsigned char)byte;
+    unsigned char b = (unsigned char)byte;
+    size_t i = 0;
+    if ((((unsigned long)d) & (sizeof(unsigned long long) - 1)) == 0) {
+        unsigned long long word = 0;
+        unsigned long long* dw = (unsigned long long*)d;
+        size_t words = n / sizeof(unsigned long long);
+        size_t k;
+        for (k = 0; k < sizeof(unsigned long long); k++) {
+            word = (word << 8) | (unsigned long long)b;
+        }
+        for (k = 0; k < words; k++) dw[k] = word;
+        i = words * sizeof(unsigned long long);
+    }
+    while (i < n) { d[i++] = b; }
     return dst;
 }
 int memcmp(const void* a, const void* b, size_t n) {

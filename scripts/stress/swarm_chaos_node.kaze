@@ -1,0 +1,148 @@
+# swarm_chaos_node.kaze -- controllable swarm node process for swarm_chaos.py.
+#
+# One binary, several modes selected with --arg mode=... (and --arg run_ms=...).
+# The Python harness sends signed UDP frames to this node's port and reads the
+# lines this program logs:
+#
+#   view     join the mesh, poll for run_ms, print periodic VIEW lines and one
+#            FINAL line (live count, elected leader, authenticated peers)
+#   mailbox  drive the bounded mailbox: burst flood over capacity, pending_at
+#            expiry, duplicate frames, and the overflow timestamp shift
+#   boot     observe boot-generation wraparound frames (254 -> 255 -> 0 -> 1)
+#            plus stale-boot and same-boot replay rejection
+#   bogus    snapshot the peer table after authentic and adversarial frames
+#            (seq==0, NaN/Inf, spoofed, tampered, small-order signatures)
+#
+# The harness never sleeps: this program either polls, or busy-waits on the
+# monotonic clock when queued frames must age without being processed.
+needs: swarm, log
+
+# Busy wait WITHOUT polling. Queued swarm frames stay in the socket and their
+# mailbox timestamps age, which is exactly what the pending_at expiry check
+# needs to observe.
+action spin_ms(ms: num) -> num:
+    let deadline = clock_monotonic_ns() + ms * 1000000
+    let spins = 0
+    while clock_monotonic_ns() < deadline bounded 1000000000:
+        set spins to spins + 1
+    return spins
+
+# Wait while still polling, so frames are processed as they arrive.
+action drain_ms(ms: num) -> num:
+    let deadline = clock_monotonic_ns() + ms * 1000000
+    let rounds = 0
+    while clock_monotonic_ns() < deadline bounded 1000000000:
+        swarm.poll()
+        set rounds to rounds + 1
+    return rounds
+
+# Poll until the newest payload seen from `node` is exactly `want`.
+action poll_until_last(node: num, want: text, timeout_ms: num) -> text:
+    let deadline = clock_monotonic_ns() + timeout_ms * 1000000
+    let last = ""
+    while clock_monotonic_ns() < deadline bounded 1000000000:
+        swarm.poll()
+        set last to swarm.last(node)
+        if last == want:
+            return last
+    return last
+
+action main(mode: text, run_ms: num) -> num:
+    swarm.start()
+    log.info("READY " + mode + " id " + float_text(swarm.id()))
+
+    if mode == "view":
+        let view_deadline = clock_monotonic_ns() + run_ms * 1000000
+        let tick = 0
+        while clock_monotonic_ns() < view_deadline bounded 1000000000:
+            let live = swarm.poll()
+            set tick to tick + 1
+            if (tick % 10) == 0:
+                log.info("VIEW " + float_text(swarm.id()) + " live " + float_text(live) + " leader " + float_text(swarm.leader()))
+            swarm.wait(20)
+        log.info("FINAL " + float_text(swarm.id()) + " live " + float_text(swarm.poll()) + " leader " + float_text(swarm.leader()) + " peers " + float_text(swarm.peer_count()))
+        return 0
+
+    if mode == "mailbox":
+        # A: a burst flood far larger than the 8-slot mailbox, with every frame
+        # duplicated. The newest payload is the sentinel; then stay silent for
+        # longer than the 400 ms pending_at lifetime and expect an empty wait.
+        let a = poll_until_last(2, "FLOOD-END", 5000)
+        log.info("A INGESTED " + a)
+        let a_spins = spin_ms(450)
+        log.info("A SPINS " + float_text(a_spins))
+        let expired = swarm.wait(80)
+        log.info("A EXPIRED [" + expired + "]")
+
+        # B: one more wave; the mailbox keeps only its newest 8 entries, so the
+        # drain yields exactly 8 non-empty entries and the last is the sentinel.
+        # (The text of the intermediate entries is aliased by the host's wait()
+        # shift, so the harness asserts counts and the terminal entry.)
+        let b = poll_until_last(2, "W2-END", 5000)
+        log.info("B INGESTED " + b)
+        let i = 0
+        while i < 10 bounded 16:
+            let d = swarm.wait(50)
+            log.info("B DRAIN " + float_text(i) + " [" + d + "]")
+            set i to i + 1
+
+        # C: fill the mailbox, let it age 350 ms, then overflow it with 8 more
+        # frames. A correct implementation shifts pending_at with the entries,
+        # so the new batch is still fresh 120 ms later. If pending_at were not
+        # shifted, the first 7 slots would carry the old timestamp and expire.
+        let c1 = poll_until_last(2, "C1-END", 5000)
+        log.info("C INGESTED " + c1)
+        let c_spins = spin_ms(350)
+        log.info("C SPINS " + float_text(c_spins))
+        let c2 = poll_until_last(2, "C2-END", 5000)
+        log.info("C OVERFLOWED " + c2)
+        let d_spins = spin_ms(120)
+        log.info("D SPINS " + float_text(d_spins))
+        let j = 0
+        let got = 0
+        let all_c2 = 1
+        while j < 12 bounded 16:
+            let m = swarm.wait(40)
+            if len(m) > 0:
+                set got to got + 1
+                let c0 = (m[0] otherwise "x")
+                let c1c = (m[1] otherwise "x")
+                if (c0 != "C") or (c1c != "2"):
+                    set all_c2 to 0
+            log.info("C DRAIN " + float_text(j) + " [" + m + "]")
+            set j to j + 1
+        log.info("C SUMMARY got " + float_text(got) + " all_c2 " + float_text(all_c2))
+        return 0
+
+    if mode == "boot":
+        let wants = ["B254", "B255", "B0", "B1", "RESET"]
+        let k = 0
+        while k < len(wants) bounded 8:
+            let want = (wants[k] otherwise "")
+            let got = poll_until_last(2, want, 5000)
+            log.info("BOOT STEP " + want + " GOT " + got)
+            set k to k + 1
+        # The harness sends LATEST (boot 2), a same-boot replay and a stale
+        # boot-254 frame right after RESET. Only LATEST may survive.
+        let rounds = drain_ms(250)
+        log.info("BOOT ROUNDS " + float_text(rounds))
+        log.info("BOOT FINAL " + swarm.last(2) + " peers " + float_text(swarm.peer_count()) + " leader " + float_text(swarm.leader()))
+        return 0
+
+    if mode == "bogus":
+        let end = poll_until_last(3, "END", 8000)
+        log.info("BOGUS END " + end)
+        log.info("BOGUS PEERS " + float_text(swarm.peer_count()))
+        log.info("BOGUS NEAR " + float_text(swarm.min_distance(47.6001, 8.5001, 15)))
+        log.info("BOGUS LAST2 [" + swarm.last(2) + "]")
+        log.info("BOGUS LAST4 [" + swarm.last(4) + "]")
+        log.info("BOGUS LEADER " + float_text(swarm.leader()))
+        let i = 0
+        while i < 12 bounded 16:
+            let m = swarm.wait(60)
+            log.info("BOGUS DRAIN [" + m + "]")
+            set i to i + 1
+        return 0
+
+    log.info("UNKNOWN mode " + mode)
+    return 2

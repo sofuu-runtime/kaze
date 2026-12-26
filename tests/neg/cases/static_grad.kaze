@@ -1,0 +1,5 @@
+action f(x) -> num:
+    return x + 1
+
+action main() -> num:
+    return static_grad(f, 2.0)

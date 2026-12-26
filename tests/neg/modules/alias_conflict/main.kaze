@@ -1,0 +1,5 @@
+use "./a.kaze" as x
+use "./b.kaze" as x
+
+action main():
+    return x.a() + x.b()

@@ -36,6 +36,7 @@ record IRFunc:
     ret: str # "f64", "i64", "bool", "void"
     slots: list # [[name, type], ...]
     body: list # [IRInstr, ...]
+    bound: num # declared recursion ceiling, 0 when none
 
 record IRProgram:
     funcs: list
@@ -412,6 +413,18 @@ action ir_collect_sigs(items) -> list:
             ret = "f64"
         final += [[((s)[0] otherwise ""), ((s)[1] otherwise []), ret, ((s)[3] otherwise 0)]]
     return final
+
+# Lift a signature table out of a scratch phase: every string leaf is copied
+# home, because a name or type word may have been built during inference.
+action ir_copy_sigs_home(sigs) -> list:
+    ensure len(result) == len(sigs)
+    let out = []
+    for s in sigs:
+        let params = []
+        for p in ((s)[1] otherwise []):
+            params += [[copy_text_home(((p)[0] otherwise "")), copy_text_home(((p)[1] otherwise ""))]]
+        out += [[copy_text_home(((s)[0] otherwise "")), params, copy_text_home(((s)[2] otherwise "")), ((s)[3] otherwise 0)]]
+    return out
 
 action ir_action_named(items, name: text) -> AstNode:
     for item in items:
@@ -1792,6 +1805,14 @@ action ir_zero(g: IRGen) -> list:
     let r = ir_const_f64(g, "0")
     return [((r)[0] otherwise g), ((r)[1] otherwise "")]
 
+action ir_recursion_bound(item: AstNode) -> num:
+    let contracts = child_at(item, 1)
+    let out = 0
+    for c in (contracts).children:
+        if (c).kind == "RECURSION_BOUND":
+            out = text_to_num((c).val_str)
+    return out
+
 action ir_lower_func(item: AstNode, items, sigs) -> list:
     recursion bounded 64
     let params = []
@@ -1836,7 +1857,7 @@ action ir_lower_func(item: AstNode, items, sigs) -> list:
             let v = ((z)[1] otherwise "")
             let c = ir_coerce(g3, v, "f64", ret)
             g2 = ir_emit(((c)[0] otherwise g3), "ret", "", ((c)[1] otherwise ""), ret, "")
-    let fn = IRFunc(name: (item).name, params: params, ret: ret, slots: (g2).slots, body: ir_body_flat((g2).body))
+    let fn = IRFunc(name: (item).name, params: params, ret: ret, slots: (g2).slots, body: ir_body_flat((g2).body), bound: ir_recursion_bound(item))
     return [[fn], (g2).errors]
 
 action ir_names_add(names, name: text) -> list:
@@ -1904,8 +1925,15 @@ action ir_reachable_actions(items) -> list:
 action ir_lower_program(prog: AstNode) -> IRProgram:
     recursion bounded 32
     let items = program_items(prog)
-    let sigs = ir_collect_sigs(items)
-    let reachable = ir_reachable_actions(items)
+    # Signature inference rounds and the reachability walk are churn whose
+    # only survivors are the tables themselves: build them in a phase and
+    # copy the tables home.
+    scratch_begin()
+    let sigs_raw = ir_collect_sigs(items)
+    let reachable_raw = ir_reachable_actions(items)
+    scratch_end()
+    let sigs = ir_copy_sigs_home(sigs_raw)
+    let reachable = copy_list_home(reachable_raw)
     let funcs = []
     let errors = []
     let seen = []
@@ -1936,7 +1964,7 @@ action ir_func_named(funcs, name: text) -> IRFunc:
     for f in funcs:
         if (f).name == name:
             return f
-    return IRFunc(name: "", params: [], ret: "void", slots: [], body: [])
+    return IRFunc(name: "", params: [], ret: "void", slots: [], body: [], bound: 0)
 
 # ── textual form (for diagnostics and the report) ───────────────────────
 
@@ -1974,8 +2002,12 @@ action ir_render_func(f: IRFunc) -> text:
 action ir_render_phase(prog: AstNode) -> text:
     recursion bounded 32
     let items = program_items(prog)
-    let sigs = ir_collect_sigs(items)
-    let reachable = ir_reachable_actions(items)
+    scratch_begin()
+    let sigs_raw = ir_collect_sigs(items)
+    let reachable_raw = ir_reachable_actions(items)
+    scratch_end()
+    let sigs = ir_copy_sigs_home(sigs_raw)
+    let reachable = copy_list_home(reachable_raw)
     let head = ""
     let body = ""
     let seen = []
@@ -1988,23 +2020,42 @@ action ir_render_phase(prog: AstNode) -> text:
                     if r == (item).name:
                         skip = 0
             if skip == 0:
+                # Lowering and rendering share the phase: the funcs are dead
+                # once their text survives in the body, so rendering after
+                # scratch_end only moved the render churn into the main arena.
+                # The pieces accumulate in phase-local buffers and are
+                # appended home after scratch_end: appending into a home
+                # buffer while the phase is home would strand its fallback
+                # growth allocations in the phase.
                 scratch_begin()
                 let r = ir_lower_func(item, items, sigs)
-                scratch_end()
+                let head_piece = ""
+                let body_piece = ""
+                let phase_seen = []
                 for e in ((r)[1] otherwise []):
-                    head += ("error: " + e + "\n")
+                    head_piece += ("error: " + e + "\n")
                 for f in ((r)[0] otherwise []):
                     let nm = ((f).name + "")
-                    # Index reads cannot keep the buffer, so the duplicate scan is
-                    # written as one: the list of names then grows in place instead
-                    # of being copied once per routine.
-                    let si = 0
-                    while si < len(seen) bounded 1000000000:
-                        if ((seen)[si] otherwise "") == nm:
-                            head += ("error: E_KAZE_IR_INVALID: duplicate routine '" + nm + "'\n")
-                        si += 1
-                    seen += [nm]
-                    body += ir_render_func(f)
+                    let hits = 0
+                    for old in seen:
+                        if old == nm:
+                            hits += 1
+                    for old in phase_seen:
+                        if old == nm:
+                            hits += 1
+                    let hi = 0
+                    while hi < hits bounded 1000000:
+                        head_piece += ("error: E_KAZE_IR_INVALID: duplicate routine '" + nm + "'\n")
+                        hi += 1
+                    phase_seen += [nm]
+                    body_piece += ir_render_func(f)
+                scratch_end()
+                if head_piece != "":
+                    head += head_piece
+                if body_piece != "":
+                    body += body_piece
+                for nm in phase_seen:
+                    seen += [copy_text_home(nm)]
     return (head + body)
 
 action ir_render(prog: IRProgram) -> text:

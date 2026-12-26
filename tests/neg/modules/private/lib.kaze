@@ -1,0 +1,5 @@
+pub action visible() -> num:
+    return 1
+
+action hidden() -> num:
+    return 2

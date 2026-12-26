@@ -1,13 +1,5 @@
 # backend-diff waivers -- named, dated gaps in strict/stdlib/parallel parity.
 #
-# Format: <program> <YYYY-MM-DD> <reason>. An unlisted failure is a gate
-# failure. A waiver only covers a defect already tracked elsewhere; the list
-# must shrink, never grow.
-ed25519                2026-12-03 c99 exceeds the 4 GiB arena cap at HEAD; tracked in Plan 21 Wave 3
-model_open_declared_ok 2026-12-03 native has no scalar model_open; backend coverage gap (A-4)
-recursion_depth_exceeded 2026-12-03 neither the C99 nor the native emitter installs a recursion frame counter; the fixture keeps the contract visible
-bin                    2026-12-08 Plan 24 std/bin is a C99 runtime surface; the native backend has no scalar buffer/descriptor implementation
-bit                    2026-12-08 Plan 24 std/bit is a C99 runtime surface; the native backend has no scalar bitplane implementation
-ioq                    2026-12-08 Plan 24 std/ioq is a C99 runtime surface; the native backend has no scalar queue implementation
-agent                  2026-12-17 native scalar subset has no TRY statement; the agent rollback path is C99-only
-rag                    2026-12-17 native backend has no model/tensor builtins; the RAG inference path is the C99 runtime surface
+# No entries. A backend gap is refused upfront by `kaze check` with
+# E_KAZE_BACKEND_UNSUPPORTED, and backend-diff.sh proves that refusal instead
+# of waiving the divergence.

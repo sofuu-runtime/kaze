@@ -1,0 +1,7 @@
+action main() -> num:
+    let total = 0
+    let n = 0
+    while n < 3 bounded 4:
+        total += n
+        n += 1
+    return total

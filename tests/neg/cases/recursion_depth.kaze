@@ -1,0 +1,8 @@
+action dive(n: num) -> num:
+    recursion bounded 2
+    if n <= 0:
+        return 0
+    return dive(n - 1)
+
+action main() -> num:
+    return dive(8)

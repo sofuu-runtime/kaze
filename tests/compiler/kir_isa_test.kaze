@@ -1,0 +1,137 @@
+# tests/compiler/kir_isa_test.kaze -- the Plan 35 U0 KIR opcode and type table.
+#
+# Proves the contract the later KIR phases rely on: the table is contiguous and
+# indexed by its own number, names are unique, every named type/outcome/effect
+# is present, terminators are real opcodes, and the safety instruction numbers
+# are frozen.
+use "./../../compiler/kir_isa.kaze"
+action starts_with(s: text, prefix: text) -> bool:
+    if len(s) < len(prefix):
+        return false
+    let i = 0
+    while i < len(prefix) bounded 64:
+        if ((s)[i] otherwise "") != ((prefix)[i] otherwise ""):
+            return false
+        i += 1
+    return true
+
+test "the opcode table is contiguous and every name matches its number":
+    let ops = kir_opcodes()
+    let names = kir_opcode_names()
+    let nums = kir_opcode_numbers()
+    require len(ops) == kir_opcode_count()
+    require len(names) == kir_opcode_count()
+    require len(nums) == kir_opcode_count()
+    let i = 0
+    while i < kir_opcode_count() bounded 100:
+        let n = ((nums)[i] otherwise (0 - 1))
+        let nm = ((names)[i] otherwise "")
+        let op = ((ops)[i] otherwise "")
+        require n == i
+        require kir_opcode_known(i) == 1
+        require kir_opcode_name(i) == nm
+        require starts_with(op, nm)
+        i += 1
+
+test "no two KIR opcodes share an entry":
+    let ops = kir_opcodes()
+    let i = 0
+    while i < kir_opcode_count() bounded 100:
+        let j = 0
+        while j < i bounded 100:
+            require ((ops)[i] otherwise "") != ((ops)[j] otherwise "")
+            j += 1
+        i += 1
+
+test "the type and metadata tables name the Plan 35 types":
+    require kir_type_known("void") == 1
+    require kir_type_known("bool") == 1
+    require kir_type_known("i64") == 1
+    require kir_type_known("f64") == 1
+    require kir_type_known("u8") == 1
+    require kir_type_known("ptr") == 1
+    require kir_type_known("str_view") == 1
+    require kir_type_known("struct") == 1
+    require kir_type_known("slice") == 1
+    require kir_type_known("vec") == 1
+    require kir_type_known("val") == 1
+    require kir_type_known("string") == 0
+    require len(kir_types()) == 7
+    require len(kir_aggregates()) == 4
+    require len(kir_metadata()) == 4
+    require len(kir_outcomes()) == 7
+    require len(kir_side_effects()) == 5
+    guard true
+
+test "every terminator is a defined opcode and nothing else is":
+    let terms = kir_terminators()
+    require kir_is_terminator("br") == 1
+    require kir_is_terminator("cond_br") == 1
+    require kir_is_terminator("switch") == 1
+    require kir_is_terminator("ret") == 1
+    require kir_is_terminator("trap") == 1
+    require kir_is_terminator("call") == 0
+    require kir_is_terminator("add") == 0
+    for t in terms:
+        let found = 0
+        for nm in kir_opcode_names():
+            if nm == t:
+                found = 1
+        require found == 1
+
+test "opcodes are grouped and unknown numbers are refused":
+    require kir_opcode_known((0 - 1)) == 0
+    require kir_opcode_known(kir_opcode_count()) == 0
+    require kir_opcode_name((0 - 1)) == ""
+    require kir_opcode_name(kir_opcode_count()) == ""
+    require kir_opcode_group((0 - 1)) == ""
+    require kir_opcode_group(kir_opcode_count()) == ""
+    require kir_opcode_group(0) == "const"
+    require kir_opcode_group(5) == "const"
+    require kir_opcode_group(6) == "arith_i64"
+    require kir_opcode_group(16) == "arith_i64"
+    require kir_opcode_group(17) == "arith_f64"
+    require kir_opcode_group(21) == "arith_f64"
+    require kir_opcode_group(22) == "memory"
+    require kir_opcode_group(26) == "memory"
+    require kir_opcode_group(27) == "control"
+    require kir_opcode_group(32) == "control"
+    require kir_opcode_group(33) == "runtime"
+    require kir_opcode_group(37) == "runtime"
+    require kir_opcode_group(38) == "parallel"
+    require kir_opcode_group(40) == "parallel"
+    let i = 0
+    while i < kir_opcode_count() bounded 100:
+        require kir_opcode_group(i) != ""
+        i += 1
+
+test "the frozen numbers name the Plan 35 safety instructions":
+    require kir_opcode_name(0) == "const_i64"
+    require kir_opcode_name(6) == "iadd_checked"
+    require kir_opcode_name(9) == "idiv_checked"
+    require kir_opcode_name(10) == "imod_checked"
+    require kir_opcode_name(14) == "iadd_sat"
+    require kir_opcode_name(21) == "fassert_finite"
+    require kir_opcode_name(22) == "arena_alloc"
+    require kir_opcode_name(23) == "arena_mark"
+    require kir_opcode_name(24) == "arena_rewind"
+    require kir_opcode_name(25) == "bounds_check"
+    require kir_opcode_name(26) == "secret_zero"
+    require kir_opcode_name(27) == "br"
+    require kir_opcode_name(28) == "cond_br"
+    require kir_opcode_name(29) == "switch"
+    require kir_opcode_name(30) == "call"
+    require kir_opcode_name(31) == "call_cap"
+    require kir_opcode_name(32) == "ret"
+    require kir_opcode_name(33) == "trap"
+    require kir_opcode_name(34) == "loop_tick"
+    require kir_opcode_name(35) == "frame_enter"
+    require kir_opcode_name(36) == "frame_leave"
+    require kir_opcode_name(37) == "fuel_tick"
+    require kir_opcode_name(38) == "par_for"
+    require kir_opcode_name(39) == "par_map"
+    require kir_opcode_name(40) == "par_filter"
+    let first = ((kir_opcodes())[0] otherwise "")
+    let last = ((kir_opcodes())[40] otherwise "")
+    require first == "const_i64@0"
+    require last == "par_filter@40"

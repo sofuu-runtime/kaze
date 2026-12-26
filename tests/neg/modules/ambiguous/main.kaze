@@ -1,0 +1,5 @@
+use "./a.kaze"
+use "./b.kaze"
+
+action main():
+    return same()

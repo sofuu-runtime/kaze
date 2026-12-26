@@ -1,0 +1,4 @@
+use { hidden } from "./lib.kaze"
+
+action main():
+    return hidden()

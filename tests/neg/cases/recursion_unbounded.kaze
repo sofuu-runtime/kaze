@@ -1,0 +1,7 @@
+action f(n) -> num:
+    if n <= 0:
+        return 0
+    return f(n - 1)
+
+action main() -> num:
+    return f(3)

@@ -184,7 +184,7 @@ int kaze_prepare(const char *src, const char *entry)
     kz_cached_len = bc_len;
     snprintf(kz_cached_entry, sizeof kz_cached_entry, "%s", entry != NULL ? entry : "main");
     kz_last_ok = 1;
-    kz_set_out("prepared", 8);
+    kz_set_out_cstr("prepared");
     return 1;
 }
 
@@ -195,7 +195,7 @@ const char *kaze_invoke(const char *args_json)
     kz_slice_status_t status = KZ_SLICE_YIELD;
     if (kz_cached_bc == NULL) {
         kz_last_ok = 0;
-        kz_set_out("E_KAZE_STATE: no prepared program", 33);
+        kz_set_out_cstr("E_KAZE_STATE: no prepared program");
         return kz_out;
     }
     if (kz_vm != NULL) { kz_vm_destroy(kz_vm); kz_vm = NULL; }
@@ -215,7 +215,7 @@ const char *kaze_invoke(const char *args_json)
     }
     if (!found) {
         kz_last_ok = 0;
-        kz_set_out("E_KAZE_ENTRY: no such routine", 28);
+        kz_set_out_cstr("E_KAZE_ENTRY: no such routine");
         return kz_out;
     }
     if (!kz_vm_start(kz_vm, idx, (args_json != NULL && args_json[0] != 0) ? args_json : NULL)) {
@@ -230,7 +230,7 @@ const char *kaze_invoke(const char *args_json)
     }
     if (status == KZ_SLICE_CAP_REQ) {
         kz_last_ok = 0;
-        kz_set_out("E_CAP_MISSING: the playground host grants no capabilities to this build", 73);
+        kz_set_out_cstr("E_CAP_MISSING: the playground host grants no capabilities to this build");
     } else if (status == KZ_SLICE_ERR) {
         kz_embed_result_t r = kz_vm_finish(kz_vm);
         kz_set_result(r);

@@ -21,6 +21,7 @@
 #endif
 
 #include "kaze_rt.h"
+#include "kaze_rt_abi.h"
 
 #ifndef KAZE_NO_HEAP
 /* Declared here rather than by including <stdlib.h>: the runtime's include
@@ -54,17 +55,174 @@ extern void free(void *ptr);
 /* Traps                                                                      */
 /* ------------------------------------------------------------------------- */
 
+typedef struct kaze_trace_slot_t {
+    const char *fn;
+    int line;
+    const char *tag;
+} kaze_trace_slot_t;
+
+/* Zero-initialised static storage: no writable __DATA pages, and the diagnostic
+ * path never allocates, so a trap can still describe itself when the arena is
+ * exhausted or KAZE_NO_HEAP removes the heap. */
+static kaze_trace_slot_t kaze_trace_ring[KAZE_TRACE_MAX];
+static unsigned kaze_trace_count_value = 0;
+static unsigned kaze_trace_next = 0;
+static char kaze_last_cap_buf[KAZE_LAST_CAP_MAX];
+static const kaze_arena_t *kaze_primary_arena = NULL;
+
+void kaze_trace_push(const char *fn, int line, const char *tag)
+{
+    unsigned slot = kaze_trace_next;
+    kaze_trace_ring[slot].fn = (fn != NULL) ? fn : "";
+    kaze_trace_ring[slot].line = line;
+    kaze_trace_ring[slot].tag = (tag != NULL) ? tag : "";
+    kaze_trace_next = (slot + 1u) % (unsigned)KAZE_TRACE_MAX;
+    if (kaze_trace_count_value < (unsigned)KAZE_TRACE_MAX) {
+        kaze_trace_count_value++;
+    }
+}
+
+void kaze_trace_set_last_cap(const char *family, const char *op)
+{
+    const char *f = (family != NULL) ? family : "";
+    const char *o = (op != NULL) ? op : "";
+    if (o[0] == '\0') {
+        snprintf(kaze_last_cap_buf, sizeof kaze_last_cap_buf, "%s", f);
+    } else if (f[0] == '\0') {
+        snprintf(kaze_last_cap_buf, sizeof kaze_last_cap_buf, "%s", o);
+    } else {
+        snprintf(kaze_last_cap_buf, sizeof kaze_last_cap_buf, "%s.%s", f, o);
+    }
+}
+
+void kaze_trace_reset(void)
+{
+    memset(kaze_trace_ring, 0, sizeof kaze_trace_ring);
+    kaze_trace_count_value = 0;
+    kaze_trace_next = 0;
+    kaze_last_cap_buf[0] = '\0';
+}
+
+/* Emit one JSON string literal on stderr. Written with fprintf only: the
+ * bare-metal <stdio.h> stub declares fprintf/snprintf but not fputs/fputc, and
+ * this file has to compile for Cortex-M and RISC-V without libc. */
+static void kaze_json_string(const char *s)
+{
+    const unsigned char *p = (const unsigned char *)((s != NULL) ? s : "");
+    (void)fprintf(stderr, "\"");
+    while (*p != 0) {
+        unsigned char c = *p++;
+        if (c == '"') {
+            (void)fprintf(stderr, "\\\"");
+        } else if (c == '\\') {
+            (void)fprintf(stderr, "\\\\");
+        } else if (c == '\b') {
+            (void)fprintf(stderr, "\\b");
+        } else if (c == '\f') {
+            (void)fprintf(stderr, "\\f");
+        } else if (c == '\n') {
+            (void)fprintf(stderr, "\\n");
+        } else if (c == '\r') {
+            (void)fprintf(stderr, "\\r");
+        } else if (c == '\t') {
+            (void)fprintf(stderr, "\\t");
+        } else if (c < 0x20u) {
+            (void)fprintf(stderr, "\\u%04x", (unsigned)c);
+        } else {
+            (void)fprintf(stderr, "%c", (int)c);
+        }
+    }
+    (void)fprintf(stderr, "\"");
+}
+
+static void kaze_emit_json_trap(const char *code, const char *message)
+{
+    size_t used = 0;
+    size_t peak = 0;
+    size_t cap = 0;
+    unsigned i;
+    unsigned shown;
+
+    if (kaze_primary_arena != NULL) {
+        used = kaze_arena_used(kaze_primary_arena);
+        peak = kaze_arena_peak(kaze_primary_arena);
+        cap = kaze_arena_capacity(kaze_primary_arena);
+    }
+    (void)fprintf(stderr, "{\"code\":");
+    kaze_json_string(code);
+    (void)fprintf(stderr, ",\"phase\":\"runtime\",\"message\":");
+    kaze_json_string(message);
+    (void)fprintf(stderr,
+                  ",\"arena_used\":%llu,\"arena_peak\":%llu,\"arena_cap\":%llu,\"last_cap\":",
+                  (unsigned long long)used, (unsigned long long)peak,
+                  (unsigned long long)cap);
+    kaze_json_string(kaze_last_cap_buf);
+    (void)fprintf(stderr, ",\"trace\":[");
+    shown = (kaze_trace_count_value < (unsigned)KAZE_TRACE_MAX)
+                ? kaze_trace_count_value
+                : (unsigned)KAZE_TRACE_MAX;
+    for (i = 0; i < shown; i++) {
+        /* When the ring wrapped, oldest first: index from next when full. */
+        unsigned slot = (kaze_trace_count_value >= (unsigned)KAZE_TRACE_MAX)
+                            ? ((kaze_trace_next + i) % (unsigned)KAZE_TRACE_MAX)
+                            : i;
+        if (i > 0) {
+            (void)fprintf(stderr, ",");
+        }
+        (void)fprintf(stderr, "{\"fn\":");
+        kaze_json_string(kaze_trace_ring[slot].fn);
+        (void)fprintf(stderr, ",\"line\":%d}", kaze_trace_ring[slot].line);
+    }
+    (void)fprintf(stderr, "]}\n");
+}
+
+static int kaze_text_is(const char *s, const char *want)
+{
+    while (*want != 0) {
+        if (*s != *want) {
+            return 0;
+        }
+        s++;
+        want++;
+    }
+    return *s == 0;
+}
+
 static int kaze_stderr_handler(const char *code, const char *message)
 {
+    const char *format;
+
     if (code == NULL) {
         code = "E_KAZE_BADARG";
     }
     if (message == NULL) {
         message = "";
     }
+    format = getenv("KAZE_ERR_FORMAT");
+    if (format != NULL && kaze_text_is(format, "json")) {
+        kaze_emit_json_trap(code, message);
+        return 1;
+    }
     /* One line, no allocation: a trap may fire while the arena is exhausted,
      * so the diagnostic path must not depend on the arena. */
     fprintf(stderr, "%s: %s\n", code, message);
+    {
+        const char *trace = getenv("KAZE_TRAP_TRACE");
+        if (trace != NULL && trace[0] != '\0' && !kaze_text_is(trace, "0")) {
+            unsigned i;
+            unsigned shown = (kaze_trace_count_value < (unsigned)KAZE_TRACE_MAX)
+                                 ? kaze_trace_count_value
+                                 : (unsigned)KAZE_TRACE_MAX;
+            for (i = 0; i < shown; i++) {
+                unsigned slot = (kaze_trace_count_value >= (unsigned)KAZE_TRACE_MAX)
+                                    ? ((kaze_trace_next + i) % (unsigned)KAZE_TRACE_MAX)
+                                    : i;
+                fprintf(stderr, "  trace: %s:%d (%s)\n",
+                        kaze_trace_ring[slot].fn, kaze_trace_ring[slot].line,
+                        kaze_trace_ring[slot].tag);
+            }
+        }
+    }
     return 1;
 }
 
@@ -131,7 +289,11 @@ const char *kaze_code_name(kaze_code_t code)
 
 int kaze_trap(kaze_code_t code, const char *message)
 {
-    return kaze_resolve_handler()(kaze_code_name(code), message);
+    const char *name = kaze_code_name(code);
+    /* Every trap leaves one trace frame, so a JSON trap report always carries
+     * the code that fired even when no higher-level trace was installed. */
+    kaze_trace_push("kaze_trap", __LINE__, name);
+    return kaze_resolve_handler()(name, message);
 }
 
 /* A trap message that names the operands. snprintf into a small stack buffer
@@ -185,6 +347,9 @@ void kaze_arena_init(kaze_arena_t *arena, void *buffer, size_t capacity)
     /* Caller-owned storage: one fixed block, no chain, nothing to free later.
      * Zero first so an uninitialised header never looks like an owned one. */
     memset(arena, 0, sizeof *arena);
+    if (kaze_primary_arena == NULL) {
+        kaze_primary_arena = arena;
+    }
     if (buffer == NULL || capacity == 0) {
         return;
     }
@@ -361,6 +526,9 @@ bool kaze_arena_init_heap(kaze_arena_t *arena, size_t capacity)
     arena->raw = first->raw;
     arena->first = first;
     arena->cur = first;
+    if (kaze_primary_arena == NULL) {
+        kaze_primary_arena = arena;
+    }
     return true;
 }
 
@@ -370,6 +538,9 @@ void kaze_arena_free(kaze_arena_t *arena)
 
     if (arena == NULL) {
         return;
+    }
+    if (kaze_primary_arena == arena) {
+        kaze_primary_arena = NULL;
     }
     block = arena->first;
     while (block != NULL) {
@@ -397,6 +568,7 @@ void kaze_arena_adopt(kaze_arena_t *dst, kaze_arena_t *src)
     dst->base = dst->cur->data;
     dst->cap = dst->cur->cap;
     dst->offset = dst->cur->used;
+    dst->used_total = kaze_arena_used(dst);
     memset(src, 0, sizeof *src);
 }
 #else
@@ -440,7 +612,9 @@ void *kmalloc(kaze_arena_t *arena, size_t size)
         return arena->base + start;
     }
     if (pad <= remaining && size <= (remaining - pad)) {
+        size_t advance = (start + size) - arena->offset;
         arena->offset = start + size;
+        arena->used_total += advance;
         if (arena->cur != NULL) {
             arena->cur->used = arena->offset;
         }
@@ -454,6 +628,7 @@ void *kmalloc(kaze_arena_t *arena, size_t size)
         if (kaze_arena_grow(arena, size) != NULL) {
             arena->offset = size; /* a new block's data is already 8-byte aligned */
             arena->cur->used = size;
+            arena->used_total += size;
             return arena->base;
         }
         if (arena->failed) {
@@ -462,6 +637,48 @@ void *kmalloc(kaze_arena_t *arena, size_t size)
     }
 #endif
     return kaze_arena_oom(arena, size);
+}
+
+
+kaze_arena_mark_t kaze_arena_mark(const kaze_arena_t *arena)
+{
+    kaze_arena_mark_t mark;
+    mark.cur = arena ? arena->cur : NULL;
+    mark.offset = arena ? arena->offset : 0;
+    mark.used_total = arena ? arena->used_total : 0;
+    return mark;
+}
+
+bool kaze_arena_rewind(kaze_arena_t *arena, kaze_arena_mark_t mark)
+{
+    kaze_arena_block_t *block;
+    if (arena == NULL || mark.cur == NULL) return false;
+    /* Verify the mark's block still belongs to this arena. */
+    for (block = arena->first; block != NULL; block = block->next) {
+        if (block == mark.cur) break;
+    }
+    if (block == NULL) return false;
+    /* Free blocks newer than the marked block. */
+    block = mark.cur->next;
+    while (block != NULL) {
+        kaze_arena_block_t *next = block->next;
+#ifndef KAZE_NO_HEAP
+        free(block->raw);
+#else
+        (void)next;
+        return false;
+#endif
+        block = next;
+    }
+    mark.cur->next = NULL;
+    mark.cur->used = mark.offset;
+    arena->cur = mark.cur;
+    arena->base = mark.cur->data;
+    arena->cap = mark.cur->cap;
+    arena->offset = mark.offset;
+    arena->used_total = mark.used_total;
+    arena->failed = false;
+    return true;
 }
 
 void kaze_arena_reset(kaze_arena_t *arena)
@@ -484,6 +701,7 @@ void kaze_arena_reset(kaze_arena_t *arena)
         arena->base = arena->first->data;
         arena->cap = arena->first->cap;
         arena->offset = 0;
+        arena->used_total = 0;
         arena->failed = false;
         return;
     }
@@ -491,6 +709,7 @@ void kaze_arena_reset(kaze_arena_t *arena)
     /* Caller-owned storage or an unbound header: the bulk free is a cursor
      * move. Capacity, ownership and the base pointer survive. */
     arena->offset = 0;
+    arena->used_total = 0;
     arena->failed = false;
 }
 
@@ -549,6 +768,11 @@ size_t kaze_arena_used(const kaze_arena_t *arena)
         total += used;
     }
     return total;
+}
+
+size_t kaze_arena_peak(const kaze_arena_t *arena)
+{
+    return (arena != NULL) ? arena->used_total : 0u;
 }
 
 size_t kaze_arena_capacity(const kaze_arena_t *arena)

@@ -1,0 +1,4 @@
+use "./yqvvuchi.kaze"
+use "./hmjzpxhv.kaze"
+action main() -> num:
+    return 0

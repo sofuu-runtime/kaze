@@ -238,7 +238,7 @@ action qbe_slots_with_params(f: IRFunc) -> list:
             slots += [[name, ((s)[1] otherwise "f64")]]
     return slots
 
-action qbe_stmt(ins: IRInstr, slots, msgs, strs, uid, fret) -> text:
+action qbe_stmt(ins: IRInstr, slots, msgs, strs, uid, fret, instrumented) -> text:
     let op = (ins).op
     let d = (ins).dst
     let a = (ins).a
@@ -407,10 +407,15 @@ action qbe_stmt(ins: IRInstr, slots, msgs, strs, uid, fret) -> text:
         let fall = ("@kz_f" + ir_num_text(uid))
         return ("    jnz " + a + ", " + qbe_label(b) + ", " + fall + "\n" + fall + "\n")
     if op == "ret":
+        let leave = ""
+        if instrumented == 1:
+            leave = "    call $kaze_native_frame_leave()\n"
         if a == "":
-            return "    ret\n"
-        return ("    ret " + a + "\n")
+            return (leave + "    ret\n")
+        return (leave + "    ret " + a + "\n")
     if op == "ret_void":
+        if instrumented == 1:
+            return "    call $kaze_native_frame_leave()\n    ret\n"
         return "    ret\n"
     if op == "trap":
         let sym = qbe_msg_sym(msgs, a)
@@ -468,6 +473,10 @@ action qbe_func(f: IRFunc, msgs, strs) -> text:
         head = (head + ret + " ")
     head = (head + qbe_fn((f).name) + "(" + qbe_params(f) + ") {\n")
     let out = (head + "@start\n")
+    let instrumented = 0
+    if (f).bound > 0:
+        instrumented = 1
+        out = (out + "    call $kaze_native_frame_enter(l " + qbe_str_sym(strs, (f).name) + ", l " + ir_num_text((f).bound) + ")\n")
     let slots = qbe_slots_with_params(f)
     let seen = []
     for p in (f).params:
@@ -488,10 +497,12 @@ action qbe_func(f: IRFunc, msgs, strs) -> text:
     let uid = 0
     let last = ""
     for ins in (f).body:
-        out += qbe_stmt(ins, slots, msgs, strs, uid, (f).ret)
+        out += qbe_stmt(ins, slots, msgs, strs, uid, (f).ret, instrumented)
         uid += 1
         last = (ins).op
     if (last != "ret") and (last != "ret_void") and (last != "br"):
+        if instrumented == 1:
+            out += "    call $kaze_native_frame_leave()\n"
         if (f).ret == "void":
             out += "    ret\n"
         else:
@@ -631,6 +642,9 @@ action emit_qbe_phase(prog: AstNode) -> text:
                 let fs = ((r)[0] otherwise [])
                 all_msgs += qbe_collect_msgs_funcs(fs)
                 all_strs += qbe_collect_strs_funcs(fs)
+                for f in fs:
+                    if (f).bound > 0:
+                        all_strs += [(f).name]
     let msgs = []
     for m in all_msgs:
         if has_name(msgs, m) == 0:

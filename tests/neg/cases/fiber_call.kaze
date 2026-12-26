@@ -1,0 +1,5 @@
+fiber worker() -> num:
+    return 1
+
+action main():
+    return worker()

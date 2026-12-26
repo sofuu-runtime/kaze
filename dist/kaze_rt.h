@@ -156,6 +156,31 @@ const char *kaze_code_name(kaze_code_t code);
 int kaze_trap(kaze_code_t code, const char *message);
 
 /* ------------------------------------------------------------------------- */
+/* Trap diagnostics: trace ring, last capability, JSON errors (Plan 28 ws 4.7) */
+/* ------------------------------------------------------------------------- */
+
+/* The default handler keeps its exact "CODE: message" line unless
+ * KAZE_ERR_FORMAT=json is set, in which case it emits one structured JSON
+ * object on stderr with arena usage/peak/capacity, the last capability call and
+ * the call trace. KAZE_TRAP_TRACE=1 prints the trace after the human line.
+ * Everything here is static storage: the diagnostic path never allocates. */
+#define KAZE_TRACE_MAX 32
+#define KAZE_LAST_CAP_MAX 64
+
+/* Push one frame into the static 32-slot ring buffer. fn and tag must have
+ * static storage duration (string literals or NULL); the buffer copies only the
+ * pointer, so a trap never touches the arena or the heap. */
+void kaze_trace_push(const char *fn, int line, const char *tag);
+
+/* Remember the last capability family/operation, e.g. ("memory", "read"),
+ * rendered as "memory.read" in the JSON trap object. */
+void kaze_trace_set_last_cap(const char *family, const char *op);
+
+/* Clear the trace ring and last capability (used by tests and long-lived
+ * hosts between runs). */
+void kaze_trace_reset(void);
+
+/* ------------------------------------------------------------------------- */
 /* Linear bump arena                                                          */
 /* ------------------------------------------------------------------------- */
 
@@ -183,6 +208,7 @@ typedef struct kaze_arena_t {
     uint8_t *base;   /* current block's first allocatable byte (8-byte aligned) */
     size_t cap;      /* current block's usable bytes */
     size_t offset;   /* current block's next free byte; returned pointers are aligned */
+    size_t used_total; /* bytes consumed across the chain since reset (its high-water mark) */
     bool failed;     /* sticky: some allocation in this run did not fit */
     bool owned;      /* blocks came from kaze_arena_init_heap */
     void *raw;       /* first block's malloc pointer; init_heap only */
@@ -251,7 +277,22 @@ void kaze_arena_reset(kaze_arena_t *arena);
  * smaller plan before allocating anything. */
 bool kaze_arena_require(kaze_arena_t *arena, size_t size);
 
-size_t kaze_arena_used(const kaze_arena_t *arena);      /* bytes consumed across the chain */
+size_t kaze_arena_used(const kaze_arena_t *arena);
+
+/* M6.4: save/restore the arena cursor. Rewind frees blocks allocated after
+ * the mark and restores the recorded block/offset so loop-scoped temporaries
+ * can be reclaimed without a full kaze_arena_reset. Returns false when the
+ * arena or mark is invalid (e.g. the marked block is no longer in the chain). */
+typedef struct kaze_arena_mark_t {
+    kaze_arena_block_t *cur;
+    size_t offset;
+    size_t used_total;
+} kaze_arena_mark_t;
+
+kaze_arena_mark_t kaze_arena_mark(const kaze_arena_t *arena);
+bool kaze_arena_rewind(kaze_arena_t *arena, kaze_arena_mark_t mark);
+      /* bytes consumed across the chain */
+size_t kaze_arena_peak(const kaze_arena_t *arena);      /* high-water mark of bytes consumed */
 size_t kaze_arena_capacity(const kaze_arena_t *arena);  /* bytes usable across the chain */
 bool kaze_arena_failed(const kaze_arena_t *arena);      /* sticky OOM flag */
 

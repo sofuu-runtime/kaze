@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "kaze_rt.h"
+#include "kaze_rt_abi.h"
 
 typedef enum { KZ_VAL_NIL = 0, KZ_VAL_BOOL, KZ_VAL_NUM, KZ_VAL_STR, KZ_VAL_LIST, KZ_VAL_RECORD, KZ_VAL_POINT, KZ_VAL_CHAN, KZ_VAL_FIBER } KzValKind;
 struct KzValue;

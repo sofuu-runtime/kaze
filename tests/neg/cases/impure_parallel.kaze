@@ -1,0 +1,9 @@
+needs log
+action worker(x):
+    needs log
+    log.info("hi")
+    return x + 1
+
+action main():
+    let xs = [1, 2]
+    return parallel_map(xs, worker)

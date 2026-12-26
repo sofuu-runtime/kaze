@@ -20,12 +20,12 @@
  *
  * TLS uses the platform libcurl trust store with peer and hostname
  * verification on. Redirects are followed at most five times, and each
- * redirect target is checked against the same allowlist before it is
- * requested; a relative Location stays on the current origin. A 200 response
- * with a Location header is not a redirect. There is no post-resolution IP
- * check, so the allowlist matches the URL host as written, not the address DNS
- * returns. That limitation is deliberate: the host owns DNS and the policy is
- * documented rather than guessed.
+ * redirect target is scheme/allowlist/DNS checked before it is requested; a
+ * relative Location stays on the current origin. A 200 response with a
+ * Location header is not a redirect. The initial hostname is resolved once
+ * and pinned for libcurl through CURLOPT_RESOLVE; DNS errors fail closed.
+ * Request header lines are rejected if they carry control characters or
+ * newlines (no CRLF injection into the request).
  *
  * Text is NUL-terminated in this runtime, so a response body containing a NUL
  * byte is truncated at the first NUL. The cap is enforced on the wire bytes.
@@ -112,6 +112,49 @@ KZ_MAYBE_UNUSED static size_t kz_http_on_body(char* p, size_t size, size_t nmemb
 
 KZ_MAYBE_UNUSED static inline int kz_http_allowed(const char* host);
 KZ_MAYBE_UNUSED static inline int kz_http_host_of(const char* url, char* out, size_t cap);
+KZ_MAYBE_UNUSED static int kz_http_check_host_dns(const char* host_str, char* err_ip, size_t err_ip_cap);
+
+/* M6.3: case-insensitive prefix/selectors for scheme and host checks. */
+KZ_MAYBE_UNUSED static int kz_http_ascii_lower(int c) {
+    return (c >= 'A' && c <= 'Z') ? (c + 32) : c;
+}
+KZ_MAYBE_UNUSED static int kz_http_ci_prefix(const char* s, const char* prefix) {
+    size_t i;
+    for (i = 0; prefix[i] != 0; i++) {
+        if (s[i] == 0 || kz_http_ascii_lower((unsigned char)s[i]) != kz_http_ascii_lower((unsigned char)prefix[i])) return 0;
+    }
+    return 1;
+}
+KZ_MAYBE_UNUSED static int kz_http_ci_eq_n(const char* a, const char* b, size_t n) {
+    size_t i;
+    for (i = 0; i < n; i++) {
+        if (a[i] == 0 || b[i] == 0) return 0;
+        if (kz_http_ascii_lower((unsigned char)a[i]) != kz_http_ascii_lower((unsigned char)b[i])) return 0;
+    }
+    return 1;
+}
+KZ_MAYBE_UNUSED static int kz_http_scheme_ok(const char* url) {
+    return url != NULL && (kz_http_ci_prefix(url, "http://") || kz_http_ci_prefix(url, "https://"));
+}
+KZ_MAYBE_UNUSED static int kz_http_is_ip_literal(const char* host) {
+    unsigned char tmp[16];
+    char bare[256];
+    const char* start = host;
+    size_t n;
+    if (host == NULL) return 0;
+    if (host[0] == '[') {
+        start = host + 1;
+        n = 0;
+        while (start[n] && start[n] != ']' && n + 1 < sizeof bare) { bare[n] = start[n]; n++; }
+    } else {
+        n = 0;
+        while (start[n] && start[n] != ':' && n + 1 < sizeof bare) { bare[n] = start[n]; n++; }
+    }
+    bare[n] = 0;
+    if (inet_pton(AF_INET, bare, tmp) == 1) return 1;
+    if (inet_pton(AF_INET6, bare, tmp) == 1) return 1;
+    return 0;
+}
 
 KZ_MAYBE_UNUSED static int kz_http_header_name_is(const char* p, size_t n, const char* want) {
     size_t i, wl = strlen(want);
@@ -129,15 +172,35 @@ KZ_MAYBE_UNUSED static int kz_http_header_name_is(const char* p, size_t n, const
  * A relative Location stays on the current origin and is allowed. */
 KZ_MAYBE_UNUSED static int kz_http_redirect_ok(const char* value, char* host, size_t cap) {
     char tmp[2048];
+    char bad[64] = {0};
     const char* v = value;
+    size_t i;
+    if (v == NULL) return 0;
     while (*v == ' ' || *v == '\t') v++;
+    for (i = 0; v[i] != 0; i++) {
+        unsigned char ch = (unsigned char)v[i];
+        if (ch < 0x20 || ch == 0x7f) return 0;
+    }
     if (*v == 0) return 1;
-    if (strncmp(v, "http://", 7) == 0 || strncmp(v, "https://", 8) == 0) {
-        return kz_http_host_of(v, host, cap) && kz_http_allowed(host);
+    if (kz_http_ci_prefix(v, "http://") || kz_http_ci_prefix(v, "https://")) {
+        if (!kz_http_host_of(v, host, cap)) return 0;
+        if (!kz_http_allowed(host)) return 0;
+        if (!kz_http_check_host_dns(host, bad, sizeof bad)) return 0;
+        return 1;
     }
     if (v[0] == '/' && v[1] == '/') {
-        if (snprintf(tmp, sizeof tmp, "http:%s", v) >= (int)sizeof tmp) return 0;
-        return kz_http_host_of(tmp, host, cap) && kz_http_allowed(host);
+        if (snprintf(tmp, sizeof tmp, "https:%s", v) >= (int)sizeof tmp) return 0;
+        if (!kz_http_host_of(tmp, host, cap)) return 0;
+        if (!kz_http_allowed(host)) return 0;
+        if (!kz_http_check_host_dns(host, bad, sizeof bad)) return 0;
+        return 1;
+    }
+    /* Relative path or same-origin reference: no new host is contacted. */
+    if (v[0] == '/' || v[0] == '?' || v[0] == '#') return 1;
+    {
+        const char* colon = strchr(v, ':');
+        const char* slash = strchr(v, '/');
+        if (colon != NULL && (slash == NULL || colon < slash)) return 0;
     }
     return 1;
 }
@@ -200,10 +263,10 @@ KZ_MAYBE_UNUSED static inline int kz_http_allowed(const char* host) {
         while (*p == ' ' || *p == '\t') { p++; if (n > 0) n--; }
         if (n > 0) {
             size_t h = strlen(host);
-            if (h == n && strncmp(p, host, n) == 0) return 1;
+            if (h == n && kz_http_ci_eq_n(p, host, n)) return 1;
             /* "host" in the list also admits "host:port" in the URL, but
              * "host:port" in the list must match that port, not any port. */
-            if (h > n && strncmp(p, host, n) == 0 && host[n] == ':') {
+            if (h > n && kz_http_ci_eq_n(p, host, n) && host[n] == ':') {
                 int entry_has_port = 0;
                 if (p[0] == '[') {
                     size_t i;
@@ -243,19 +306,49 @@ KZ_MAYBE_UNUSED static inline int kz_http_host_of(const char* url, char* out, si
 }
 
 KZ_MAYBE_UNUSED static int kz_http_is_private_ip(const char* ip) {
-    unsigned int a, b, c, d;
+    unsigned char v4[4];
+    unsigned char v6[16];
     if (ip == NULL || ip[0] == 0) return 0;
-    if (strcmp(ip, "::1") == 0 || strcmp(ip, "0:0:0:0:0:0:0:1") == 0) return 1;
-    if (strncmp(ip, "fc", 2) == 0 || strncmp(ip, "fd", 2) == 0 ||
-        strncmp(ip, "FC", 2) == 0 || strncmp(ip, "FD", 2) == 0 ||
-        strncmp(ip, "fe80", 4) == 0 || strncmp(ip, "FE80", 4) == 0) return 1;
-    if (sscanf(ip, "%u.%u.%u.%u", &a, &b, &c, &d) == 4) {
-        if (a == 127) return 1;                         /* 127.0.0.0/8 loopback */
-        if (a == 10) return 1;                          /* 10.0.0.0/8 private */
-        if (a == 172 && (b >= 16 && b <= 31)) return 1; /* 172.16.0.0/12 private */
-        if (a == 192 && b == 168) return 1;             /* 192.168.0.0/16 private */
-        if (a == 169 && b == 254) return 1;             /* 169.254.0.0/16 link-local */
-        if (a == 0) return 1;                           /* 0.0.0.0/8 */
+    if (inet_pton(AF_INET, ip, v4) == 1) {
+        if (v4[0] == 127) return 1;                              /* 127.0.0.0/8 */
+        if (v4[0] == 10) return 1;                               /* 10.0.0.0/8 */
+        if (v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31) return 1;/* 172.16.0.0/12 */
+        if (v4[0] == 192 && v4[1] == 168) return 1;              /* 192.168.0.0/16 */
+        if (v4[0] == 169 && v4[1] == 254) return 1;              /* 169.254.0.0/16 */
+        if (v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127) return 1;/* 100.64.0.0/10 CGNAT */
+        if (v4[0] == 192 && v4[1] == 0 && v4[2] == 0) return 1;  /* 192.0.0.0/24 */
+        if (v4[0] == 198 && (v4[1] == 18 || v4[1] == 19)) return 1; /* 198.18.0.0/15 */
+        if (v4[0] == 0) return 1;                                 /* 0.0.0.0/8 */
+        if (v4[0] >= 224) return 1;                              /* multicast/reserved/broadcast */
+        return 0;
+    }
+    if (inet_pton(AF_INET6, ip, v6) == 1) {
+        size_t i;
+        int all_zero = 1;
+        for (i = 0; i < 16; i++) if (v6[i] != 0) all_zero = 0;
+        if (all_zero) return 1;                                  /* :: */
+        if (v6[0] == 0 && v6[1] == 0 && v6[2] == 0 && v6[3] == 0 &&
+            v6[4] == 0 && v6[5] == 0 && v6[6] == 0 && v6[7] == 0 &&
+            v6[8] == 0 && v6[9] == 0 && v6[10] == 0 && v6[11] == 0 &&
+            v6[12] == 0 && v6[13] == 0 && v6[14] == 0 && v6[15] == 1) return 1; /* ::1 */
+        if ((v6[0] & 0xfe) == 0xfc) return 1;                   /* fc00::/7 ULA */
+        if (v6[0] == 0xfe && (v6[1] & 0xc0) == 0x80) return 1;  /* fe80::/10 link-local */
+        if (v6[0] == 0xff) return 1;                             /* multicast */
+        if (v6[0] == 0 && v6[1] == 0 && v6[2] == 0 && v6[3] == 0 &&
+            v6[4] == 0 && v6[5] == 0 && v6[6] == 0 && v6[7] == 0 &&
+            v6[8] == 0 && v6[9] == 0 && v6[10] == 0xff && v6[11] == 0xff) {
+            char mapped[64];
+            snprintf(mapped, sizeof mapped, "%u.%u.%u.%u", v6[12], v6[13], v6[14], v6[15]);
+            return kz_http_is_private_ip(mapped);                /* ::ffff:a.b.c.d */
+        }
+        if (v6[0] == 0 && v6[1] == 0 && v6[2] == 0 && v6[3] == 0 &&
+            v6[4] == 0 && v6[5] == 0 && v6[6] == 0 && v6[7] == 0 &&
+            v6[8] == 0 && v6[9] == 0 && v6[10] == 0 && v6[11] == 0) {
+            char compat[64];
+            snprintf(compat, sizeof compat, "%u.%u.%u.%u", v6[12], v6[13], v6[14], v6[15]);
+            return kz_http_is_private_ip(compat);                /* ::a.b.c.d compat */
+        }
+        return 0;
     }
     return 0;
 }
@@ -289,9 +382,7 @@ KZ_MAYBE_UNUSED static int kz_http_check_host_dns(const char* host_str, char* er
         char* bracket = strchr(bare, ']');
         if (bracket != NULL) {
             *bracket = 0;
-            if (bracket[1] == ':') {
-                snprintf(port_buf, sizeof port_buf, "%s", bracket + 2);
-            }
+            if (bracket[1] == ':') snprintf(port_buf, sizeof port_buf, "%s", bracket + 2);
             memmove(bare, bare + 1, strlen(bare));
         }
     } else {
@@ -314,16 +405,19 @@ KZ_MAYBE_UNUSED static int kz_http_check_host_dns(const char* host_str, char* er
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     if (getaddrinfo(bare, NULL, &hints, &res) != 0 || res == NULL) {
-        return 1;
+        /* M6.3: fail CLOSED on DNS error instead of letting an unresolvable
+         * hostname bypass the private-address check. */
+        snprintf(err_ip, err_ip_cap, "DNS lookup failed");
+        return 0;
     }
     for (p = res; p != NULL; p = p->ai_next) {
         char ip_str[INET6_ADDRSTRLEN] = {0};
         if (p->ai_family == AF_INET) {
-            struct sockaddr_in* s = (struct sockaddr_in*)p->ai_addr;
-            inet_ntop(AF_INET, &s->sin_addr, ip_str, sizeof ip_str);
+            struct sockaddr_in* sin = (struct sockaddr_in*)p->ai_addr;
+            inet_ntop(AF_INET, &sin->sin_addr, ip_str, sizeof ip_str);
         } else if (p->ai_family == AF_INET6) {
-            struct sockaddr_in6* s = (struct sockaddr_in6*)p->ai_addr;
-            inet_ntop(AF_INET6, &s->sin6_addr, ip_str, sizeof ip_str);
+            struct sockaddr_in6* sin6 = (struct sockaddr_in6*)p->ai_addr;
+            inet_ntop(AF_INET6, &sin6->sin6_addr, ip_str, sizeof ip_str);
         }
         if (ip_str[0] != 0 && kz_http_is_private_ip(ip_str)) {
             if (!kz_http_ip_port_allowed(ip_str, port_buf)) {
@@ -335,6 +429,64 @@ KZ_MAYBE_UNUSED static int kz_http_check_host_dns(const char* host_str, char* er
     }
     freeaddrinfo(res);
     return 1;
+}
+
+/* Resolve a hostname once and format a CURLOPT_RESOLVE entry
+ * "host:port:address" (bracketed for IPv6). Literal IP hosts return 1 with
+ * out[0] == 0 (no pin needed). Resolution failure returns 0. */
+KZ_MAYBE_UNUSED static int kz_http_pin_entry(const char* host_str, int is_https, char* out, size_t cap) {
+    char bare[256];
+    char port[16];
+    size_t len, n = 0;
+    struct addrinfo hints, *res = NULL, *p;
+    out[0] = 0;
+    if (kz_http_is_ip_literal(host_str)) return 1;
+    len = strlen(host_str);
+    if (len >= sizeof bare) len = sizeof bare - 1;
+    memcpy(bare, host_str, len);
+    bare[len] = 0;
+    if (bare[0] == '[') {
+        char* br = strchr(bare, ']');
+        if (br != NULL) { *br = 0; memmove(bare, bare + 1, strlen(bare)); }
+    } else {
+        char* colon = strchr(bare, ':');
+        if (colon != NULL) *colon = 0;
+    }
+    snprintf(port, sizeof port, "%d", is_https ? 443 : 80);
+    {
+        const char* colon = strchr(host_str, ':');
+        if (colon != NULL && host_str[0] != '[') snprintf(port, sizeof port, "%s", colon + 1);
+        if (host_str[0] == '[') {
+            const char* br = strchr(host_str, ']');
+            if (br != NULL && br[1] == ':') snprintf(port, sizeof port, "%s", br + 2);
+        }
+    }
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(bare, port, &hints, &res) != 0 || res == NULL) return 0;
+    for (p = res; p != NULL; p = p->ai_next) {
+        char ip_str[INET6_ADDRSTRLEN] = {0};
+        if (p->ai_family == AF_INET) {
+            struct sockaddr_in* sin = (struct sockaddr_in*)p->ai_addr;
+            inet_ntop(AF_INET, &sin->sin_addr, ip_str, sizeof ip_str);
+            if (ip_str[0]) {
+                snprintf(out, cap, "%s:%s:%s", bare, port, ip_str);
+                n = 1;
+                break;
+            }
+        } else if (p->ai_family == AF_INET6) {
+            struct sockaddr_in6* sin6 = (struct sockaddr_in6*)p->ai_addr;
+            inet_ntop(AF_INET6, &sin6->sin6_addr, ip_str, sizeof ip_str);
+            if (ip_str[0]) {
+                snprintf(out, cap, "%s:%s:[%s]", bare, port, ip_str);
+                n = 1;
+                break;
+            }
+        }
+    }
+    freeaddrinfo(res);
+    return (int)n;
 }
 
 KZ_MAYBE_UNUSED static inline const char* kz_http_error(CURLcode rc, int too_large) {
@@ -392,7 +544,7 @@ KZ_MAYBE_UNUSED static inline KzValue kz_http_request(KzValue method_v, KzValue 
             return kz_http_result(0, 0, "", "", error);
         }
     }
-    if (strncmp(url, "http://", 7) != 0 && strncmp(url, "https://", 8) != 0) {
+    if (!kz_http_scheme_ok(url)) {
         return kz_http_result(0, 0, "", "", "E_HTTP_SCHEME: only http and https are supported");
     }
     if (strcmp(method, "GET") != 0 && strcmp(method, "POST") != 0 &&
@@ -413,12 +565,24 @@ KZ_MAYBE_UNUSED static inline KzValue kz_http_request(KzValue method_v, KzValue 
         while (*line != 0) {
             const char* nl = strchr(line, '\n');
             size_t n = nl ? (size_t)(nl - line) : strlen(line);
+            size_t k;
             if (n > 0) {
                 char* one = (char*)malloc(n + 1);
-                if (one == NULL) break;
+                if (one == NULL) {
+                    curl_slist_free_all(headers);
+                    return kz_http_result(0, 0, "", "", "E_HTTP_BACKEND: out of memory");
+                }
                 memcpy(one, line, n);
                 one[n] = 0;
-                if (n > 0 && one[n - 1] == '\r') one[n - 1] = 0;
+                if (one[n - 1] == '\r') one[n - 1] = 0;
+                for (k = 0; one[k] != 0; k++) {
+                    unsigned char ch = (unsigned char)one[k];
+                    if ((ch < 0x20 && ch != '\t') || ch == 0x7f || ch == '\r' || ch == '\n') {
+                        free(one);
+                        curl_slist_free_all(headers);
+                        return kz_http_result(0, 0, "", "", "E_HTTP_HEADER: request headers may not contain control characters or CR/LF");
+                    }
+                }
                 headers = curl_slist_append(headers, one);
                 free(one);
             }
@@ -436,12 +600,33 @@ KZ_MAYBE_UNUSED static inline KzValue kz_http_request(KzValue method_v, KzValue 
     response.limit = max_bytes;
     response_headers.limit = 64 * 1024;
 
+    {
+        char pin[600];
+        int is_https = kz_http_ci_prefix(url, "https://");
+        if (!kz_http_pin_entry(host, is_https, pin, sizeof pin)) {
+            curl_easy_cleanup(curl);
+            curl_slist_free_all(headers);
+            return kz_http_result(0, 0, "", "", "E_HTTP_DNS: the host did not resolve");
+        }
+        if (pin[0] != 0) {
+            struct curl_slist* resolve = curl_slist_append(NULL, pin);
+            if (resolve == NULL) {
+                curl_easy_cleanup(curl);
+                curl_slist_free_all(headers);
+                return kz_http_result(0, 0, "", "", "E_HTTP_BACKEND: out of memory pinning DNS");
+            }
+            curl_easy_setopt(curl, CURLOPT_RESOLVE, resolve);
+            /* resolve is kept alive through curl_easy_perform below */
+            curl_easy_setopt(curl, CURLOPT_PRIVATE, (void*)resolve);
+        }
+    }
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
     curl_easy_setopt(curl, CURLOPT_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
     {
@@ -465,6 +650,11 @@ KZ_MAYBE_UNUSED static inline KzValue kz_http_request(KzValue method_v, KzValue 
     }
 
     rc = curl_easy_perform(curl);
+    {
+        void* resolve_priv = NULL;
+        curl_easy_getinfo(curl, CURLINFO_PRIVATE, &resolve_priv);
+        if (resolve_priv != NULL) curl_slist_free_all((struct curl_slist*)resolve_priv);
+    }
     {
         char* primary_ip = NULL;
         curl_easy_getinfo(curl, CURLINFO_PRIMARY_IP, &primary_ip);

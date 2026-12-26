@@ -49,6 +49,7 @@ typedef struct kz_compiler_t kz_compiler_t;
 /* `arena_bytes` is the compiler's private bump arena. Zero selects a 256 MiB
  * default, enough for the self-hosted compiler plus a program. */
 kz_compiler_t *kz_embed_compiler_new(size_t arena_bytes);
+void           kz_embed_compiler_reset(kz_compiler_t *c);
 void           kz_embed_compiler_free(kz_compiler_t *c);
 
 kz_embed_result_t kz_embed_check(kz_compiler_t *c, const char *src, size_t len);
@@ -156,6 +157,8 @@ int         kz_vm_error_line(const kz_vm_t *vm);
 
 uint64_t    kz_vm_instructions(const kz_vm_t *vm);
 uint64_t    kz_vm_fuel_used(const kz_vm_t *vm);
+int         kz_vm_current_line(const kz_vm_t *vm);
+size_t      kz_vm_current_pc(const kz_vm_t *vm);
 const char *kz_vm_verdict_kind(const kz_vm_t *vm);   /* "allow", "reject" or NULL */
 const char *kz_vm_verdict_text(const kz_vm_t *vm);
 /* The capability that paused the last KZ_SLICE_CAP_REQ. */

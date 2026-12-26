@@ -1,0 +1,7 @@
+fiber worker() -> int:
+    return 1
+
+action main():
+    spawn worker() as w
+    let v = join w
+    return v

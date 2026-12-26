@@ -1,0 +1,4 @@
+needs: log
+
+action main():
+    send alert "hot"

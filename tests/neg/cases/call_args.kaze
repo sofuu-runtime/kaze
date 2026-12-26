@@ -1,0 +1,3 @@
+action main():
+    let xs = [1, 2]
+    return parallel_map(xs)

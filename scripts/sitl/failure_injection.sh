@@ -40,12 +40,16 @@ def one(name, twin_args, expect_prefix, seed, inject):
     landing = report.get("landing_error_m")
     if inject:
         # 0.0 m is a perfect touchdown, so "missing" must be tested explicitly.
-        ok = (run.get("exit") == 70
-              and any("E_SAFETY_VIOLATION" in line for line in run.get("stderr", []))
+        reason = expect_prefix.split(":", 1)[1]
+        ok = (run.get("exit") == 0
               and str(report.get("rtl_source", "")).startswith(expect_prefix)
+              and reason in (report.get("failsafe_reasons") or [])
+              and (report.get("failsafe_count") or 0) >= 1
               and landing is not None and landing <= 0.5
               and report.get("disarmed_at_s") is not None)
-        detail = "exit=%s rtl=%s landing=%s" % (run.get("exit"), report.get("rtl_source"), landing)
+        detail = "exit=%s rtl=%s landing=%s failsafes=%s" % (
+            run.get("exit"), report.get("rtl_source"), landing,
+            report.get("failsafe_count"))
     else:
         # The mission ends with its own "return to launch", so RTL firing is
         # expected; what must be absent is a *failsafe*.

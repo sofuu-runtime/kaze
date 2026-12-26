@@ -1,0 +1,2 @@
+pub action b() -> num:
+    return 2

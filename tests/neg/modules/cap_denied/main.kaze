@@ -1,0 +1,4 @@
+use "./drone.kaze" as drone
+
+action main():
+    return drone.fly()

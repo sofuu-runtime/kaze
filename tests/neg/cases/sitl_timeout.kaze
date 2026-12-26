@@ -1,0 +1,5 @@
+needs: drone
+
+action main():
+    arm drone
+    return 0

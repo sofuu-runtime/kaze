@@ -28,6 +28,7 @@ OUT = os.path.join(DIST, "kaze_embedded_rt.h")
 # significant; the CLI asks for files by name.
 FILES = [
     "kaze_rt.h",
+    "kaze_rt_abi.h",
     "kaze_rt.c",
     "kaze_wasm.c",
     "kaze_fs.h",

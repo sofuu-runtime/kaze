@@ -273,20 +273,24 @@ KZ_MAYBE_UNUSED static int kz_sitl_enabled(void) {
 
 typedef int (*kz_sitl_cond)(void);
 
-KZ_MAYBE_UNUSED static void kz_sitl_wait(kz_sitl_cond cond, const char* what,
-                                          int disarm_is_abort) {
+/* Returns 1 when the wait finished, 0 when the vehicle aborted it: a failsafe
+ * (or a disarm) ended the leg. The mission decides what to do next -- usually
+ * command its own emergency RTL -- instead of the harness killing the node
+ * with E_SAFETY_VIOLATION while the vehicle is still in the air. */
+KZ_MAYBE_UNUSED static int kz_sitl_wait(kz_sitl_cond cond, const char* what,
+                                         int disarm_is_abort) {
     double start = kz_now_s();
     double limit = (double)kz_env_i("KAZE_SITL_TIMEOUT_MS", 60000) / 1000.0;
     double link_limit = (double)kz_env_i("KAZE_SITL_LINK_TIMEOUT_MS", 3000) / 1000.0;
     for (;;) {
         kz_sitl_pump();
-        if (disarm_is_abort == 1 && kz_tel.have_heartbeat == 1 && kz_tel.armed == 0) {
-            /* The autopilot disarmed while it was supposed to be flying the leg:
-             * a failsafe abort, not a leg in progress. */
-            kz_sitl_fail("E_SAFETY_VIOLATION",
-                         "the vehicle disarmed mid-mission (failsafe abort); it is not flying this leg");
+        if (disarm_is_abort == 1 && kz_tel.have_heartbeat == 1 &&
+            (kz_tel.armed == 0 || kz_tel.failsafe == 1)) {
+            /* The autopilot left the leg it was flying -- a failsafe abort,
+             * not a leg in progress. Report it; do not trap. */
+            return 0;
         }
-        if (cond != NULL && cond() == 1) return;
+        if (cond != NULL && cond() == 1) return 1;
         if (kz_now_s() - start > limit) {
             char msg[256];
             snprintf(msg, sizeof msg, "the vehicle did not finish %s inside %.1f s", what, limit);
@@ -417,7 +421,7 @@ KZ_MAYBE_UNUSED static KzValue kz_sitl_call(const char* recv, const char* op, in
     if (strcmp(op, "arm") == 0) {
         len = kz_mav_command_long(payload, KZ_MAV_CMD_COMPONENT_ARM_DISARM, 1, 1, 1.0f, 0, 0, 0, 0, 0, 0);
         kz_sitl_send(KZ_MAV_MSG_COMMAND_LONG, payload, len);
-        kz_sitl_wait(kz_sitl_wait_armed, "arming", 0);
+        (void)kz_sitl_wait(kz_sitl_wait_armed, "arming", 0);
         return kz_bool(true);
     }
     if (strcmp(op, "takeoff") == 0) {
@@ -425,7 +429,7 @@ KZ_MAYBE_UNUSED static KzValue kz_sitl_call(const char* recv, const char* op, in
         len = kz_mav_command_long(payload, KZ_MAV_CMD_NAV_TAKEOFF, 1, 1, 0, 0, 0, 0, 0, 0,
                                   (float)kz_sitl_target_alt);
         kz_sitl_send(KZ_MAV_MSG_COMMAND_LONG, payload, len);
-        kz_sitl_wait(kz_sitl_wait_alt, "the climb", 1);
+        if (kz_sitl_wait(kz_sitl_wait_alt, "the climb", 1) == 0) return kz_bool(false);
         return kz_bool(true);
     }
     if (strcmp(op, "goto") == 0) {
@@ -448,19 +452,19 @@ KZ_MAYBE_UNUSED static KzValue kz_sitl_call(const char* recv, const char* op, in
                                              KZ_MAV_TYPEMASK_POS_ONLY, 1, 1,
                                              KZ_MAV_FRAME_GLOBAL_RELATIVE_ALT_INT);
         kz_sitl_send(KZ_MAV_MSG_SET_POSITION_TARGET_GLOBAL_INT, payload, len);
-        kz_sitl_wait(kz_sitl_wait_arrival, "the leg", 1);
+        if (kz_sitl_wait(kz_sitl_wait_arrival, "the leg", 1) == 0) return kz_bool(false);
         return kz_bool(true);
     }
     if (strcmp(op, "land") == 0) {
         len = kz_mav_command_long(payload, KZ_MAV_CMD_NAV_LAND, 1, 1, 0, 0, 0, 0, 0, 0, 0);
         kz_sitl_send(KZ_MAV_MSG_COMMAND_LONG, payload, len);
-        kz_sitl_wait(kz_sitl_wait_disarmed, "the landing", 0);
+        (void)kz_sitl_wait(kz_sitl_wait_disarmed, "the landing", 0);
         return kz_bool(true);
     }
     if (strcmp(op, "rtl") == 0) {
         len = kz_mav_command_long(payload, KZ_MAV_CMD_NAV_RETURN_TO_LAUNCH, 1, 1, 0, 0, 0, 0, 0, 0, 0);
         kz_sitl_send(KZ_MAV_MSG_COMMAND_LONG, payload, len);
-        kz_sitl_wait(kz_sitl_wait_disarmed, "the return to launch", 0);
+        (void)kz_sitl_wait(kz_sitl_wait_disarmed, "the return to launch", 0);
         return kz_bool(true);
     }
     if (strcmp(op, "hold") == 0 || strcmp(op, "stop") == 0) {
@@ -504,4 +508,5 @@ KZ_MAYBE_UNUSED static KzValue kz_sitl_call(const char* recv, const char* op, in
     }
     fprintf(stderr, "E_KAZE_CAP_OP: the SITL link does not implement drone.%s\n", op);
     exit(70);
+    return kz_nil(); /* unreachable unless the generated exit() hook caught the trap */
 }

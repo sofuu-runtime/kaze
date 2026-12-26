@@ -1,0 +1,297 @@
+{
+  "hosts": {
+    "40b5a353a34a13c3": {
+      "build": {
+        "kaze_llama_data_bytes": 88,
+        "kaze_wasm": {
+          "brotli_bytes": 402645,
+          "brotli_ceiling_bytes": 409600,
+          "gzip_bytes": 626827,
+          "raw_bytes": 1881546,
+          "sha256": "97ac363294671e11ec6f0470fccb86dac8a2537954a16c2f6d680ae5f5fe3296",
+          "status": "PASS"
+        }
+      },
+      "cells": {
+        "O0": {
+          "binary_bytes_raw": 235616,
+          "binary_bytes_stripped": 222144,
+          "bit_popcnt_dot": {
+            "checksum": "2240398dd833d4d1",
+            "failures": 0,
+            "max_jitter_us": 3302.0,
+            "mb_per_sec": 1301.994,
+            "p50_us": 3040.0,
+            "p95_us": 3149.0,
+            "p99_us": 3475.0
+          },
+          "compile_time_ms": 536.61,
+          "flags": [
+            "-O0"
+          ],
+          "json_scan": {
+            "doc_bytes": 9200,
+            "max_jitter_us": 379206.291,
+            "mb_per_sec": 0.667,
+            "p50_us": 13153.25,
+            "p95_us": 13778.25,
+            "p99_us": 14645.542,
+            "reps": 50,
+            "samples": 100
+          },
+          "peak_rss_kb": 3904.0,
+          "scalar_loop": {
+            "iterations": 200000,
+            "max_jitter_us": 373238.584,
+            "ops_per_sec": 11350281.7,
+            "p50_us": 17620.708,
+            "p95_us": 18122.75,
+            "p99_us": 18681.166,
+            "samples": 100
+          }
+        },
+        "O2": {
+          "binary_bytes_raw": 248480,
+          "binary_bytes_stripped": 238080,
+          "bit_popcnt_dot": {
+            "checksum": "2240398dd833d4d1",
+            "failures": 0,
+            "max_jitter_us": 332.0,
+            "mb_per_sec": 12831.205,
+            "p50_us": 275.0,
+            "p95_us": 479.0,
+            "p99_us": 567.0
+          },
+          "compile_time_ms": 1844.13,
+          "flags": [
+            "-O2"
+          ],
+          "json_scan": {
+            "doc_bytes": 9200,
+            "max_jitter_us": 453913.875,
+            "mb_per_sec": 1.57,
+            "p50_us": 5588.042,
+            "p95_us": 6289.375,
+            "p99_us": 8324.208,
+            "reps": 50,
+            "samples": 100
+          },
+          "peak_rss_kb": 3952.0,
+          "scalar_loop": {
+            "iterations": 200000,
+            "max_jitter_us": 377112.168,
+            "ops_per_sec": 15701771.9,
+            "p50_us": 12737.416,
+            "p95_us": 13484.583,
+            "p99_us": 14405.041,
+            "samples": 100
+          }
+        },
+        "O3": {
+          "binary_bytes_raw": 247584,
+          "binary_bytes_stripped": 238080,
+          "bit_popcnt_dot": {
+            "checksum": "2240398dd833d4d1",
+            "failures": 0,
+            "max_jitter_us": 249.0,
+            "mb_per_sec": 13814.54,
+            "p50_us": 255.0,
+            "p95_us": 447.0,
+            "p99_us": 500.0
+          },
+          "compile_time_ms": 1982.052,
+          "flags": [
+            "-O3"
+          ],
+          "json_scan": {
+            "doc_bytes": 9200,
+            "max_jitter_us": 425396.792,
+            "mb_per_sec": 1.505,
+            "p50_us": 5829.791,
+            "p95_us": 6876.667,
+            "p99_us": 7183.75,
+            "reps": 50,
+            "samples": 100
+          },
+          "peak_rss_kb": 3872.0,
+          "scalar_loop": {
+            "iterations": 200000,
+            "max_jitter_us": 471487.417,
+            "ops_per_sec": 15298025.0,
+            "p50_us": 13073.583,
+            "p95_us": 13799.75,
+            "p99_us": 14026.75,
+            "samples": 100
+          }
+        },
+        "Os": {
+          "binary_bytes_raw": 232112,
+          "binary_bytes_stripped": 221520,
+          "bit_popcnt_dot": {
+            "checksum": "2240398dd833d4d1",
+            "failures": 0,
+            "max_jitter_us": 33.0,
+            "mb_per_sec": 14649.868,
+            "p50_us": 270.0,
+            "p95_us": 287.0,
+            "p99_us": 303.0
+          },
+          "compile_time_ms": 1731.762,
+          "flags": [
+            "-Os"
+          ],
+          "json_scan": {
+            "doc_bytes": 9200,
+            "max_jitter_us": 396648.542,
+            "mb_per_sec": 1.474,
+            "p50_us": 5951.125,
+            "p95_us": 7384.833,
+            "p99_us": 10031.875,
+            "reps": 50,
+            "samples": 100
+          },
+          "peak_rss_kb": 3936.0,
+          "scalar_loop": {
+            "iterations": 200000,
+            "max_jitter_us": 569396.583,
+            "ops_per_sec": 15462971.0,
+            "p50_us": 12934.125,
+            "p95_us": 13739.875,
+            "p99_us": 17501.5,
+            "samples": 100
+          }
+        },
+        "SWAR-O2": {
+          "bit_popcnt_dot": {
+            "checksum": "2240398dd833d4d1",
+            "failures": 0,
+            "max_jitter_us": 51.0,
+            "mb_per_sec": 15177.098,
+            "p50_us": 261.0,
+            "p95_us": 276.0,
+            "p99_us": 288.0
+          },
+          "compile_time_ms": 211.209,
+          "flags": [
+            "-O2",
+            "-DKAZE_BP_FORCE_SWAR"
+          ],
+          "peak_rss_kb": 1376.0
+        }
+      },
+      "fingerprint": {
+        "arch": "arm64",
+        "cc": "cc",
+        "cc_version": "Apple clang version 17.0.0 (clang-1700.6.3.2)",
+        "cores": 10,
+        "cpu": "Apple M2 Pro",
+        "git_sha": "26f3762cadacf6c133352a72d7780b542f757f49+dirty",
+        "os": "darwin",
+        "python": "3.10.19",
+        "ram_gb": 16.0
+      },
+      "generated_utc": "2026-12-19T11:24:20Z",
+      "latency": {
+        "ioq_block_read": {
+          "compile_time_ms": 384.422,
+          "samples": 200,
+          "workers_1": {
+            "batch": 64,
+            "failures": 0,
+            "fd_delta": 0,
+            "max_jitter_us": 2.312,
+            "mb_per_sec": 2297.266,
+            "p50_us": 1.672,
+            "p95_us": 1.969,
+            "p99_us": 3.203,
+            "samples": 200,
+            "workers": 1
+          },
+          "workers_cores": {
+            "batch": 64,
+            "failures": 0,
+            "fd_delta": 0,
+            "max_jitter_us": 6.5,
+            "mb_per_sec": 608.813,
+            "p50_us": 6.078,
+            "p95_us": 10.516,
+            "p99_us": 11.875,
+            "samples": 200,
+            "workers": 10
+          }
+        },
+        "lsp_edit_roundtrip": {
+          "fd_delta": 0,
+          "max_jitter_us": 305.292,
+          "p50_us": 303.708,
+          "p95_us": 429.958,
+          "p99_us": 512.0,
+          "samples": 100
+        },
+        "wasm_cold_start": {
+          "max_jitter_us": 1681.0,
+          "p50_us": 5746.0,
+          "p95_us": 6051.0,
+          "p99_us": 6409.0
+        }
+      },
+      "runtime": {
+        "arena_peak_bytes": 7000,
+        "failures": 0,
+        "fd_delta": 0,
+        "io_cycles": 512,
+        "lsp_peak_rss_kb": 3120,
+        "orphan_tmp_files": 0,
+        "peak_rss_kb": 1584.0,
+        "rss_slope_kb_per_100_ops": 0.0
+      },
+      "scaling": {
+        "parallel_map": {
+          "workers_1": {
+            "compile_time_ms": 193.124,
+            "max_jitter_us": 363021.417,
+            "ops_per_sec": 115945923.8,
+            "p50_us": 220792.583,
+            "p95_us": 583814.0,
+            "p99_us": 583814.0,
+            "peak_rss_kb": 1392.0,
+            "samples": 7,
+            "workers": 1
+          },
+          "workers_cores": {
+            "compile_time_ms": 193.124,
+            "max_jitter_us": 1820.458,
+            "ops_per_sec": 805670130.1,
+            "p50_us": 31774.791,
+            "p95_us": 32993.334,
+            "p99_us": 32993.334,
+            "peak_rss_kb": 1808.0,
+            "samples": 7,
+            "workers": 10
+          },
+          "workers_cores_x4": {
+            "compile_time_ms": 193.124,
+            "max_jitter_us": 1916.625,
+            "ops_per_sec": 833039573.0,
+            "p50_us": 30730.833,
+            "p95_us": 31487.125,
+            "p99_us": 31487.125,
+            "peak_rss_kb": 2832.0,
+            "samples": 7,
+            "workers": 40
+          }
+        }
+      }
+    }
+  },
+  "policy": {
+    "fd_leak_max": 0,
+    "kaze_llama_data_max_bytes": 65536,
+    "kaze_wasm_brotli_max_bytes": 409600,
+    "latency_tolerance_pct": 15.0,
+    "rss_slope_max_kb_per_100_ops": 192.0,
+    "rss_tolerance_pct": 15.0,
+    "throughput_drop_pct": 15.0
+  },
+  "version": 1
+}

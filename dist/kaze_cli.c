@@ -1425,16 +1425,39 @@ static int compiler_emit_test_c(const char *source, Buf *out) {
     return rc;
 }
 
-static int compiler_check(const char *source, Buf *out) {
-    char *argv[5];
+static int compiler_check_opts(const char *source, const char *backend,
+                               const char *target, Buf *out) {
+    char *argv[6];
+    int n = 0;
     int rc;
-    argv[0] = (char *)"kaze";
-    argv[1] = (char *)"check";
-    argv[2] = (char *)source;
-    argv[3] = NULL;
+    argv[n++] = (char *)"kaze";
+    argv[n++] = (char *)"check";
+    argv[n++] = (char *)source;
+    if (backend != NULL || target != NULL) {
+        /* The compiler reads these positionally: backend, then target. */
+        argv[n++] = (char *)(backend != NULL ? backend : "");
+        argv[n++] = (char *)(target != NULL ? target : "");
+    }
+    argv[n] = NULL;
     buf_init(out);
     rc = run_compiler(argv, out);
     return rc;
+}
+
+static int compiler_check(const char *source, Buf *out) {
+    return compiler_check_opts(source, NULL, NULL, out);
+}
+
+/* Refuse an unsupported backend/target pair before a build or run starts.
+ * Returns 1 when the check named E_KAZE_BACKEND_UNSUPPORTED (and printed it). */
+static int upfront_refusal(const char *source, const char *backend, const char *target) {
+    Buf diag;
+    int refused;
+    (void)compiler_check_opts(source, backend, target, &diag);
+    refused = diag.data != NULL && strstr(diag.data, "E_KAZE_BACKEND_UNSUPPORTED") != NULL;
+    if (refused) fwrite(diag.data, 1, diag.len, stderr);
+    buf_free(&diag);
+    return refused;
 }
 
 /* Ask the compiler for the module's semantic AST hash.  The cache uses this
@@ -3273,6 +3296,8 @@ static int cmd_patch(int argc, char **argv) {
 static int cmd_check(int argc, char **argv) {
     int json = 0;
     int holes = 0;
+    const char *backend = NULL;
+    const char *target = NULL;
     StrVec files;
     int i;
     int any_bad = 0;
@@ -3281,6 +3306,10 @@ static int cmd_check(int argc, char **argv) {
     for (i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--json") == 0) json = 1;
         else if (strcmp(argv[i], "--holes") == 0) holes = 1;
+        else if (strncmp(argv[i], "--backend=", 10) == 0) backend = argv[i] + 10;
+        else if (strcmp(argv[i], "--backend") == 0 && i + 1 < argc) backend = argv[++i];
+        else if (strncmp(argv[i], "--target=", 9) == 0) target = argv[i] + 9;
+        else if (strcmp(argv[i], "--target") == 0 && i + 1 < argc) target = argv[++i];
         else if (argv[i][0] == '-' && argv[i][1] != 0) {
             fprintf(stderr, "kaze check: unknown option %s\n", argv[i]);
             vec_free(&files);
@@ -3290,7 +3319,13 @@ static int cmd_check(int argc, char **argv) {
         }
     }
     if (files.len == 0) {
-        fputs("usage: kaze check [--json] [--holes] <file.kaze>...\n", stderr);
+        fputs("usage: kaze check [--json] [--holes] [--backend=c99|native|bytecode] [--target=native|wasm32] <file.kaze>...\n", stderr);
+        vec_free(&files);
+        return KAZE_EXIT_USAGE;
+    }
+    if (backend != NULL && strcmp(backend, "c99") != 0 && strcmp(backend, "native") != 0 &&
+        strcmp(backend, "bytecode") != 0) {
+        fprintf(stderr, "kaze check: unknown backend '%s' (expected c99, native or bytecode)\n", backend);
         vec_free(&files);
         return KAZE_EXIT_USAGE;
     }
@@ -3332,7 +3367,7 @@ static int cmd_check(int argc, char **argv) {
         /* The compiler loads imports itself now, so checking the original file
          * keeps every diagnostic on its real path and line. Bundling here would
          * flatten `as`/`from` imports and mangle the line numbers again. */
-        if (compiler_check(files.items[i], &out) != 0) bad = 1;
+        if (compiler_check_opts(files.items[i], backend, target, &out) != 0) bad = 1;
         else bad = has_diagnostics(out.data) ? 1 : 0;
         if (bad) parse_diagnostics(out.data, &diags);
         if (!json) {
@@ -3792,6 +3827,10 @@ static int cmd_run(int argc, char **argv) {
         return KAZE_EXIT_USAGE;
     }
     if (opts.backend != NULL && strcmp(opts.backend, "native") == 0) {
+        if (upfront_refusal(source, "native", opts.target)) {
+            vec_free(&rest);
+            return KAZE_EXIT_DIAG;
+        }
         rc = run_native_tool("run", source, &rest, &opts, NULL);
         vec_free(&rest);
         return rc;
@@ -3877,12 +3916,22 @@ static int cmd_build(int argc, char **argv) {
         free(dir);
     }
     if (opts.backend != NULL && strcmp(opts.backend, "native") == 0) {
+        if (upfront_refusal(source, "native", opts.target)) {
+            free(output);
+            vec_free(&rest);
+            return KAZE_EXIT_DIAG;
+        }
         rc = run_native_tool("build", source, NULL, &opts, output);
         if (rc == 0) printf("kaze: built %s\n", output);
         if (g_keep_temps) fprintf(stderr, "kaze: temporary files: %s\n", tmpdir);
         free(output);
         vec_free(&rest);
         return rc;
+    }
+    if (is_wasm_target(&opts) && upfront_refusal(source, "c99", "wasm32")) {
+        free(output);
+        vec_free(&rest);
+        return KAZE_EXIT_DIAG;
     }
     {
         BuildStats stats;
@@ -4291,6 +4340,139 @@ static int pkg_manifest_root(const char *manifest, char *out, size_t cap) {
     return 0;
 }
 
+/* Extract the path a manifest value names: a quoted string, or the `path =`
+ * member of an inline table. Returns 0 when the value carries no path. */
+static int pkg_path_token(const char *val, char *out, size_t cap) {
+    const char *at = val;
+    const char *q;
+    const char *end;
+    char quote;
+    size_t n;
+    if (at[0] == '{') {
+        const char *pp = strstr(at, "path");
+        if (pp == NULL) return 0;
+        at = pp + 4;
+    }
+    while (*at == ' ' || *at == '\t') at++;
+    if (*at == '"' || *at == '\'') {
+        quote = *at;
+        q = at + 1;
+    } else {
+        q = strchr(at, '"');
+        if (q == NULL) q = strchr(at, '\'');
+        if (q == NULL) return 0;
+        quote = *q;
+        q++;
+    }
+    end = strchr(q, quote);
+    if (end == NULL) return 0;
+    n = (size_t)(end - q);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, q, n);
+    out[n] = 0;
+    return n > 0;
+}
+
+static int pkg_path_is_remote(const char *p) {
+    if (strstr(p, "://") != NULL) return 1;
+    if (strncmp(p, "git@", 4) == 0) return 1;
+    if (strncmp(p, "registry:", 9) == 0) return 1;
+    return 0;
+}
+
+/* A path is inside the root when its canonical target is the root itself or a
+ * child of it. This is the realpath check the pure-Kaze reader cannot do: it
+ * resolves symlinks, so vendor/link -> ../outside is refused even though the
+ * written path never leaves the tree. */
+static int pkg_path_escapes(const char *root, const char *raw) {
+    char full[PATH_MAX];
+    char *canon;
+    size_t rn;
+    int escapes;
+    if (raw[0] == 0 || pkg_path_is_remote(raw)) return 0;
+    if (raw[0] == '/') snprintf(full, sizeof full, "%s", raw);
+    else snprintf(full, sizeof full, "%s/%s", root, raw);
+    canon = canonical_path(full);
+    if (canon == NULL) return 0;   /* missing or looping: the compiler reports it */
+    rn = strlen(root);
+    escapes = !(strcmp(canon, root) == 0 ||
+                (strncmp(canon, root, rn) == 0 && canon[rn] == '/'));
+    if (escapes) {
+        fprintf(stderr,
+                "E_KAZE_PKG_UNVERIFIED: '%s' resolves to '%s', outside the project root '%s'; "
+                "an ambient network dependency from outside the project is refused\n",
+                raw, canon, root);
+    }
+    free(canon);
+    return escapes;
+}
+
+/* Canonical containment for the entry module and every dependency path in the
+ * manifest. Runs before the compiler so a symlinked dependency cannot smuggle
+ * an outside tree in under an inside-looking path. */
+static int pkg_preflight_paths(const char *manifest) {
+    Buf src;
+    char root[PATH_MAX];
+    char *dir;
+    char section[64] = "";
+    size_t i = 0;
+    int escapes = 0;
+    buf_init(&src);
+    if (read_file(manifest, &src) != 0) {
+        buf_free(&src);
+        return 0;
+    }
+    dir = path_dirname(manifest);
+    if (realpath(dir, root) == NULL) snprintf(root, sizeof root, "%s", dir);
+    free(dir);
+    while (i < src.len) {
+        char line[4096];
+        size_t n = 0;
+        char *p;
+        char *eq;
+        while (i < src.len && src.data[i] != '\n' && n + 1 < sizeof line) line[n++] = src.data[i++];
+        while (i < src.len && src.data[i] != '\n') i++;
+        if (i < src.len) i++;
+        line[n] = 0;
+        p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '#' || *p == 0) continue;
+        if (*p == '[') {
+            char *close = strchr(p, ']');
+            size_t sn;
+            if (close == NULL) continue;
+            p++;
+            sn = (size_t)(close - p);
+            if (sn >= sizeof section) sn = sizeof section - 1;
+            memcpy(section, p, sn);
+            section[sn] = 0;
+            continue;
+        }
+        eq = strchr(p, '=');
+        if (eq == NULL) continue;
+        *eq = 0;
+        {
+            char *key = p;
+            char *val = eq + 1;
+            char *ke = key + strlen(key);
+            while (ke > key && (ke[-1] == ' ' || ke[-1] == '\t')) *--ke = 0;
+            while (*val == ' ' || *val == '\t') val++;
+            {
+                char token[PATH_MAX];
+                if (pkg_path_token(val, token, sizeof token)) {
+                    if (strcmp(section, "dependencies") == 0) {
+                        if (pkg_path_escapes(root, token)) escapes = 1;
+                    } else if (strcmp(section, "package") == 0 && strcmp(key, "entry") == 0) {
+                        if (pkg_path_escapes(root, token)) escapes = 1;
+                    }
+                }
+            }
+        }
+    }
+    buf_free(&src);
+    return escapes;
+}
+
 /* `kaze pkg add <name> <path>` -- strictly local: a dependency that names a
  * URL/registry is refused (no network path exists). Appends or replaces
  * `name = { path = "..." }` under [dependencies]. */
@@ -4522,6 +4704,7 @@ static int cmd_pkg(int argc, char **argv) {
             fprintf(stderr, "kaze pkg %s: no kaze.toml at %s\n", argv[0], manifest);
             return KAZE_EXIT_USAGE;
         }
+        if (pkg_preflight_paths(manifest) != 0) return KAZE_EXIT_DIAG;
         rc = pkg_delegate(manifest, argv[0], &out);
         if (strcmp(argv[0], "lock") == 0 && rc == 0) {
             char root[PATH_MAX];
@@ -4810,6 +4993,17 @@ static int cmd_repl(int argc, char **argv) {
 /* LSP                                                                 */
 /* ------------------------------------------------------------------ */
 
+#if defined(__APPLE__)
+#include <malloc/_malloc_type.h>
+#include <malloc/malloc.h>
+#endif
+
+static void lsp_release_memory(void) {
+#if defined(__APPLE__)
+    (void)malloc_zone_pressure_relief(NULL, 0);
+#endif
+}
+
 static char lsp_msg[1 << 20];
 static char lsp_doc[1 << 20];
 static size_t lsp_doc_len = 0;
@@ -4839,7 +5033,44 @@ static int json_string(const char *src, const char *key, char *out, size_t cap) 
             char e = *p++;
             if (e == 'n') c = '\n';
             else if (e == 't') c = '\t';
-            else c = e;
+            else if (e == 'r') c = '\r';
+            else if (e == 'b') c = '\b';
+            else if (e == 'f') c = '\f';
+            else if (e == 'u' && p[0] && p[1] && p[2] && p[3]) {
+                unsigned cp = 0;
+                int k, ok = 1;
+                for (k = 0; k < 4; k++) {
+                    char h = p[k];
+                    int v = (h >= '0' && h <= '9') ? h - '0' :
+                            (h >= 'a' && h <= 'f') ? h - 'a' + 10 :
+                            (h >= 'A' && h <= 'F') ? h - 'A' + 10 : -1;
+                    if (v < 0) { ok = 0; break; }
+                    cp = (cp << 4) | (unsigned)v;
+                }
+                if (ok) {
+                    p += 4;
+                    if (cp < 0x80) {
+                        c = (char)cp;
+                    } else if (cp < 0x800) {
+                        if (n + 2 < cap) {
+                            out[n++] = (char)(0xC0 | (cp >> 6));
+                            out[n++] = (char)(0x80 | (cp & 0x3F));
+                        }
+                        continue;
+                    } else if (cp >= 0xD800 && cp <= 0xDFFF) {
+                        c = '?';
+                    } else {
+                        if (n + 3 < cap) {
+                            out[n++] = (char)(0xE0 | (cp >> 12));
+                            out[n++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                            out[n++] = (char)(0x80 | (cp & 0x3F));
+                        }
+                        continue;
+                    }
+                } else {
+                    c = 'u';
+                }
+            } else c = e;
         }
         if (n + 1 < cap) out[n++] = c;
     }
@@ -5043,6 +5274,7 @@ static void lsp_publish(const char *uri) {
         if (lsp_embed != NULL) {
             kz_embed_result_t r = kz_embed_check_path(lsp_embed, check_path, strlen(check_path));
             if (r.text != NULL && r.len > 0) buf_append(&out, r.text, r.len);
+            kz_embed_compiler_reset(lsp_embed);
         } else {
             run_compiler(av, &out);
         }
@@ -5091,6 +5323,7 @@ static void lsp_publish(const char *uri) {
     if (used + 4 > sizeof body) used = sizeof body - 4;
     snprintf(body + used, sizeof body - used, "]}}");
     buf_free(&out);
+    lsp_release_memory();
     lsp_write(body);
 }
 
@@ -5608,14 +5841,38 @@ static void dap_send_client_json(const char *body) {
     dap_send_client_raw(body, strlen(body));
 }
 
-static void dap_send_error(const char *client_id, const char *message) {
+static void dap_sanitize_diag(const char *src, size_t len, char *dst, size_t cap) {
+    size_t i, j = 0;
+    for (i = 0; i < len && j + 1 < cap; i++) {
+        char ch = src[i];
+        if (ch == '\n' || ch == '\r' || ch == '\t') {
+            if (j > 0 && dst[j - 1] != ' ') dst[j++] = ' ';
+        } else {
+            dst[j++] = ch;
+        }
+    }
+    while (j > 0 && dst[j - 1] == ' ') j--;
+    dst[j] = 0;
+}
+
+static void dap_send_request_error(const char *json, const char *command, const char *message) {
+    size_t s = 0, l = 0;
     Buf b;
     buf_init(&b);
-    buf_appends(&b, "{\"type\":\"response\",\"success\":false,\"command\":\"\",\"request_seq\":");
-    buf_appends(&b, client_id);
+    buf_appends(&b, "{\"type\":\"response\",\"success\":false,\"command\":");
+    buf_append_json_str(&b, command != NULL ? command : "",
+                        strlen(command != NULL ? command : ""));
+    buf_appends(&b, ",\"request_seq\":");
+    if (json != NULL && dap_json_top_span(json, "seq", &s, &l)) {
+        buf_append(&b, json + s, l);
+    } else {
+        buf_appends(&b, "null");
+    }
     buf_appends(&b, ",\"message\":");
     buf_append_json_str(&b, message, strlen(message));
-    buf_appends(&b, "}");
+    buf_appends(&b, ",\"body\":{\"error\":{\"id\":1,\"format\":");
+    buf_append_json_str(&b, message, strlen(message));
+    buf_appends(&b, ",\"variables\":{}}}}");
     dap_send_client_json(b.data);
     buf_free(&b);
 }
@@ -5639,13 +5896,18 @@ static const char *dap_find_adapter(void) {
 
 /* Ask the pure-Kaze engine (compiler/dap.kaze) to insert debug `#line`
  * anchors and the telemetry helpers into the emitted C. */
-static int dap_debug_source_c(const char *source, const char *src_abs, const char *tmpdir, char **c_path_out) {
+static int dap_debug_source_c(const char *source, const char *src_abs, const char *tmpdir, char **c_path_out,
+                              char *err, size_t err_cap) {
     Buf emitted;
     char *c_path;
     char *dap_av[5];
     Buf out;
     int rc;
     if (compiler_emit_c(source, &emitted) != 0) {
+        char diag[400];
+        dap_sanitize_diag(emitted.data ? emitted.data : "", emitted.len, diag, sizeof diag);
+        if (diag[0] != 0) snprintf(err, err_cap, "kaze-dap: %s", diag);
+        else snprintf(err, err_cap, "E_KAZE_IO: kaze-dap: could not lower %s to C", source);
         buf_free(&emitted);
         return -1;
     }
@@ -5697,8 +5959,24 @@ static int dap_build_binary(const char *source, const char *src_abs, const char 
     StrVec inputs;
     Buf c;
     int rc;
-    if (dap_debug_source_c(source, src_abs, tmpdir, &tagged) != 0) {
-        snprintf(err, err_cap, "kaze-dap: could not prepare debug C for %s", source);
+    err[0] = 0;
+    {
+        Buf checked;
+        if (compiler_check(source, &checked) != 0) {
+            char diag[400];
+            dap_sanitize_diag(checked.data ? checked.data : "", checked.len, diag, sizeof diag);
+            if (strstr(diag, "E_KAZE_") == NULL) {
+                snprintf(err, err_cap, "E_KAZE_PARSE: kaze-dap: %s", diag[0] ? diag : "the source does not check");
+            } else {
+                snprintf(err, err_cap, "kaze-dap: %s", diag);
+            }
+            buf_free(&checked);
+            return -1;
+        }
+        buf_free(&checked);
+    }
+    if (dap_debug_source_c(source, src_abs, tmpdir, &tagged, err, err_cap) != 0) {
+        if (err[0] == 0) snprintf(err, err_cap, "E_KAZE_IO: kaze-dap: could not prepare debug C for %s", source);
         return -1;
     }
     bin = xasprintf("%s/kaze-dbg-bin", tmpdir);
@@ -5997,19 +6275,19 @@ static int cmd_dap(void) {
                     dap_json_unquote(json + ps, pl, src_path, sizeof src_path);
                 }
                 if (src_path[0] == 0) {
-                    dap_send_error("null", "kaze-dap: launch expects a 'program' path to a .kaze source");
+                    dap_send_request_error(json, command, "kaze-dap: launch expects a 'program' path to a .kaze source");
                     continue;
                 }
                 dap_abs_path(src_path, src_abs, sizeof src_abs);
                 if (!is_regular(src_abs)) {
                     char msg[1024];
-                    snprintf(msg, sizeof msg, "kaze-dap: no such source file: %s", src_abs);
-                    dap_send_error("null", msg);
+                    snprintf(msg, sizeof msg, "E_KAZE_IO: kaze-dap: no such source file: %s", src_abs);
+                    dap_send_request_error(json, command, msg);
                     continue;
                 }
                 if (debug_bin == NULL) {
                     if (dap_build_binary(src_abs, src_abs, tmpdir, &debug_bin, err, sizeof err) != 0) {
-                        dap_send_error("null", err);
+                        dap_send_request_error(json, command, err);
                         continue;
                     }
                 }
@@ -6114,7 +6392,7 @@ static int cmd_dap(void) {
                 }
             } else if (strcmp(command, "kaze/telemetry") == 0) {
                 if (!dap_handle_telemetry(&c, json)) {
-                    dap_send_error("null", "kaze/telemetry: missing seq");
+                    dap_send_request_error(json, command, "E_KAZE_ARGS: kaze/telemetry: missing seq");
                 }
             } else {
                 /* Unknown requests are forwarded so lldb-dap can answer. */

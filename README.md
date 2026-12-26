@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/kaze-logo.png" width="128" alt="Kaze Logo" />
+  <img src="editors/vscode/icon.png" width="128" alt="Kaze Logo" />
 </p>
 
 # Kaze
@@ -98,9 +98,10 @@ action duty_check(duty: percent) -> bool:
 - **Production Hardware Buses & Bare-Metal Real-Time**: Memory-mapped register abstraction (`needs: regs`), 400 Hz PWM, 600 kHz DShot ESC driver, SysTick timebase, 1–8 kHz SPI IMU burst polling (0 overruns across 1,000,000 cycles), I2C barometer, bxCAN / DroneCAN (UAVCAN v0), UART DMA, and board support packages for STM32H7 (Pixhawk) and RP2040 (Raspberry Pi Pico) targeting bare-metal ARM Cortex-M with 20 ns PWM jitter.
 - **SITL Physics Simulator & Digital Twin**: Direct UDP MAVLink 2.0 bridge (`dist/kaze_sitl_client.c`, `dist/kaze_mavlink.*`), 3D guided quad aerodynamics, sensor simulation (GPS jitter, baro drift, magnetometer EMI, IMU vibration noise), wind gusts, updrafts, and automated headless mission regression validating zero flight violations and 100% emergency RTL on motor cutout and link loss.
 - **Formal Verification & SMT/Z3 Proofs**: Pure-Kaze verifier (`bin/kaze-verify`) extracting linear forms, loop-counter invariants, interval bounds, and contract obligations (`requires` $\Rightarrow$ `ensures`) into SMT-LIB2 and Horn formulas. Embedded Fourier-Motzkin prover and Z3 bridge certifying 17/17 stdlib modules (< 50ms/module) and driving proof-carrying builds that elide over 80% of runtime boundary checks.
-- **Developer Tooling**: Full Language Server Protocol (LSP) daemon (hover, definition, unit semantic tokens), interactive REPL, step debugger with source-line mapping (`#line`) and line breakpoints, and instruction fuel profiler.
-- **AI Agent Substrate & Cross-Platform GPU**: A canonical GBNF grammar with a parser-drift gate and constrained-decoding samples, the ReAct agent runtime (`lib/agent.kaze`) and edge RAG (`lib/rag.kaze`), WebGPU (WGSL) and Vulkan (SPIR-V) compute backends beside Metal, and pure C99 CPython (`kaze_py`) and Node-API (`kaze_node`) bridges with bidirectional capability enforcement.
-- **WebAssembly Target**: `kaze build --target=wasm32` emits a WebAssembly binary with a fixed static linear-memory arena (`dist/kaze_wasm.c`, `-DKAZE_NO_HEAP`), plus a zero-backend browser playground (`playground/`) running the compiler, the VM and a WebGL flight twin in Web Workers.
+- **Developer Tooling**: Unified `kaze` CLI with Language Server Protocol (`kaze lsp`: hover, definition, unit semantic tokens), Debug Adapter Protocol (`kaze lsp --dap` over `lldb-dap` with live arena/fiber telemetry), offline hermetic package manager (`kaze pkg init|add|lock|verify|build` with SHA-256 `kaze.lock` and transitive capability auditing), interactive REPL, and instruction fuel profiler.
+- **AI Agent Substrate & Cross-Platform GPU**: A canonical GBNF grammar with a parser-drift gate and constrained-decoding samples, the ReAct agent runtime (`lib/agent.kaze`) and edge RAG (`lib/rag.kaze`), WebGPU (WGSL) and Vulkan (SPIR-V) compute backends beside Metal (with lazy refcounted `KAZE_MODEL_ARENA` and GPU weight-cache invalidation on close), and pure C99 CPython (`kaze_py`) and Node-API (`kaze_node`) bridges with bidirectional capability enforcement.
+- **Swarm Mesh, Silicon Targets & TTA**: Ed25519-authenticated UDP swarm mesh (`needs: swarm`, `lib/swarm.kaze`, `dist/kaze_swarm.c`) with wrap-safe boot generations, `isfinite()` coordinate checks, and mailbox expiry tracking; bare-metal `-DKAZE_NO_HEAP` STM32H7 Pixhawk and RP2040 ELF/BIN/UF2 targets (`targets/`); and `@deadline`/`@wcet` compile-time checking (`E_KAZE_DEADLINE_OVERRUN`).
+- **WebAssembly Target**: `kaze build --target=wasm32` emits a WebAssembly binary with an overflow-checked static linear-memory arena (`dist/kaze_wasm.c`, `-DKAZE_NO_HEAP`), plus a zero-backend browser playground (`playground/`) running the compiler, the VM and a WebGL flight twin in Web Workers.
 
 ## Design
 
@@ -124,6 +125,10 @@ Kaze implementation; their supported features and artifacts may differ.
 - [Unboxing, zero-copy views, dead-code elimination and stdlib expansion report](docs/PHASE-17-REPORT.md)
 - [AI agent substrate, grammar and GPU report](docs/PHASE-18-REPORT.md)
 - [WebAssembly target and browser playground report](docs/PHASE-21-REPORT.md)
+- [Plan 25 — Core language and compiler hardening](docs/kaze-plan/25-CORE-LANGUAGE-AND-COMPILER-HARDENING.md)
+- [Plan 26 — “If it compiles, it works” reliability](docs/kaze-plan/26-COMPILE-WORKS-RELIABILITY.md)
+- [Plan 28 — Config matrix, stress, performance envelopes and trap diagnostics](docs/kaze-plan/28-TESTING-FUZZING-AND-DIAGNOSTICS.md)
+- [Architectural map and status snapshot](kaze-map.md)
 - [Pervasive parallelism, performance and stdlib master plan](docs/PLAN-KAZE-PERVASIVE-PARALLELISM-PERFORMANCE-STDLIB.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Version alignment plan](docs/VERSION-ALIGNMENT.md)

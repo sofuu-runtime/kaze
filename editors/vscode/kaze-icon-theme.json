@@ -1,7 +1,7 @@
 {
   "iconDefinitions": {
     "_kaze": {
-      "iconPath": "./icon.png"
+      "iconPath": "./file-icon.png"
     }
   },
   "fileExtensions": {

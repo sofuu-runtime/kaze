@@ -1,0 +1,5 @@
+needs: swarm
+
+action main() -> num:
+    swarm.start()
+    return 1

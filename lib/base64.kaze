@@ -51,6 +51,7 @@ record Base64Result:
     at: number
 
 action base64_result(ok, bytes, err, at) -> Base64Result:
+    ensure (result).at == at
     return Base64Result(ok: ok, bytes: bytes, err: err, at: at)
 
 action base64_ok(bytes) -> Base64Result:

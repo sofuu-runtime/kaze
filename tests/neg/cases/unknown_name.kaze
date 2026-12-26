@@ -1,0 +1,2 @@
+action main() -> num:
+    return missing_thing(1)

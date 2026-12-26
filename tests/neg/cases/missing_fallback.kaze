@@ -1,0 +1,2 @@
+action main(x) -> num:
+    return 10 / x

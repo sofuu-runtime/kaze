@@ -1,0 +1,5 @@
+action code() -> num:
+    return 1
+
+action main():
+    return code()

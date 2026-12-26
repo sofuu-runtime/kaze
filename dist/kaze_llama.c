@@ -795,6 +795,11 @@ bool kaze_llama_forward(kaze_llama_t *model, const int32_t *tokens,
                                             (int64_t)model->n_ff) == 0) {
                     kaze_gpu_trace("silu_mul");
                 } else {
+                    if (kaze_gpu_want((int64_t)model->n_ff)) {
+                        /* Strict mode promised no CPU fallback: refuse instead
+                         * of quietly computing the FFN activation here. */
+                        kaze_gpu_fallback("silu_mul");
+                    }
                     for (i = 0; i < model->n_ff; i++) {
                         act[i] = silu_f(((const float *)g->data)[i]) *
                                  ((const float *)u->data)[i];

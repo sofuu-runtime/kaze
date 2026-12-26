@@ -103,6 +103,8 @@ def source_files():
             continue
         for d, dirs, files in os.walk(base):
             dirs.sort()
+            if top == 'tests' and d == base and 'neg' in dirs:
+                dirs.remove('neg')
             for f in sorted(files):
                 if f.endswith('.kaze'):
                     yield os.path.join(d, f)

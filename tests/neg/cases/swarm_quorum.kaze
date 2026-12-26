@@ -1,0 +1,6 @@
+needs: swarm, log
+
+action main():
+    swarm.start()
+    swarm.wait_for_peers(1, 100)
+    return 0

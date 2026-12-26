@@ -1,0 +1,5 @@
+needs policy
+filter f(x):
+    let y = 1
+    if x > 0:
+        return policy.allow(x)
