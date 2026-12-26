@@ -369,6 +369,18 @@
       "notes": "spawn target is not a fiber declaration."
     },
     {
+      "code": "E_KAZE_FIBER_TRY",
+      "kind": "check",
+      "fixture": "cases/fiber_try.kaze",
+      "expect_exit": 1,
+      "expect_line": 2,
+      "expect_file": "cases/fiber_try.kaze",
+      "message_contains": [
+        "a fiber may suspend across a yield, so a setjmp-based try cannot live inside it"
+      ],
+      "notes": "try inside a fiber body is rejected: a fiber may suspend across yield, leaving a setjmp frame dangling."
+    },
+    {
       "code": "E_KAZE_FILTER_FALLTHROUGH",
       "kind": "check",
       "fixture": "cases/filter_fallthrough.kaze",

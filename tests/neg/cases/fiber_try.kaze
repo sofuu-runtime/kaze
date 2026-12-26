@@ -1,0 +1,10 @@
+fiber worker():
+    try:
+        return 1
+    otherwise:
+        return 0
+
+action main():
+    spawn worker() as t
+    let r = join t
+    return r

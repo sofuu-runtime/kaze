@@ -35,6 +35,7 @@ diagnostic cannot land undocumented.
 | `E_KAZE_FIBER_CALL` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   b. a fiber is spawned, never called               E_KAZE_FIBER_CALL` |
 | `E_KAZE_FIBER_EFFECT` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   c. a fiber may not reach a capability             E_KAZE_FIBER_EFFECT` |
 | `E_KAZE_FIBER_TARGET` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `out += [diag("E_KAZE_FIBER_TARGET", (sp).line, ("'" + (sp).name + "' is not a fiber declared in this file; declare it with 'fiber " + (sp).name + "(...)'"))]` |
+| `E_KAZE_FIBER_TRY` | `compiler/checker.kaze`, `compiler/codegen.kaze`, `compiler/kaze_self.kaze` | `#   d. a fiber may not contain try                     E_KAZE_FIBER_TRY` |
 | `E_KAZE_FILTER_FALLTHROUGH` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   4. a filter whose body can fall off the end:              E_KAZE_FILTER_FALLTHROUGH` |
 | `E_KAZE_FUEL_EXHAUSTED` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze` | `h += "    if (f->fuel <= 0) kz_conc_fail(\"E_KAZE_FUEL_EXHAUSTED\", \"a task spent its whole fuel budget\");\n"` |
 | `E_KAZE_GUARD` | `compiler/codegen.kaze`, `compiler/ir.kaze`, `compiler/kaze_self.kaze` | `code = (code + ind + "    fprintf(stderr, \"E_KAZE_GUARD: the invariant at line " + (s).line + " is false\\n\");\n")` |
@@ -78,4 +79,4 @@ diagnostic cannot land undocumented.
 | `E_KAZE_UNSUPPORTED` | `compiler/codegen.kaze`, `compiler/kaze_self.kaze`, `compiler/machine.kaze` | `h += "    fprintf(stderr, \"E_KAZE_UNSUPPORTED: %s is not lowered by the pure-Kaze C emitter\\n\", what);\n"` |
 | `E_KAZE_YIELD` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   a. yield only inside a fiber body                 E_KAZE_YIELD` |
 
-Total: 70 codes in 21 compiler files.
+Total: 71 codes in 21 compiler files.

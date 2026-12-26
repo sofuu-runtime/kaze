@@ -4719,6 +4719,10 @@ action check_stmt(s: AstNode, names, facts, items, needs, open, diags):
         if (s).name != "":
             inner = (names + [(s).name])
         out = check_stmts(kids_of(child_at(s, 1)), inner, facts, items, needs, open, out)
+        # a fiber may suspend across a yield, and a setjmp frame cannot survive
+        # that: refuse try anywhere inside a fiber body
+        if list_has(facts, "in_fiber") == 1:
+            out += [diag("E_KAZE_FIBER_TRY", (s).line, "a fiber may suspend across a yield, so a setjmp-based try cannot live inside it")]
         return out
     return diags
 
@@ -5125,15 +5129,19 @@ action reserved_diags(n: AstNode, out, depth) -> list:
 
 # ── phase 13: deterministic concurrency ────────────────────────────────
 #
-# Three rules, all from the AST:
+# Four rules, all from the AST:
 #
 #   a. yield only inside a fiber body                 E_KAZE_YIELD
 #   b. a fiber is spawned, never called               E_KAZE_FIBER_CALL
 #   c. a fiber may not reach a capability             E_KAZE_FIBER_EFFECT
+#   d. a fiber may not contain try                     E_KAZE_FIBER_TRY
 #
 # Rule (c) is what makes the concurrency model race-free by construction: only
 # the serialized root task can touch hardware, so two fibers can never race for
-# an effector, and a fiber never holds a device while it is suspended.
+# an effector, and a fiber never holds a device while it is suspended. Rule (d)
+# is enforced by check_stmt while it walks the fiber body (`in_fiber` fact from
+# check_item): a fiber may suspend across a yield, and a setjmp frame cannot
+# survive that.
 
 action name_is_capability(name) -> num:
     if has_dot(name) == 0:
@@ -5531,6 +5539,8 @@ action check_item(item: AstNode, module_needs, items, names_all, cyclic, open):
     let needs = (module_needs + routine_needs(item))
     let names = param_names(item)
     let facts = (requires_facts(item) + param_facts(item, items))
+    if (item).kind == "FIBER":
+        facts += ["in_fiber"]
     let body = child_at(item, 2)
     out = check_stmts((body).children, names, facts, items, needs, open, out)
     if (item).kind == "FILTER":
@@ -6434,11 +6444,14 @@ action tensor_stmt(s: AstNode, env: list, result_spec: list, items: list, binds:
         let b = tensor_stmts(kids_of(child_at(s, 1)), inner, result_spec, items, ((r)[1] otherwise ""), ((r)[2] otherwise ""))
         return [env, ((b)[1] otherwise ""), ((b)[2] otherwise "")]
     if k == "TRY":
+        # The try body sees the outer env; the otherwise body sees the outer env
+        # plus the error binding. Try-local tensor bindings never leak into
+        # otherwise, matching check_stmt.
+        let b = tensor_stmts(kids_of(child_at(s, 0)), env, result_spec, items, binds, diags)
         let inner = env
         if (s).name != "":
             inner = env_set(env, (s).name, ["?"])
-        let b = tensor_stmts(kids_of(child_at(s, 0)), inner, result_spec, items, binds, diags)
-        let e = tensor_stmts(kids_of(child_at(s, 1)), ((b)[0] otherwise ""), result_spec, items, ((b)[1] otherwise ""), ((b)[2] otherwise ""))
+        let e = tensor_stmts(kids_of(child_at(s, 1)), inner, result_spec, items, ((b)[1] otherwise ""), ((b)[2] otherwise ""))
         return [env, ((e)[1] otherwise ""), ((e)[2] otherwise "")]
     if (k == "SPAWN") or (k == "JOIN") or (k == "SEND") or (k == "RECEIVE") or (k == "RETURN_VALUE"):
         let cur = binds
@@ -16586,6 +16599,21 @@ action sanitize_c_id(name):
         return ("_kz_" + name)
     return name
 
+action cg_num_text(n) -> text:
+    # Small non-negative integers only (try-block counters). Kaze numbers are
+    # floats, so the digit is extracted with floor division.
+    if n <= 0:
+        return "0"
+    let v = n
+    let out = ""
+    while v > 0 bounded 64:
+        let q = floor((v / 10))
+        let rem = (v - (q * 10))
+        let ch = (("0123456789")[rem] otherwise "0")
+        out = (ch + out)
+        v = q
+    return out
+
 action escape_c_str(s):
     let res = "\""
     let len = len(s)
@@ -17548,13 +17576,17 @@ record EmitFx:
     # 1 when this program can observe an error line (it has a try block, a
     # telemetry read, or a capability call), so loops keep _kz_fn_line current.
     line: num
+    # Mutable counter (a one-cell nums handle) for try-block labels in this
+    # emitted function. A line number alone collides when two try blocks share
+    # a line, e.g. single-line machine syntax.
+    tries: list
 
 action fx_plain():
-    return EmitFx(fiber: 0, slots: [], guards: [], try_base: "", loop_try: "", saved_depth: "", tvol: 0, region: 0, line: 0)
+    return EmitFx(fiber: 0, slots: [], guards: [], try_base: "", loop_try: "", saved_depth: "", tvol: 0, region: 0, line: 0, tries: nums_new())
 
 action fx_with_loop(fx: EmitFx, loop_try: text) -> EmitFx:
     ensure (result).loop_try == loop_try
-    return EmitFx(fiber: (fx).fiber, slots: (fx).slots, guards: (fx).guards, try_base: (fx).try_base, loop_try: loop_try, saved_depth: (fx).saved_depth, tvol: (fx).tvol, region: (fx).region, line: (fx).line)
+    return EmitFx(fiber: (fx).fiber, slots: (fx).slots, guards: (fx).guards, try_base: (fx).try_base, loop_try: loop_try, saved_depth: (fx).saved_depth, tvol: (fx).tvol, region: (fx).region, line: (fx).line, tries: (fx).tries)
 
 action fx_cleanup(fx: EmitFx) -> text:
     let out = ""
@@ -17960,19 +17992,25 @@ action emit_c_stmt_inner(stmt: AstNode, ind, fx: EmitFx):
     # recoverable here exactly as they are in the VM. The frame stack is static
     # and TLS; the depth is restored on every normal exit and on return/break.
     if k == "TRY":
+        # A fiber may suspend across a yield, which would leave the setjmp frame
+        # dangling, so the checker refuses try inside a fiber body with
+        # E_KAZE_FIBER_TRY. Guard again here so an unvalidated AST can never
+        # emit setjmp into a coroutine step function.
+        if (fx).fiber == 1:
+            return (ind + "#error \"E_KAZE_FIBER_TRY: try cannot live inside a fiber body\"\n")
         let body = child_at(stmt, 0)
         let other = child_at(stmt, 1)
-        let v = ("_kz_try_l" + (stmt).line)
+        # One fresh label per try block: a line number alone collides when two
+        # try blocks share a line (e.g. single-line machine syntax).
+        nums_add((fx).tries, 1)
+        let v = ("_kz_try_l" + (stmt).line + "_" + cg_num_text(nums_len((fx).tries)))
         let out = (ind + "{\n")
         out = (out + ind + "    volatile int64_t " + v + "_depth = kz_try_depth;\n")
         out = (out + ind + "    volatile int64_t " + v + "_cdepth = kz_call_depth;\n")
         out = (out + ind + "    if (kz_try_depth >= KZ_TRY_MAX) {\n")
         out = (out + ind + "        fprintf(stderr, \"E_KAZE_STACK: more than 64 nested 'try' blocks\\n\");\n")
         out = (out + ind + "        KZ_EXIT(70);\n")
-        if (fx).fiber == 1:
-            out = (out + ind + "        return 0;\n")
-        else:
-            out = (out + ind + "        return kz_nil();\n")
+        out = (out + ind + "        return kz_nil();\n")
         out = (out + ind + "    }\n")
         out = (out + ind + "    kz_try_stack[" + v + "_depth].call_depth = " + v + "_cdepth;\n")
         out = (out + ind + "    kz_try_depth = " + v + "_depth + 1;\n")
@@ -17985,10 +18023,7 @@ action emit_c_stmt_inner(stmt: AstNode, ind, fx: EmitFx):
         out = (out + ind + "    kz_try_depth = " + v + "_depth;\n")
         out = (out + ind + "    kz_call_depth = " + v + "_cdepth;\n")
         if (stmt).name != "":
-            if (fx).fiber == 1:
-                out = (out + ind + "    " + sanitize_c_id((stmt).name) + " = kz_try_error_record();\n")
-            else:
-                out = (out + ind + "    volatile KzValue " + sanitize_c_id((stmt).name) + " = kz_try_error_record(); (void)" + sanitize_c_id((stmt).name) + ";\n")
+            out = (out + ind + "    volatile KzValue " + sanitize_c_id((stmt).name) + " = kz_try_error_record(); (void)" + sanitize_c_id((stmt).name) + ";\n")
         for s in (other).children:
             out += emit_c_stmt(s, (ind + "    "), fx)
         out = (out + ind + v + "_end: ;\n")
@@ -18157,7 +18192,7 @@ action emit_routine_named(item: AstNode, fname: text, region: num, track_line: n
         tb = "_kz_try_entry"
     if bound > 0:
         sd = "_kz_saved_depth"
-    let fx = EmitFx(fiber: 0, slots: [], guards: [], try_base: tb, loop_try: "", saved_depth: sd, tvol: ht, region: region, line: track_line)
+    let fx = EmitFx(fiber: 0, slots: [], guards: [], try_base: tb, loop_try: "", saved_depth: sd, tvol: ht, region: region, line: track_line, tries: nums_new())
     let plist = param_list(params_node)
     if ht == 1:
         plist = param_list_vol(params_node)
@@ -18213,7 +18248,7 @@ action fiber_ctx(item: AstNode, track_line: num) -> EmitFx:
     let tb = ""
     if ht == 1:
         tb = "_kz_try_entry"
-    return EmitFx(fiber: 1, slots: slots, guards: guards, try_base: tb, loop_try: "", saved_depth: "", tvol: ht, region: 0, line: track_line)
+    return EmitFx(fiber: 1, slots: slots, guards: guards, try_base: tb, loop_try: "", saved_depth: "", tvol: ht, region: 0, line: track_line, tries: nums_new())
 
 action emit_fiber(item: AstNode, track_line: num):
     recursion bounded 200
@@ -18257,7 +18292,7 @@ action emit_hook(item: AstNode, track_line: num):
     let tb = ""
     if ht == 1:
         tb = "_kz_try_entry"
-    let fx = EmitFx(fiber: 0, slots: [], guards: [], try_base: tb, loop_try: "", saved_depth: "", tvol: ht, region: 0, line: track_line)
+    let fx = EmitFx(fiber: 0, slots: [], guards: [], try_base: tb, loop_try: "", saved_depth: "", tvol: ht, region: 0, line: track_line, tries: nums_new())
     let out = ("static KzValue kz_hook_" + kind + "_" + (item).line + "(void) {\n")
     if track_line == 1:
         out = (out + "    volatile int64_t _kz_fn_line = " + (item).line + "LL; (void)_kz_fn_line;\n")

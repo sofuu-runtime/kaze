@@ -1263,6 +1263,10 @@ action check_stmt(s: AstNode, names, facts, items, needs, open, diags):
         if (s).name != "":
             inner = (names + [(s).name])
         out = check_stmts(kids_of(child_at(s, 1)), inner, facts, items, needs, open, out)
+        # a fiber may suspend across a yield, and a setjmp frame cannot survive
+        # that: refuse try anywhere inside a fiber body
+        if list_has(facts, "in_fiber") == 1:
+            out += [diag("E_KAZE_FIBER_TRY", (s).line, "a fiber may suspend across a yield, so a setjmp-based try cannot live inside it")]
         return out
     return diags
 
@@ -1669,15 +1673,19 @@ action reserved_diags(n: AstNode, out, depth) -> list:
 
 # ── phase 13: deterministic concurrency ────────────────────────────────
 #
-# Three rules, all from the AST:
+# Four rules, all from the AST:
 #
 #   a. yield only inside a fiber body                 E_KAZE_YIELD
 #   b. a fiber is spawned, never called               E_KAZE_FIBER_CALL
 #   c. a fiber may not reach a capability             E_KAZE_FIBER_EFFECT
+#   d. a fiber may not contain try                     E_KAZE_FIBER_TRY
 #
 # Rule (c) is what makes the concurrency model race-free by construction: only
 # the serialized root task can touch hardware, so two fibers can never race for
-# an effector, and a fiber never holds a device while it is suspended.
+# an effector, and a fiber never holds a device while it is suspended. Rule (d)
+# is enforced by check_stmt while it walks the fiber body (`in_fiber` fact from
+# check_item): a fiber may suspend across a yield, and a setjmp frame cannot
+# survive that.
 
 action name_is_capability(name) -> num:
     if has_dot(name) == 0:
@@ -2075,6 +2083,8 @@ action check_item(item: AstNode, module_needs, items, names_all, cyclic, open):
     let needs = (module_needs + routine_needs(item))
     let names = param_names(item)
     let facts = (requires_facts(item) + param_facts(item, items))
+    if (item).kind == "FIBER":
+        facts += ["in_fiber"]
     let body = child_at(item, 2)
     out = check_stmts((body).children, names, facts, items, needs, open, out)
     if (item).kind == "FILTER":
@@ -2978,11 +2988,14 @@ action tensor_stmt(s: AstNode, env: list, result_spec: list, items: list, binds:
         let b = tensor_stmts(kids_of(child_at(s, 1)), inner, result_spec, items, ((r)[1] otherwise ""), ((r)[2] otherwise ""))
         return [env, ((b)[1] otherwise ""), ((b)[2] otherwise "")]
     if k == "TRY":
+        # The try body sees the outer env; the otherwise body sees the outer env
+        # plus the error binding. Try-local tensor bindings never leak into
+        # otherwise, matching check_stmt.
+        let b = tensor_stmts(kids_of(child_at(s, 0)), env, result_spec, items, binds, diags)
         let inner = env
         if (s).name != "":
             inner = env_set(env, (s).name, ["?"])
-        let b = tensor_stmts(kids_of(child_at(s, 0)), inner, result_spec, items, binds, diags)
-        let e = tensor_stmts(kids_of(child_at(s, 1)), ((b)[0] otherwise ""), result_spec, items, ((b)[1] otherwise ""), ((b)[2] otherwise ""))
+        let e = tensor_stmts(kids_of(child_at(s, 1)), inner, result_spec, items, ((b)[1] otherwise ""), ((b)[2] otherwise ""))
         return [env, ((e)[1] otherwise ""), ((e)[2] otherwise "")]
     if (k == "SPAWN") or (k == "JOIN") or (k == "SEND") or (k == "RECEIVE") or (k == "RETURN_VALUE"):
         let cur = binds

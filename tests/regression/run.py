@@ -15,6 +15,8 @@ Every case is executable and named after the bug it locks in:
   pkg_curl_key_not_url         compiler/pkg.kaze a "curl =" key is not a URL
   pkg_cli_quote_injection      dist/kaze_cli.c pkg add quote/newline/backslash
   pkg_cli_network_schemes      dist/kaze_cli.c pkg add git@/ssh:/ftp:
+  try_fiber_and_labels          Plan 29 WS-A1: try in fiber refused, unique try labels
+  tensor_try_error_scope       Plan 29 WS-A2: otherwise error scope + no tensor leak
 
 Usage:
   python3 tests/regression/run.py [case ...]
@@ -754,12 +756,143 @@ def case_try_otherwise_parity(ctx):
     return "catchable recovery matches on C99, ASan/UBSan and VM; denials stay fatal"
 
 
+def case_try_fiber_and_labels(ctx):
+    # 1. try inside a fiber is refused with E_KAZE_FIBER_TRY at the fiber line.
+    fib = ctx.tmp / "fiber_try.kaze"
+    fib.write_text(
+        "fiber worker():\n"
+        "    try:\n"
+        "        return 1\n"
+        "    otherwise:\n"
+        "        return 0\n"
+        "\n"
+        "action main():\n"
+        "    spawn worker() as t\n"
+        "    let r = join t\n"
+        "    return r\n"
+    )
+    check_cmd = [KAZE, "check", "--json", str(fib)]
+    cr = run(check_cmd)
+    must(cr.returncode == 1 and "E_KAZE_FIBER_TRY" in (cr.stdout or "")
+         and '"line":2' in (cr.stdout or "")
+         and "a fiber may suspend across a yield" in (cr.stdout or ""),
+         "try inside a fiber was not refused (rc=%d out=%r err=%r)"
+         % (cr.returncode, cr.stdout, cr.stderr),
+         repro=shell(check_cmd), out_tail=tail(cr.stdout), err_tail=tail(cr.stderr))
+    # 2. emit-c guards the fiber step even when the checker is bypassed.
+    em = must_run([KAZE, "emit-c", str(fib)])
+    must('#error "E_KAZE_FIBER_TRY' in em.stdout and "_kz_try_l" not in em.stdout,
+         "emit-c emitted a try frame inside a fiber step",
+         repro=shell([KAZE, "emit-c", str(fib)]))
+    # 3. Two try blocks on one line (single-line machine syntax) get distinct
+    #    C labels and compile and run cleanly under -Wall -Wextra -Werror.
+    one = ctx.tmp / "two_try_oneline.kaze"
+    one.write_text(
+        "(kaze 2 (action main () (try (let a 1) (otherwise (let a 2))) "
+        "(try (let b 3) (otherwise (let b 4))) (return 1)))\n"
+    )
+    ec = must_run([KAZE, "emit-c", str(one)])
+    (ctx.tmp / "two_try_oneline.c").write_text(ec.stdout)
+    strict = [CC, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
+              "-Wno-unused-parameter", "-Wno-unused-variable",
+              "-Wno-unused-function", "-I", str(ROOT / "dist"),
+              str(ROOT / "dist" / "kaze_rt.c"), "-lm"]
+    must_run(strict + [str(ctx.tmp / "two_try_oneline.c"),
+                        "-o", str(ctx.tmp / "two_try_oneline")])
+    rr = run([ctx.tmp / "two_try_oneline"])
+    must(rr.returncode == 0 and rr.stdout.strip() == "1",
+         "single-line two-try program printed %r rc=%d" % (rr.stdout, rr.returncode),
+         out_tail=tail(rr.stdout), err_tail=tail(rr.stderr))
+    # 4. Nested try blocks keep distinct labels and return the inner value.
+    nested = ctx.tmp / "nested_try.kaze"
+    nested.write_text(
+        "action main():\n"
+        "    try:\n"
+        "        try:\n"
+        "            return 7\n"
+        "        otherwise:\n"
+        "            return 8\n"
+        "    otherwise:\n"
+        "        return 9\n"
+    )
+    en = must_run([KAZE, "emit-c", str(nested)])
+    (ctx.tmp / "nested_try.c").write_text(en.stdout)
+    must_run(strict + [str(ctx.tmp / "nested_try.c"),
+                        "-o", str(ctx.tmp / "nested_try")])
+    nr = run([ctx.tmp / "nested_try"])
+    must(nr.returncode == 0 and nr.stdout.strip() == "7",
+         "nested try printed %r rc=%d" % (nr.stdout, nr.returncode),
+         out_tail=tail(nr.stdout), err_tail=tail(nr.stderr))
+    return "try in fiber refused (E_KAZE_FIBER_TRY), emit-c guard, unique try labels, nested try 7"
+
+
+def case_tensor_try_error_scope(ctx):
+    ok = ctx.tmp / "tensor_try_ok.kaze"
+    ok.write_text(
+        "action main(v: tensor<num, [4, 5]>):\n"
+        "    try:\n"
+        "        let v = zeros([2, 3])\n"
+        "        let a = tensor_add(v, zeros([2, 3]))\n"
+        "    otherwise with err:\n"
+        "        let w = tensor_add(v, zeros([4, 5]))\n"
+        "    return 0\n"
+    )
+    r = run([KAZE, "check", str(ok)])
+    must(r.returncode == 0 and "check: ok" in (r.stdout or ""),
+         "try-local tensor binding leaked into otherwise (rc=%d out=%r err=%r)"
+         % (r.returncode, r.stdout, r.stderr),
+         out_tail=tail(r.stdout), err_tail=tail(r.stderr))
+    bad = ctx.tmp / "tensor_try_bad.kaze"
+    bad.write_text(
+        "action main(v: tensor<num, [4, 5]>):\n"
+        "    try:\n"
+        "        let w = tensor_add(v, zeros([3, 4]))\n"
+        "    otherwise with err:\n"
+        "        return 0\n"
+        "    return 0\n"
+    )
+    rb = run([KAZE, "check", str(bad)])
+    cb = (rb.stdout or "") + (rb.stderr or "")
+    must(rb.returncode == 1 and "E_KAZE_SHAPE_MISMATCH" in cb,
+         "a real shape error inside try was lost (rc=%d out=%r)" % (rb.returncode, cb))
+    leak = ctx.tmp / "tensor_try_leak.kaze"
+    leak.write_text(
+        "action main():\n"
+        "    try:\n"
+        "        let v = zeros([2, 3])\n"
+        "    otherwise with err:\n"
+        "        let w = tensor_add(v, zeros([4, 5]))\n"
+        "    return 0\n"
+    )
+    rl = run([KAZE, "check", str(leak)])
+    cl = (rl.stdout or "") + (rl.stderr or "")
+    must(rl.returncode == 1 and "E_KAZE_UNKNOWN_NAME" in cl
+         and "E_KAZE_SHAPE_MISMATCH" not in cl,
+         "try-local tensor leaked into otherwise (rc=%d out=%r)" % (rl.returncode, cl))
+    err = ctx.tmp / "tensor_try_err.kaze"
+    err.write_text(
+        "action main():\n"
+        "    try:\n"
+        "        let x = err.code\n"
+        "    otherwise with err:\n"
+        "        return 0\n"
+        "    return 0\n"
+    )
+    re_ = run([KAZE, "check", str(err)])
+    ce = (re_.stdout or "") + (re_.stderr or "")
+    must(re_.returncode == 1 and "E_KAZE_UNKNOWN_NAME" in ce and "'err'" in ce,
+         "'err' was visible in the try body (rc=%d out=%r)" % (re_.returncode, ce))
+    return "otherwise error var scoped to otherwise; try tensor bindings do not leak"
+
+
 CASES = [
     ("swarm_payload_safe_roger_cr", case_swarm_payload_safe_roger_cr),
     ("swarm_auth_probe_ext", case_swarm_auth_probe_ext),
     ("dap_expr_crlf", case_dap_expr_crlf),
     ("dap_launch_errors", case_dap_launch_errors),
     ("try_otherwise_parity", case_try_otherwise_parity),
+    ("try_fiber_and_labels", case_try_fiber_and_labels),
+    ("tensor_try_error_scope", case_tensor_try_error_scope),
     ("wasm_size_max_overflow", case_wasm_size_max_overflow),
     ("swarm_pending_at_nan_seq0", case_swarm_pending_at_nan_seq0),
     ("runtime_json_trap_diagnostics", case_runtime_json_trap_diagnostics),

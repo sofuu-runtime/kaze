@@ -15,23 +15,28 @@
 
 # Primitive value types (Plan 35 section 3.1).
 action kir_types() -> list:
+    ensure len(result) == 7
     return ["void", "bool", "i64", "f64", "u8", "ptr", "str_view"]
 
 # Aggregate value types (Plan 35 section 3.1).
 action kir_aggregates() -> list:
+    ensure len(result) == 4
     return ["struct", "slice", "vec", "val"]
 
 # Metadata carried on a KIR instruction until the post-opt verifier erases it
 # (Plan 35 section 3.1).
 action kir_metadata() -> list:
+    ensure len(result) == 4
     return ["region_id", "effect_set", "side_effect_class", "secret_flag"]
 
 # The 7 canonical kaze-boundary-v1 outcomes (Plan 31 section 3.1).
 action kir_outcomes() -> list:
+    ensure len(result) == 7
     return ["Ok", "Denied", "Invalid", "Transient", "OutcomeUnknown", "Cancelled", "Fatal"]
 
 # The 5 capability side-effect classes (Plan 31 section 3.2).
 action kir_side_effects() -> list:
+    ensure len(result) == 5
     return ["Pure", "ReadOnly", "IdempotentWrite", "NonIdempotentWrite", "Irreversible"]
 
 # The number of defined KIR opcodes.
@@ -48,14 +53,17 @@ action kir_opcode_count() -> num:
 #   33..37  trap, loop/recursion/fuel accounting
 #   38..40  data-parallel dispatch
 action kir_opcodes() -> list:
+    ensure len(result) == kir_opcode_count()
     return ["const_i64@0", "const_f64@1", "const_bool@2", "const_unit@3", "const_str@4", "copy@5", "iadd_checked@6", "isub_checked@7", "imul_checked@8", "idiv_checked@9", "imod_checked@10", "iadd_wrap@11", "isub_wrap@12", "imul_wrap@13", "iadd_sat@14", "isub_sat@15", "imul_sat@16", "fadd@17", "fsub@18", "fmul@19", "fdiv@20", "fassert_finite@21", "arena_alloc@22", "arena_mark@23", "arena_rewind@24", "bounds_check@25", "secret_zero@26", "br@27", "cond_br@28", "switch@29", "call@30", "call_cap@31", "ret@32", "trap@33", "loop_tick@34", "frame_enter@35", "frame_leave@36", "fuel_tick@37", "par_for@38", "par_map@39", "par_filter@40"]
 
 # The opcode names alone, in number order (index == opcode number).
 action kir_opcode_names() -> list:
+    ensure len(result) == kir_opcode_count()
     return ["const_i64", "const_f64", "const_bool", "const_unit", "const_str", "copy", "iadd_checked", "isub_checked", "imul_checked", "idiv_checked", "imod_checked", "iadd_wrap", "isub_wrap", "imul_wrap", "iadd_sat", "isub_sat", "imul_sat", "fadd", "fsub", "fmul", "fdiv", "fassert_finite", "arena_alloc", "arena_mark", "arena_rewind", "bounds_check", "secret_zero", "br", "cond_br", "switch", "call", "call_cap", "ret", "trap", "loop_tick", "frame_enter", "frame_leave", "fuel_tick", "par_for", "par_map", "par_filter"]
 
 # The numbers alone, for the verifier's membership test.
 action kir_opcode_numbers() -> list:
+    ensure len(result) == kir_opcode_count()
     return [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]
 
 # True when n is a defined KIR opcode.
@@ -83,6 +91,7 @@ action kir_type_known(t) -> num:
 
 # Instructions that terminate a basic block (Plan 35 section 3.3, rule 2).
 action kir_terminators() -> list:
+    ensure len(result) == 5
     return ["br", "cond_br", "switch", "ret", "trap"]
 
 # True when name is a basic-block terminator.
