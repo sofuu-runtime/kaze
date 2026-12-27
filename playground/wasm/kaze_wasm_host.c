@@ -2,7 +2,8 @@
  *
  * Built by scripts/build-playground.sh with -DKAZE_NO_HEAP over dist/kaze_wasm.c
  * (the static linear-memory pool), dist/kaze_embed.c (the self-hosted compiler),
- * dist/kaze_vm.c (the resumable bytecode VM) and dist/kaze_rt.c.
+ * dist/kaze_vm.c (the resumable bytecode VM), dist/kaze_bc_verify.c (the static
+ * bytecode verifier) and dist/kaze_rt.c.
  *
  * Every entry returns C text in one output buffer; JS reads Module.UTF8ToString
  * and Module._kaze_last_ok() for the verdict. The buffer and the compiler/VM

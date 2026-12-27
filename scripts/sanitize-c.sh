@@ -61,6 +61,14 @@ if [ "$build_ok" -eq 1 ]; then
         "$ROOT/dist/kaze_embed.c" -o "$TMP/embed.o" >>"$TMP/build.log" 2>&1 || build_ok=0
 fi
 if [ "$build_ok" -eq 1 ]; then
+    "$CC" -std=c99 -O1 $SAN $WARN -I "$ROOT/dist" -c \
+        "$ROOT/dist/kaze_bc_verify.c" -o "$TMP/bc_verify.o" >>"$TMP/build.log" 2>&1 || build_ok=0
+fi
+if [ "$build_ok" -eq 1 ]; then
+    "$CC" -std=c99 -O1 $SAN $WARN -I "$ROOT/dist" -c \
+        "$ROOT/dist/kaze_vm.c" -o "$TMP/vm.o" >>"$TMP/build.log" 2>&1 || build_ok=0
+fi
+if [ "$build_ok" -eq 1 ]; then
     "$CC" -std=c99 -O1 $SAN $WARN -I "$ROOT/dist" \
         -DKAZE_HAVE_VERIFIER="$VERIFY_OK" -DKAZE_HAVE_EMBED=1 -c \
         "$ROOT/dist/kaze_cli.c" -o "$TMP/cli.o" >>"$TMP/build.log" 2>&1 || build_ok=0
@@ -70,6 +78,7 @@ if [ "$build_ok" -eq 1 ]; then
     [ "$VERIFY_OK" -eq 1 ] && verify_obj="$TMP/verify.o"
     "$CC" -std=c99 -O1 $SAN $WARN -I "$ROOT/dist" \
         "$TMP/cli.o" "$TMP/compiler.o" $verify_obj "$TMP/embed.o" \
+        "$TMP/bc_verify.o" "$TMP/vm.o" \
         "$ROOT/dist/kaze_rt.c" -lm -o "$SAN_KAZE" >>"$TMP/build.log" 2>&1 || build_ok=0
 fi
 if [ "$build_ok" -eq 1 ] && [ -x "$SAN_KAZE" ]; then

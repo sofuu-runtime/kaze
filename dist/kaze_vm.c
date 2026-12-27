@@ -15,6 +15,7 @@
  */
 
 #include "kaze_embed.h"
+#include "kaze_bc_verify.h"
 
 #include <float.h>
 #include <limits.h>
@@ -1344,6 +1345,16 @@ kz_vm_t *kz_vm_create(const uint8_t *bc, size_t bc_len, size_t arena_bytes, uint
     if (!kaze_arena_init_heap(&arena, bytes)) {
         kz_copy(g_vm_last_error, sizeof g_vm_last_error, "cannot reserve the VM arena");
         return NULL;
+    }
+    {
+        kz_verify_diag_t vdiag;
+        if (!kz_vm_verify_arena(bc, bc_len, NULL, 0, &vdiag, &arena)) {
+            kaze_arena_free(&arena);
+            snprintf(g_vm_last_error, sizeof g_vm_last_error, "%s: %s",
+                     vdiag.code[0] != 0 ? vdiag.code : "E_KAZE_BADCODE",
+                     vdiag.message);
+            return NULL;
+        }
     }
     vm = (kz_vm_t *)kmalloc(&arena, sizeof *vm);
     if (vm == NULL) {

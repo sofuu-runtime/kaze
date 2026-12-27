@@ -9,6 +9,7 @@
       "probe": "probes/cap_code_vm.c",
       "sources": [
         "dist/kaze_vm.c",
+        "dist/kaze_bc_verify.c",
         "dist/kaze_rt.c"
       ],
       "cc_flags": [
@@ -57,6 +58,7 @@
       "probe": "probes/cap_code_vm.c",
       "sources": [
         "dist/kaze_vm.c",
+        "dist/kaze_bc_verify.c",
         "dist/kaze_rt.c"
       ],
       "cc_flags": [
@@ -445,6 +447,7 @@
       "probe": "probes/host_vm.c",
       "sources": [
         "dist/kaze_vm.c",
+        "dist/kaze_bc_verify.c",
         "dist/kaze_rt.c"
       ],
       "cc_flags": [
@@ -926,6 +929,7 @@
       "probe": "probes/trap_vm.c",
       "sources": [
         "dist/kaze_vm.c",
+        "dist/kaze_bc_verify.c",
         "dist/kaze_rt.c"
       ],
       "cc_flags": [

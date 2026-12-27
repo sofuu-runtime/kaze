@@ -138,6 +138,7 @@ run 'audit wave 5 QBE names' python3 scripts/wave5-qbe-check.py
 run 'audit wave 5 runtime' python3 scripts/wave5-runtime-check.py
 run 'audit wave 6' python3 scripts/wave6-check.py
 run 'native backend' bash scripts/backend-diff.sh --full
+run 'verified bytecode addon (plan 30)' bash scripts/phase30-gates.sh
 run 'phase 7 strict gates' bash scripts/phase7-gates.sh
 run 'concurrency (phase 13)' bash scripts/phase13-gates.sh
 run 'tooling' bash scripts/tooling-smoke.sh

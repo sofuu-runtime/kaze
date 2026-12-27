@@ -485,13 +485,14 @@ def embed_soak(calls):
     build_cmd = [CC, "-std=c99", "-O1", "-g", "-I", DIST, probe_c,
                  os.path.join(DIST, "kaze_embed.c"),
                  os.path.join(DIST, "kaze_vm.c"),
+                 os.path.join(DIST, "kaze_bc_verify.c"),
                  os.path.join(DIST, "kaze_rt.c"), "-lm", "-o", probe_bin]
     rc, out, err = run(build_cmd, timeout=900)
     if not REPORT.check(name + " build", rc == 0, "cc -O1 dist/kaze_embed.c"):
         record_failure("embed", {"calls": calls},
                        {"build_rc": rc}, err,
                        "cc -std=c99 -O1 -g -I dist %s dist/kaze_embed.c "
-                       "dist/kaze_vm.c dist/kaze_rt.c -lm -o %s" % (probe_c, probe_bin))
+                       "dist/kaze_vm.c dist/kaze_bc_verify.c dist/kaze_rt.c -lm -o %s" % (probe_c, probe_bin))
         return
     rc, out, err = run([probe_bin, fixture, str(calls)], timeout=900)
     line = ""

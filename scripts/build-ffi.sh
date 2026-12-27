@@ -32,7 +32,7 @@ pass() { PASS=$((PASS + 1)); say "PASS  $*"; }
 fail() { FAIL=$((FAIL + 1)); say "FAIL  $*"; }
 skip() { SKIP=$((SKIP + 1)); say "SKIP  $*"; }
 
-ENGINE_SRCS="$ROOT/dist/kaze_embed.c $ROOT/dist/kaze_vm.c $ROOT/dist/kaze_rt.c"
+ENGINE_SRCS="$ROOT/dist/kaze_embed.c $ROOT/dist/kaze_vm.c $ROOT/dist/kaze_bc_verify.c $ROOT/dist/kaze_rt.c"
 
 # -- CPython extension ------------------------------------------------------
 if command -v python3 >/dev/null 2>&1 &&

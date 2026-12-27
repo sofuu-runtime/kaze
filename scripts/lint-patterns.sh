@@ -324,6 +324,99 @@ if os.path.isfile(os.path.join(ROOT, "README.md")):
 else:
     fail("README.md is missing")
 
+# ---- 8. asm/disasm opcode table matches compiler/isa.kaze ------------------
+CHECKS += 1
+isa = read("compiler/isa.kaze")
+m = re.search(r'action bc_opcodes\(\)\s*->\s*list:\s*\n\s*return\s*\[(.*?)\]', isa, re.S)
+isa_ops = re.findall(r'"([A-Za-z0-9_]+)@(\d+)"', m.group(1)) if m else []
+cli = read("dist/kaze_cli.c")
+cm = re.search(r'static const char \*const kz_bc_opcodes\[72\]\s*=\s*\{(.*?)\};', cli, re.S)
+cli_ops = re.findall(r'"([A-Za-z0-9_]+)"', cm.group(1)) if cm else []
+if len(isa_ops) != 72:
+    fail("compiler/isa.kaze bc_opcodes did not list 72 named opcodes (found %d)" % len(isa_ops))
+else:
+    names = [n for n, _ in isa_ops]
+    nums = [int(x) for _, x in isa_ops]
+    if nums != list(range(72)):
+        fail("compiler/isa.kaze bc_opcodes numbers are not 0..71 in order")
+    if cli_ops != names:
+        for i in range(max(len(cli_ops), len(names))):
+            want = names[i] if i < len(names) else "<missing>"
+            got = cli_ops[i] if i < len(cli_ops) else "<missing>"
+            if want != got:
+                fail("dist/kaze_cli.c kz_bc_opcodes[%d] is %s, compiler/isa.kaze says %s" % (i, got, want))
+                break
+
+# ---- 9. verifier opcode tables agree with the CLI helpers -------------------
+CHECKS += 1
+bcv = read("dist/kaze_bc_verify.c")
+
+
+def c_function_body(src, signature):
+    idx = src.find(signature)
+    if idx < 0:
+        return ""
+    brace = src.find("{", idx)
+    if brace < 0:
+        return ""
+    depth = 0
+    for pos in range(brace, len(src)):
+        if src[pos] == "{":
+            depth += 1
+        elif src[pos] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[brace:pos + 1]
+    return ""
+
+
+def op_eq_set(body):
+    return {int(n) for n in re.findall(r'\bop\s*==\s*(\d+)', body)}
+
+
+def case_return_map(body):
+    out = {}
+    pending = []
+    for line in body.splitlines():
+        found = re.findall(r'case\s+(\d+)\s*:', line)
+        if found:
+            pending.extend(int(n) for n in found)
+        ret = re.search(r'\breturn\s+(-?\d+)\s*;', line)
+        if ret and pending:
+            for n in pending:
+                out[n] = int(ret.group(1))
+            pending = []
+    return out
+
+
+v_has_imm = op_eq_set(c_function_body(bcv, "static int v_op_has_imm("))
+c_has_imm = op_eq_set(c_function_body(cli, "static int kz_bc_has_imm("))
+if v_has_imm != c_has_imm:
+    fail("opcode immediate set drifted: verifier=%s cli=%s"
+         % (sorted(v_has_imm), sorted(c_has_imm)))
+
+v_is_jump = op_eq_set(c_function_body(bcv, "static int v_op_is_jump("))
+c_is_jump = op_eq_set(c_function_body(cli, "static int kz_bc_is_jump("))
+if v_is_jump != c_is_jump:
+    fail("opcode jump set drifted: verifier=%s cli=%s"
+         % (sorted(v_is_jump), sorted(c_is_jump)))
+
+v_fixed = case_return_map(c_function_body(bcv, "static int v_fixed_argc("))
+c_fixed = case_return_map(c_function_body(cli, "static int kz_bc_fixed_argc("))
+v_norm = {n: v_fixed.get(n, -1) for n in range(72)}
+c_norm = {n: c_fixed.get(n, -1) for n in range(72)}
+if v_norm != c_norm:
+    diff = [n for n in range(72) if v_norm[n] != c_norm[n]]
+    fail("fixed-argc table drifted between verifier and cli at opcode(s) %s" % diff)
+
+v_effect = c_function_body(bcv, "static int v_stack_effect(")
+effect_cases = {int(n) for n in re.findall(r'case\s+(\d+)\s*:', v_effect)}
+missing_effect = [n for n in range(72) if n not in effect_cases]
+if not v_effect:
+    fail("dist/kaze_bc_verify.c has no v_stack_effect function")
+elif missing_effect:
+    fail("dist/kaze_bc_verify.c v_stack_effect has no case for opcode(s) %s" % missing_effect)
+
 if PROBLEMS:
     for p in PROBLEMS:
         print("lint-patterns: " + p)

@@ -38,7 +38,7 @@ mkdir -p "$OUT" || exit 2
 POOL_BYTES=${KAZE_WASM_POOL_BYTES:-50331648}
 INITIAL_MEMORY=${KAZE_WASM_MEMORY_BYTES:-100663296}
 
-SRCS="$ROOT/playground/wasm/kaze_wasm_host.c $ROOT/dist/kaze_embed.c $ROOT/dist/kaze_vm.c $ROOT/dist/kaze_rt.c $ROOT/dist/kaze_wasm.c"
+SRCS="$ROOT/playground/wasm/kaze_wasm_host.c $ROOT/dist/kaze_embed.c $ROOT/dist/kaze_vm.c $ROOT/dist/kaze_bc_verify.c $ROOT/dist/kaze_rt.c $ROOT/dist/kaze_wasm.c"
 COMMON="-Oz -flto -DKAZE_NO_HEAP -DKAZE_WASM -DKAZE_USE_DOUBLE -DKAZE_EMBEDDED -I $ROOT/dist \
     -DKAZE_STATIC_POOL_BYTES=$POOL_BYTES \
     -sALLOW_MEMORY_GROWTH=0 -sINITIAL_MEMORY=$INITIAL_MEMORY -sSTACK_SIZE=1048576 \

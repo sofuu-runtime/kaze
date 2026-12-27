@@ -235,7 +235,7 @@ gate_end $rc
 gate_begin "embedded compiler stays flat over 100 calls"
 rc=1
 if $CC -std=c99 -O2 -I dist scripts/embed-loop-probe.c dist/kaze_embed.c \
-      dist/kaze_vm.c dist/kaze_rt.c -lm -o "$TMP/embed-loop" >>"$GATE_OUT" 2>&1; then
+      dist/kaze_vm.c dist/kaze_bc_verify.c dist/kaze_rt.c -lm -o "$TMP/embed-loop" >>"$GATE_OUT" 2>&1; then
     line=$("$TMP/embed-loop" scripts/embed-loop-fixture.kaze 100 2>&1 | tail -1)
     printf '%s\n' "$line" >> "$GATE_OUT"
     ok=$(printf '%s' "$line" | sed -n 's/.*ok=\([0-9]*\).*/\1/p')

@@ -65,7 +65,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 VM_RUNNER="$TMP/vm_runner"
 if ! "$CC" -std=c99 -O1 -w -I "$ROOT/dist" "$ROOT/tests/native/vm_runner.c" \
-        "$ROOT/dist/kaze_vm.c" "$ROOT/dist/kaze_rt.c" -lm -o "$VM_RUNNER" 2>"$TMP/vm_runner.err"; then
+        "$ROOT/dist/kaze_vm.c" "$ROOT/dist/kaze_bc_verify.c" "$ROOT/dist/kaze_rt.c" -lm -o "$VM_RUNNER" 2>"$TMP/vm_runner.err"; then
     die "could not build the VM runner: $(head -3 "$TMP/vm_runner.err")"
 fi
 

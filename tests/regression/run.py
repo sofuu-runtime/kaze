@@ -21,6 +21,8 @@ Every case is executable and named after the bug it locks in:
   pkg_transitive_symlink_escape Plan 29 WS-B2: realpath containment for transitive use
   strict_faults_taint_flags    Plan 29 WS-B3/B4: --strict-faults and --strict-taint
   embed_path_hook              Plan 29 WS-B2: kz_embed_set_path_resolver hook
+  verified_bytecode_addon      Plan 30: verify-bc/asm/disasm/run-bc/sign-bc
+  run_wasm_sandbox             Plan 30: run-wasm pure compute, fuel/memory/import caps
 
 Usage:
   python3 tests/regression/run.py [case ...]
@@ -748,6 +750,7 @@ def case_try_otherwise_parity(ctx):
     # VM: a host callback failure in the recovery set is caught; E_CAP_DENIED is not.
     must_run([CC, "-O1", "-std=c99", "-w", "-I", str(dist),
               str(REG / "try_vm_harness.c"), str(dist / "kaze_vm.c"),
+              str(dist / "kaze_bc_verify.c"),
               str(dist / "kaze_rt.c"), "-lm", "-o", str(ctx.tmp / "vmprobe")])
     for src, mode, expect in ((rec, "recover", "value=42"),
                               (unc, "uncatchable", "err=E_CAP_DENIED")):
@@ -887,6 +890,155 @@ def case_tensor_try_error_scope(ctx):
     must(re_.returncode == 1 and "E_KAZE_UNKNOWN_NAME" in ce and "'err'" in ce,
          "'err' was visible in the try body (rc=%d out=%r)" % (re_.returncode, ce))
     return "otherwise error var scoped to otherwise; try tensor bindings do not leak"
+
+
+def case_verified_bytecode_addon(ctx):
+    hello = ctx.tmp / "bc_hello.kaze"
+    hello.write_text("action main() -> num:\n    return 2 + 3\n")
+    comp = must_run([KAZE, "compile", str(hello)])
+    hexpath = ctx.tmp / "bc_hello.hex"
+    hexpath.write_text(comp.stdout)
+    r = must_run([KAZE, "verify-bc", str(hexpath)])
+    must("verify-bc: ok" in r.stdout, "verify-bc did not report ok")
+    r = must_run([KAZE, "verify-bc", "--json", str(hexpath)])
+    payload = json.loads(r.stdout)
+    must(payload.get("ok") is True and payload.get("version") == 5
+         and payload.get("needs") == [],
+         "verify-bc --json shape: %r" % r.stdout)
+    r = must_run([KAZE, "run-bc", str(hexpath)])
+    must(r.stdout.strip() == "5", "run-bc printed %r" % r.stdout)
+    dis = must_run([KAZE, "disasm", str(hexpath)])
+    must("format 1" in dis.stdout and "action main():" in dis.stdout,
+         "disasm missing format/item")
+    asmpath = ctx.tmp / "bc_hello.kazeasm"
+    asmpath.write_text(dis.stdout)
+    rawpath = ctx.tmp / "bc_hello.kazebc"
+    must_run([KAZE, "asm", str(asmpath), "-o", str(rawpath)])
+    must_run([KAZE, "verify-bc", str(rawpath)])
+    r = must_run([KAZE, "run-bc", str(rawpath)])
+    must(r.stdout.strip() == "5", "asm roundtrip printed %r" % r.stdout)
+    sample = ctx.tmp / "bc_log.kazeasm"
+    sample.write_text(
+        "format 1\n"
+        "needs: log\n\n"
+        "action main():\n"
+        "    locals 1\n"
+        "    Const 42\n"
+        "    StoreLocal 0\n"
+        "    LoadLocal 0\n"
+        "    Const 10\n"
+        "    CmpGt\n"
+        "    JmpIfFalse @done\n"
+        "    Const \"above ten\"\n"
+        "    CallCap log.info 1\n"
+        "    Pop\n"
+        "@done:\n"
+        "    LoadLocal 0\n"
+        "    Ret\n")
+    capbc = ctx.tmp / "bc_log.kazebc"
+    must_run([KAZE, "asm", str(sample), "-o", str(capbc)])
+    r = must_run([KAZE, "verify-bc", "--json", str(capbc)])
+    payload = json.loads(r.stdout)
+    must(payload.get("ok") is True and payload.get("needs") == ["log"],
+         "verify-bc --json needs list: %r" % r.stdout)
+    r = run([KAZE, "verify-bc", "--strict-caps", "--json", str(capbc)])
+    must(r.returncode == 1 and "E_KAZE_CAP_DENIED" in (r.stdout or ""),
+         "verify-bc --strict-caps did not deny: rc=%d out=%r" % (r.returncode, r.stdout))
+    r = run([KAZE, "run-bc", str(capbc)])
+    must(r.returncode == 1 and "E_KAZE_CAP_DENIED" in ((r.stdout or "") + (r.stderr or "")),
+         "run-bc without --cap log did not deny: rc=%d err=%r" % (r.returncode, r.stderr))
+    r = must_run([KAZE, "run-bc", "--cap", "log", str(capbc)])
+    must(r.stdout.strip() == "[info] above ten\n42", "run-bc log output %r" % r.stdout)
+    bad = ctx.tmp / "bc_bad.kazeasm"
+    bad.write_text("format 1\naction main():\n    BogusOp\n")
+    never = ctx.tmp / "never.kazebc"
+    r = run([KAZE, "asm", str(bad), "-o", str(never), "--json"])
+    must(r.returncode == 1 and "E_KAZE_BADCODE" in (r.stdout or "") and not never.exists(),
+         "bad asm did not fail cleanly: rc=%d out=%r" % (r.returncode, r.stdout))
+    # A malformed module whose valid prefix calls log.info: static verification
+    # must reject it before opcode 0 runs (no "[info] side effect" output).
+    def _u32(n):
+        return int(n).to_bytes(4, "little")
+    def _txt(t):
+        b = t.encode("utf-8")
+        return _u32(len(b)) + b
+    words = [0, 0, 22 | (1 << 8), 0, 6, 0, 99, 6, 25]
+    side_effect = (
+        b"KAZEBC1\x00" + (5).to_bytes(2, "little") + _txt("")
+        + _u32(1) + _txt("log")
+        + _u32(1) + b"\x01" + _txt("side effect")
+        + _u32(1) + _txt("log") + _txt("info") + b"\x01"
+        + _u32(1)
+        + b"\x00" + b"\x00" * 8 + _u32(0) + b"\x00" + b"\x00\x00"
+        + _txt("main") + _txt("")
+        + _u32(0)
+        + _u32(len(words)) + b"".join(_u32(w) for w in words))
+    badmod = ctx.tmp / "bc_side_effect.kazebc"
+    badmod.write_bytes(side_effect)
+    r = run([KAZE, "run-bc", "--cap", "log", str(badmod), "--json-err"])
+    must(r.returncode == 1 and r.stdout == ""
+         and "constant index out of range" in (r.stderr or ""),
+         "malformed module ran or did not fail before opcode 0: rc=%d out=%r err=%r"
+         % (r.returncode, r.stdout, r.stderr))
+    seed = "19eb2e20e649f1885c50be66bd6b84278f4cf1da37a719bfe21bcd11128d2c1a"
+    pub = "b631f75195a339fd90599c0ca1c0185e5753358820b2f31260e99b8755a137df"
+    sig = ctx.tmp / "bc_hello.sig"
+    must_run([KAZE, "sign-bc", str(rawpath), "--key", seed, "-o", str(sig)])
+    r = must_run([KAZE, "run-bc", str(sig), "--require-sig", pub])
+    must(r.stdout.strip() == "5", "signed run-bc printed %r" % r.stdout)
+    tampered = bytearray(sig.read_bytes())
+    tampered[-1] ^= 1
+    tamp = ctx.tmp / "bc_hello_tamp.sig"
+    tamp.write_bytes(bytes(tampered))
+    r = run([KAZE, "run-bc", str(tamp), "--require-sig", pub])
+    must(r.returncode == 1 and "E_KAZE_BADCODE" in (r.stderr or ""),
+         "tampered envelope accepted: rc=%d err=%r" % (r.returncode, r.stderr))
+    wrong = run([KAZE, "run-bc", str(sig), "--require-sig", "00" * 32])
+    must(wrong.returncode == 1 and "E_KAZE_BADCODE" in (wrong.stderr or ""),
+         "wrong key accepted: rc=%d err=%r" % (wrong.returncode, wrong.stderr))
+    # a correctly signed envelope around invalid inner bytecode is still refused
+    badpay = ctx.tmp / "bc_hello_bad.kazebc"
+    badpay.write_bytes(rawpath.read_bytes() + b"\x00")
+    badsig = ctx.tmp / "bc_hello_bad.sig"
+    must_run([KAZE, "sign-bc", str(badpay), "--key", seed, "-o", str(badsig)])
+    r = run([KAZE, "run-bc", str(badsig), "--require-sig", pub, "--json-err"])
+    must(r.returncode == 1 and "E_KAZE_BADCODE" in (r.stderr or "")
+         and "trailing" in (r.stderr or ""),
+         "signed invalid inner bytecode accepted: rc=%d err=%r" % (r.returncode, r.stderr))
+    return "verify-bc/asm/disasm/run-bc/sign-bc round-trip and fail-closed checks pass"
+
+
+def case_run_wasm_sandbox(ctx):
+    engine = os.environ.get("KAZE_WASMTIME") or shutil.which("wasmtime")
+    if not engine:
+        raise Skip("wasmtime is not installed")
+    wasm = ROOT / "tests" / "native" / "wasm"
+    # pure compute modules run
+    must_run([KAZE, "run-wasm", wasm / "hello.wasm"])
+    must_run([KAZE, "run-wasm", wasm / "compute.wasm", "--fuel", "10000"])
+    # fuel cap stops an infinite loop
+    r = run([KAZE, "run-wasm", wasm / "loop.wasm", "--fuel", "1000"])
+    must(r.returncode != 0 and "fuel" in ((r.stdout or "") + (r.stderr or "")),
+         "fuel exhaustion not reported: rc=%d out=%r err=%r" % (r.returncode, r.stdout, r.stderr))
+    # linear-memory cap rejects an oversized initial memory
+    r = run([KAZE, "run-wasm", wasm / "mem8mb.wasm", "--max-mem-mb", "1"])
+    must(r.returncode != 0 and "memory" in ((r.stdout or "") + (r.stderr or "")),
+         "memory cap not enforced: rc=%d err=%r" % (r.returncode, r.stderr))
+    # unknown host import and WASI imports are refused (cli=n)
+    for name in ("import_foo.wasm", "import_wasi.wasm"):
+        r = run([KAZE, "run-wasm", wasm / name])
+        must(r.returncode != 0 and "unknown import" in ((r.stdout or "") + (r.stderr or "")),
+             "%s was not refused: rc=%d err=%r" % (name, r.returncode, r.stderr))
+    # non-wasm input is rejected before invoking the engine
+    r = run([KAZE, "run-wasm", wasm / "not_wasm.wasm"])
+    must(r.returncode == 1 and "E_KAZE_BADCODE" in (r.stderr or ""),
+         "non-wasm input not rejected: rc=%d err=%r" % (r.returncode, r.stderr))
+    # missing engine fails cleanly with a diagnostic instead of falling back
+    r = run([KAZE, "run-wasm", wasm / "hello.wasm"],
+            env={"KAZE_WASMTIME": str(ctx.tmp / "no-such-wasmtime")})
+    must(r.returncode == 127 and "E_KAZE_HOST" in (r.stderr or ""),
+         "missing engine diagnostic: rc=%d err=%r" % (r.returncode, r.stderr))
+    return "pure compute runs; fuel/memory caps and import refusal enforced; missing engine diagnosed"
 
 
 def _kaze_check(ctx, label, source, flags=(), env=None):
@@ -1072,6 +1224,7 @@ def case_embed_path_hook(ctx):
             str(REG / "embed_path_hook_harness.c"),
             str(ROOT / "dist" / "kaze_embed.c"),
             str(ROOT / "dist" / "kaze_vm.c"),
+            str(ROOT / "dist" / "kaze_bc_verify.c"),
             str(ROOT / "dist" / "kaze_rt.c"),
             "-lm", "-o", str(binary)]
     r = run(argv, timeout=300)
@@ -1096,6 +1249,8 @@ CASES = [
     ("pkg_transitive_symlink_escape", case_pkg_transitive_symlink_escape),
     ("strict_faults_taint_flags", case_strict_faults_taint_flags),
     ("embed_path_hook", case_embed_path_hook),
+    ("verified_bytecode_addon", case_verified_bytecode_addon),
+    ("run_wasm_sandbox", case_run_wasm_sandbox),
     ("wasm_size_max_overflow", case_wasm_size_max_overflow),
     ("swarm_pending_at_nan_seq0", case_swarm_pending_at_nan_seq0),
     ("runtime_json_trap_diagnostics", case_runtime_json_trap_diagnostics),

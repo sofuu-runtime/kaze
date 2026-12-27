@@ -27,6 +27,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <math.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -59,9 +60,9 @@ char *mkdtemp(char *);
 /* The two library entry points.  They are generated C `main` functions whose
  * names are remapped with -Dmain=... by scripts/build-cli.sh. */
 extern int kaze_compiler_main(int argc, char **argv);
-#if defined(KAZE_HAVE_EMBED) && KAZE_HAVE_EMBED
 #include "kaze_embed.h"
-#endif
+#include "kaze_bc_verify.h"
+#include "kaze_ed25519.h"
 #if KAZE_HAVE_VERIFIER
 extern int kaze_verify_main(int argc, char **argv);
 #endif
@@ -2525,6 +2526,2336 @@ static int build_source(const char *source, const BuildOpts *opts, const char *t
 }
 
 /* ------------------------------------------------------------------ */
+/* Plan 30: verified direct bytecode addon                           */
+/* ------------------------------------------------------------------ */
+
+static const char *const kz_bc_opcodes[72] = {
+    "Const", "LoadLocal", "StoreLocal", "NewArr", "GetIndex", "Len", "Pop",
+    "Add", "Sub", "Mul", "Div", "Mod", "Neg", "CmpLt", "CmpLe", "CmpGt",
+    "CmpGe", "CmpEq", "CmpNe", "Not", "Jmp", "JmpIfFalse", "CallCap",
+    "PolicyStop", "Ret", "RetUnit", "FuelTick", "Trap", "Halt", "JmpIfTrue",
+    "GetField", "Jeq", "Jne", "VecNew", "VecDist", "VecBearing",
+    "VecBearingBetween", "Sin", "Cos", "Atan2", "Sqrt", "DegToRad",
+    "RadToDeg", "VecSlantDist", "TryBegin", "TryEnd", "LinkLost",
+    "CallRoutine", "NewMap", "Character", "Code", "Slice", "Floor", "NumsNew",
+    "NumsReserve", "NumsAdd", "NumsAt", "NumsLen", "VbufNew", "VbufAdd",
+    "VbufList", "VbufLen", "VbufClear", "VbufAt", "VbufReserve", "VbufSet",
+    "BufNew", "BufAdd", "BufText", "BufLen", "BufClear", "NumsSet"
+};
+
+static const char *const kz_bc_tags[5] = {
+    "action", "check", "filter", "when", "every"
+};
+
+static const char *kz_bc_op_name(long op)
+{
+    if (op >= 0 && op < 72) return kz_bc_opcodes[op];
+    return "unknown";
+}
+
+static int kz_bc_op_number(const char *name)
+{
+    int i;
+    for (i = 0; i < 72; i++) {
+        if (strcmp(kz_bc_opcodes[i], name) == 0) return i;
+    }
+    return -1;
+}
+
+static int kz_bc_has_imm(int op)
+{
+    return op == 0 || op == 20 || op == 21 || op == 22 || op == 26 || op == 27 ||
+           op == 29 || op == 31 || op == 32 || op == 44 || op == 46 || op == 47;
+}
+
+static int kz_bc_is_jump(int op)
+{
+    return op == 20 || op == 21 || op == 29 || op == 31 || op == 32 || op == 44;
+}
+
+static int kz_bc_fixed_argc(int op)
+{
+    switch (op) {
+    case 49: case 50: case 52: case 57: case 60: case 61: case 62:
+    case 68: case 69: case 70:
+        return 1;
+    case 54: case 55: case 56: case 59: case 63: case 64: case 67:
+        return 2;
+    case 51: case 65: case 71:
+        return 3;
+    case 53: case 58: case 66:
+        return 0;
+    default:
+        return -1;
+    }
+}
+
+typedef struct {
+    int kind; /* 0 num, 1 text, 2 bool */
+    double num;
+    char *text;
+    size_t text_len;
+    int bval;
+} BcConst;
+
+typedef struct {
+    char *family;
+    char *op;
+    unsigned char argc;
+} BcCap;
+
+typedef struct {
+    unsigned char tag;
+    double period;
+    unsigned int line;
+    unsigned char slots;
+    unsigned int bound;
+    char *name;
+    char *origin;
+    char **params;
+    size_t nparams;
+    unsigned int *code;
+    size_t ncode;
+} BcItem;
+
+typedef struct {
+    unsigned int version;
+    char *root;
+    char **needs;
+    size_t nneeds;
+    BcConst *consts;
+    size_t nconsts;
+    BcCap *caps;
+    size_t ncaps;
+    BcItem *items;
+    size_t nitems;
+} BcModule;
+
+static void bc_module_init(BcModule *m)
+{
+    memset(m, 0, sizeof *m);
+    m->version = 5;
+    m->root = xstrdup("");
+}
+
+static void bc_module_free(BcModule *m)
+{
+    size_t i, j;
+    if (m == NULL) return;
+    free(m->root);
+    for (i = 0; i < m->nneeds; i++) free(m->needs[i]);
+    free(m->needs);
+    for (i = 0; i < m->nconsts; i++) free(m->consts[i].text);
+    free(m->consts);
+    for (i = 0; i < m->ncaps; i++) {
+        free(m->caps[i].family);
+        free(m->caps[i].op);
+    }
+    free(m->caps);
+    for (i = 0; i < m->nitems; i++) {
+        BcItem *it = &m->items[i];
+        free(it->name);
+        free(it->origin);
+        for (j = 0; j < it->nparams; j++) free(it->params[j]);
+        free(it->params);
+        free(it->code);
+    }
+    free(m->items);
+    memset(m, 0, sizeof *m);
+}
+
+/* ── module reader ─────────────────────────────────────────────────────── */
+
+typedef struct {
+    const unsigned char *p;
+    size_t len;
+    size_t at;
+    int bad;
+} BcRead;
+
+static int bc_r_u8(BcRead *r, unsigned int *v)
+{
+    if (r->bad || r->at >= r->len) { r->bad = 1; return 0; }
+    *v = r->p[r->at++];
+    return 1;
+}
+
+static int bc_r_u16(BcRead *r, unsigned int *v)
+{
+    if (r->bad || r->len - r->at < 2u) { r->bad = 1; return 0; }
+    *v = (unsigned int)r->p[r->at] | ((unsigned int)r->p[r->at + 1] << 8);
+    r->at += 2u;
+    return 1;
+}
+
+static int bc_r_u32(BcRead *r, unsigned int *v)
+{
+    if (r->bad || r->len - r->at < 4u) { r->bad = 1; return 0; }
+    *v = (unsigned int)r->p[r->at] | ((unsigned int)r->p[r->at + 1] << 8) |
+         ((unsigned int)r->p[r->at + 2] << 16) | ((unsigned int)r->p[r->at + 3] << 24);
+    r->at += 4u;
+    return 1;
+}
+
+static int bc_r_f64(BcRead *r, double *v)
+{
+    uint64_t bits = 0;
+    int i;
+    if (r->bad || r->len - r->at < 8u) { r->bad = 1; return 0; }
+    for (i = 0; i < 8; i++) bits |= (uint64_t)r->p[r->at + (size_t)i] << (8 * i);
+    r->at += 8u;
+    memcpy(v, &bits, sizeof *v);
+    return 1;
+}
+
+static int bc_r_text(BcRead *r, char **out, size_t *out_len)
+{
+    unsigned int n;
+    if (!bc_r_u32(r, &n)) return 0;
+    if ((size_t)n > r->len - r->at) { r->bad = 1; return 0; }
+    *out = (char *)xmalloc((size_t)n + 1);
+    if (n > 0) memcpy(*out, r->p + r->at, n);
+    (*out)[n] = 0;
+    if (out_len != NULL) *out_len = (size_t)n;
+    r->at += n;
+    return 1;
+}
+
+static int bc_parse_module(const unsigned char *data, size_t len, BcModule *m,
+                            char *err, size_t errcap)
+{
+    static const unsigned char magic[8] = { 'K', 'A', 'Z', 'E', 'B', 'C', '1', 0 };
+    BcRead r;
+    unsigned int i, j;
+    memset(m, 0, sizeof *m);
+    if (len < 10u || memcmp(data, magic, 8) != 0) {
+        snprintf(err, errcap, "not a Kaze module: the magic number does not match");
+        return 0;
+    }
+    r.p = data;
+    r.len = len;
+    r.at = 8u;
+    r.bad = 0;
+    if (!bc_r_u16(&r, &i)) { snprintf(err, errcap, "truncated module header"); return 0; }
+    m->version = i;
+    if (i != 1u && i != 2u && i != 4u && i != 5u) {
+        snprintf(err, errcap, "unsupported Kaze bytecode version %u", i);
+        return 0;
+    }
+    if (m->version >= 4u) {
+        if (!bc_r_text(&r, &m->root, NULL)) { snprintf(err, errcap, "truncated module root origin"); return 0; }
+    } else {
+        m->root = xstrdup("");
+    }
+    if (!bc_r_u32(&r, &i) || i > 65536u) { snprintf(err, errcap, "truncated needs table"); return 0; }
+    m->nneeds = i;
+    if (i > 0) {
+        m->needs = (char **)xmalloc(i * sizeof(char *));
+        for (j = 0; j < i; j++) {
+            if (!bc_r_text(&r, &m->needs[j], NULL)) { snprintf(err, errcap, "truncated needs entry"); return 0; }
+        }
+    }
+    if (!bc_r_u32(&r, &i) || i > 1000000u) { snprintf(err, errcap, "truncated constant table"); return 0; }
+    m->nconsts = i;
+    if (i > 0) {
+        m->consts = (BcConst *)xmalloc(i * sizeof(BcConst));
+        memset(m->consts, 0, i * sizeof(BcConst));
+        for (j = 0; j < i; j++) {
+            unsigned int kind;
+            if (!bc_r_u8(&r, &kind)) { snprintf(err, errcap, "truncated constant table"); return 0; }
+            m->consts[j].kind = (int)kind;
+            if (kind == 0u) {
+                if (!bc_r_f64(&r, &m->consts[j].num)) { snprintf(err, errcap, "truncated number constant"); return 0; }
+            } else if (kind == 1u) {
+                if (!bc_r_text(&r, &m->consts[j].text, &m->consts[j].text_len)) { snprintf(err, errcap, "truncated text constant"); return 0; }
+            } else if (kind == 2u) {
+                unsigned int bv;
+                if (!bc_r_u8(&r, &bv)) { snprintf(err, errcap, "truncated bool constant"); return 0; }
+                m->consts[j].bval = (int)bv;
+            } else {
+                snprintf(err, errcap, "unknown constant kind %u", kind);
+                return 0;
+            }
+        }
+    }
+    if (!bc_r_u32(&r, &i) || i > 1000000u) { snprintf(err, errcap, "truncated capability table"); return 0; }
+    m->ncaps = i;
+    if (i > 0) {
+        m->caps = (BcCap *)xmalloc(i * sizeof(BcCap));
+        memset(m->caps, 0, i * sizeof(BcCap));
+        for (j = 0; j < i; j++) {
+            unsigned int argc;
+            if (!bc_r_text(&r, &m->caps[j].family, NULL) ||
+                !bc_r_text(&r, &m->caps[j].op, NULL) ||
+                !bc_r_u8(&r, &argc)) {
+                snprintf(err, errcap, "truncated capability table");
+                return 0;
+            }
+            m->caps[j].argc = (unsigned char)argc;
+        }
+    }
+    if (!bc_r_u32(&r, &i) || i > 1000000u) { snprintf(err, errcap, "truncated item table"); return 0; }
+    m->nitems = i;
+    if (i > 0) {
+        m->items = (BcItem *)xmalloc(i * sizeof(BcItem));
+        memset(m->items, 0, i * sizeof(BcItem));
+        for (j = 0; j < i; j++) {
+            BcItem *it = &m->items[j];
+            unsigned int v;
+            if (!bc_r_u8(&r, &v)) { snprintf(err, errcap, "truncated item header"); return 0; }
+            it->tag = (unsigned char)v;
+            if (!bc_r_f64(&r, &it->period) || !bc_r_u32(&r, &it->line)) { snprintf(err, errcap, "truncated item header"); return 0; }
+            if (!bc_r_u8(&r, &v)) { snprintf(err, errcap, "truncated item header"); return 0; }
+            it->slots = (unsigned char)v;
+            if (m->version >= 5u) {
+                if (!bc_r_u16(&r, &it->bound)) { snprintf(err, errcap, "truncated item header"); return 0; }
+            }
+            if (!bc_r_text(&r, &it->name, NULL)) { snprintf(err, errcap, "truncated item name"); return 0; }
+            if (m->version >= 4u) {
+                if (!bc_r_text(&r, &it->origin, NULL)) { snprintf(err, errcap, "truncated item origin"); return 0; }
+            } else {
+                it->origin = xstrdup("");
+            }
+            if (!bc_r_u32(&r, &v) || v > 255u) { snprintf(err, errcap, "invalid item parameter count"); return 0; }
+            it->nparams = v;
+            if (it->nparams > 0) {
+                size_t k;
+                it->params = (char **)xmalloc(it->nparams * sizeof(char *));
+                for (k = 0; k < it->nparams; k++) {
+                    if (!bc_r_text(&r, &it->params[k], NULL)) { snprintf(err, errcap, "truncated item parameter"); return 0; }
+                }
+            }
+            if (!bc_r_u32(&r, &v) || v > 67108864u) { snprintf(err, errcap, "invalid item code length"); return 0; }
+            it->ncode = v;
+            if ((size_t)v > (r.len - r.at) / 4u) { snprintf(err, errcap, "truncated item code"); return 0; }
+            if (v > 0) {
+                size_t k;
+                it->code = (unsigned int *)xmalloc((size_t)v * sizeof(unsigned int));
+                for (k = 0; k < v; k++) {
+                    if (!bc_r_u32(&r, &it->code[k])) { snprintf(err, errcap, "truncated item code"); return 0; }
+                }
+            }
+            if (m->version == 2u) {
+                unsigned int nlm;
+                if (!bc_r_u32(&r, &nlm)) { snprintf(err, errcap, "truncated line map"); return 0; }
+                if ((size_t)nlm > (r.len - r.at) / 4u) { snprintf(err, errcap, "truncated line map"); return 0; }
+                r.at += (size_t)nlm * 4u;
+            }
+        }
+    }
+    if (r.at != r.len) {
+        snprintf(err, errcap, "unexpected trailing bytes after the last table");
+        return 0;
+    }
+    return 1;
+}
+
+/* ── module writer (format 5) ─────────────────────────────────────────── */
+
+static void bc_w_u16(Buf *b, unsigned int v)
+{
+    buf_appendc(b, (char)(v & 0xffu));
+    buf_appendc(b, (char)((v >> 8) & 0xffu));
+}
+
+static void bc_w_u32(Buf *b, unsigned int v)
+{
+    buf_appendc(b, (char)(v & 0xffu));
+    buf_appendc(b, (char)((v >> 8) & 0xffu));
+    buf_appendc(b, (char)((v >> 16) & 0xffu));
+    buf_appendc(b, (char)((v >> 24) & 0xffu));
+}
+
+static void bc_w_f64(Buf *b, double d)
+{
+    uint64_t bits = 0;
+    int i;
+    memcpy(&bits, &d, sizeof bits);
+    for (i = 0; i < 8; i++) buf_appendc(b, (char)((bits >> (8 * i)) & 0xffu));
+}
+
+static void bc_w_text(Buf *b, const char *s, size_t n)
+{
+    bc_w_u32(b, (unsigned int)n);
+    buf_append(b, s != NULL ? s : "", n);
+}
+
+static void bc_serialize_module(const BcModule *m, Buf *out)
+{
+    static const char magic[8] = { 'K', 'A', 'Z', 'E', 'B', 'C', '1', 0 };
+    size_t i, j;
+    buf_append(out, magic, 8);
+    bc_w_u16(out, 5u);
+    bc_w_text(out, "", 0);
+    bc_w_u32(out, (unsigned int)m->nneeds);
+    for (i = 0; i < m->nneeds; i++) bc_w_text(out, m->needs[i], strlen(m->needs[i]));
+    bc_w_u32(out, (unsigned int)m->nconsts);
+    for (i = 0; i < m->nconsts; i++) {
+        const BcConst *c = &m->consts[i];
+        buf_appendc(out, (char)c->kind);
+        if (c->kind == 0) bc_w_f64(out, c->num);
+        else if (c->kind == 1) bc_w_text(out, c->text, c->text_len);
+        else buf_appendc(out, (char)(c->bval ? 1 : 0));
+    }
+    bc_w_u32(out, (unsigned int)m->ncaps);
+    for (i = 0; i < m->ncaps; i++) {
+        bc_w_text(out, m->caps[i].family, strlen(m->caps[i].family));
+        bc_w_text(out, m->caps[i].op, strlen(m->caps[i].op));
+        buf_appendc(out, (char)m->caps[i].argc);
+    }
+    bc_w_u32(out, (unsigned int)m->nitems);
+    for (i = 0; i < m->nitems; i++) {
+        const BcItem *it = &m->items[i];
+        buf_appendc(out, (char)it->tag);
+        bc_w_f64(out, it->period);
+        bc_w_u32(out, it->line);
+        buf_appendc(out, (char)it->slots);
+        bc_w_u16(out, it->bound);
+        bc_w_text(out, it->name, strlen(it->name));
+        bc_w_text(out, it->origin != NULL ? it->origin : "", it->origin != NULL ? strlen(it->origin) : 0u);
+        bc_w_u32(out, (unsigned int)it->nparams);
+        for (j = 0; j < it->nparams; j++) bc_w_text(out, it->params[j], strlen(it->params[j]));
+        bc_w_u32(out, (unsigned int)it->ncode);
+        for (j = 0; j < it->ncode; j++) bc_w_u32(out, it->code[j]);
+    }
+}
+
+/* ── kazebc file I/O (raw binary or hex text) ─────────────────────────── */
+
+static int bc_hexval(int c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static int bc_read_module_file(const char *path, unsigned char **out, size_t *out_len,
+                                char *err, size_t errcap)
+{
+    Buf raw;
+    size_t i;
+    int all_hex = 1;
+    buf_init(&raw);
+    if (read_file(path, &raw) != 0) {
+        snprintf(err, errcap, "cannot read %s", path);
+        buf_free(&raw);
+        return 0;
+    }
+    if (raw.len >= 8 &&
+        (memcmp(raw.data, "KAZEBC1\0", 8) == 0 ||
+         memcmp(raw.data, "KAZESIG1", 8) == 0)) {
+        *out = (unsigned char *)xmalloc(raw.len ? raw.len : 1);
+        memcpy(*out, raw.data, raw.len);
+        *out_len = raw.len;
+        buf_free(&raw);
+        return 1;
+    }
+    for (i = 0; i < raw.len; i++) {
+        unsigned char c = (unsigned char)raw.data[i];
+        if (!isspace(c) && bc_hexval(c) < 0) { all_hex = 0; break; }
+    }
+    if (!all_hex) {
+        *out = (unsigned char *)xmalloc(raw.len ? raw.len : 1);
+        memcpy(*out, raw.data, raw.len);
+        *out_len = raw.len;
+        buf_free(&raw);
+        return 1;
+    }
+    {
+        size_t nhex = 0;
+        unsigned char *buf = (unsigned char *)xmalloc(raw.len / 2u + 1u);
+        for (i = 0; i < raw.len; i++) {
+            int c = (unsigned char)raw.data[i];
+            int h;
+            if (isspace(c)) continue;
+            h = bc_hexval(c);
+            if (h < 0) { free(buf); buf_free(&raw); snprintf(err, errcap, "invalid hex byte in %s", path); return 0; }
+            if ((nhex & 1u) == 0) buf[nhex / 2u] = (unsigned char)(h << 4);
+            else buf[nhex / 2u] = (unsigned char)(buf[nhex / 2u] | (unsigned char)h);
+            nhex++;
+        }
+        if ((nhex & 1u) != 0) { free(buf); buf_free(&raw); snprintf(err, errcap, "odd-length hex in %s", path); return 0; }
+        *out = buf;
+        *out_len = nhex / 2u;
+    }
+    buf_free(&raw);
+    return 1;
+}
+
+/* ── assembler ─────────────────────────────────────────────────────────── */
+
+typedef struct {
+    char *name;
+    unsigned int offset;
+} AsmLabel;
+
+typedef struct {
+    unsigned int imm_at;
+    char *label;
+    int line;
+} AsmFixup;
+
+typedef struct {
+    BcModule *mod;
+    BcItem *item;
+    unsigned int *code;
+    size_t ncode;
+    size_t cap;
+    AsmLabel *labels;
+    size_t nlabels;
+    size_t lcap;
+    AsmFixup *fixups;
+    size_t nfixups;
+    size_t fcap;
+    char *err;
+    size_t errcap;
+    int err_line;
+} AsmCtx;
+
+static void asm_set_err(AsmCtx *c, int line, const char *msg)
+{
+    if (c->err_line == 0) {
+        c->err_line = line;
+        snprintf(c->err, c->errcap, "%s", msg);
+    }
+}
+
+static void asm_code_push(AsmCtx *c, unsigned int w)
+{
+    if (c->ncode + 1 > c->cap) {
+        c->cap = c->cap ? c->cap * 2 : 64;
+        c->code = (unsigned int *)xrealloc(c->code, c->cap * sizeof(unsigned int));
+    }
+    c->code[c->ncode++] = w;
+}
+
+static char *asm_trim(char *s)
+{
+    char *e;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+    e = s + strlen(s);
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n')) *--e = 0;
+    return s;
+}
+
+static void asm_strip_comment(char *s)
+{
+    int in_str = 0;
+    size_t i;
+    for (i = 0; s[i] != 0; i++) {
+        if (in_str) {
+            if (s[i] == '\\' && s[i + 1] != 0) { i++; continue; }
+            if (s[i] == '"') in_str = 0;
+        } else {
+            if (s[i] == '"') in_str = 1;
+            else if (s[i] == '#') { s[i] = 0; return; }
+        }
+    }
+}
+
+static int asm_next_word(const char **pp, char *out, size_t cap, int keep_quotes)
+{
+    const char *p = *pp;
+    size_t n = 0;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == 0) { *pp = p; return 0; }
+    if (*p == '"') {
+        if (keep_quotes) {
+            out[n++] = *p;
+            p++;
+            while (*p != 0 && n + 2 < cap) {
+                if (*p == '\\' && p[1] != 0) {
+                    out[n++] = *p++;
+                    out[n++] = *p++;
+                    continue;
+                }
+                out[n++] = *p++;
+                if (out[n - 1] == '"') break;
+            }
+        } else {
+            p++;
+            while (*p != 0 && *p != '"' && n + 1 < cap) {
+                if (*p == '\\' && p[1] != 0) {
+                    p++;
+                    switch (*p) {
+                    case 'n': out[n++] = '\n'; break;
+                    case 't': out[n++] = '\t'; break;
+                    case 'r': out[n++] = '\r'; break;
+                    case '"': out[n++] = '"'; break;
+                    case '\\': out[n++] = '\\'; break;
+                    default: out[n++] = *p; break;
+                    }
+                    p++;
+                } else {
+                    out[n++] = *p++;
+                }
+            }
+            if (*p == '"') p++;
+        }
+    } else {
+        while (*p != 0 && *p != ' ' && *p != '\t' && n + 1 < cap) out[n++] = *p++;
+    }
+    out[n] = 0;
+    *pp = p;
+    return n > 0;
+}
+
+static int asm_parse_int_text(const char *s, long *out)
+{
+    char *end = NULL;
+    long v;
+    if (s == NULL || s[0] == 0) return 0;
+    v = strtol(s, &end, 10);
+    if (end == s || *end != 0) return 0;
+    *out = v;
+    return 1;
+}
+
+static const char *asm_advance_literal(const char *p)
+{
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '"') {
+        p++;
+        while (*p != 0) {
+            if (*p == '\\' && p[1] != 0) { p += 2; continue; }
+            if (*p == '"') { p++; break; }
+            p++;
+        }
+    } else {
+        while (*p != 0 && *p != ' ' && *p != '\t') p++;
+    }
+    return p;
+}
+
+/* Decode a quoted .kazeasm string literal (the surrounding quotes must be
+ * present). Mirrors bc_print_kaze_string: \\ \" \n \t \r, anything else is
+ * kept verbatim. */
+static char *asm_unquote_string(const char *word, size_t *out_len)
+{
+    size_t i, n = strlen(word);
+    char *out = (char *)xmalloc(n);
+    size_t o = 0;
+    for (i = 1; i + 1 < n; i++) {
+        if (word[i] == '\\' && i + 2 < n) {
+            i++;
+            if (word[i] == 'n') out[o++] = '\n';
+            else if (word[i] == 't') out[o++] = '\t';
+            else if (word[i] == 'r') out[o++] = '\r';
+            else if (word[i] == '"') out[o++] = '"';
+            else if (word[i] == '\\') out[o++] = '\\';
+            else out[o++] = word[i];
+        } else {
+            out[o++] = word[i];
+        }
+    }
+    out[o] = 0;
+    if (out_len != NULL) *out_len = o;
+    return out;
+}
+
+static int asm_parse_literal(AsmCtx *c, const char *p, int line,
+                              BcConst *lit)
+{
+    char word[8192];
+    const char *cur = p;
+    memset(lit, 0, sizeof *lit);
+    if (!asm_next_word(&cur, word, sizeof word, 1)) {
+        asm_set_err(c, line, "expected a constant literal");
+        return 0;
+    }
+    if (word[0] == '"') {
+        size_t n = strlen(word);
+        size_t o = 0;
+        char *out;
+        if (n < 2 || word[n - 1] != '"') {
+            asm_set_err(c, line, "unterminated string literal");
+            return 0;
+        }
+        out = asm_unquote_string(word, &o);
+        lit->kind = 1;
+        lit->text = out;
+        lit->text_len = o;
+        return 1;
+    }
+    if (strcmp(word, "true") == 0) { lit->kind = 2; lit->bval = 1; return 1; }
+    if (strcmp(word, "false") == 0) { lit->kind = 2; lit->bval = 0; return 1; }
+    {
+        char *end = NULL;
+        double d = strtod(word, &end);
+        if (end == word || *end != 0) {
+            asm_set_err(c, line, "constant literal is not a number, true/false or a quoted string");
+            return 0;
+        }
+        lit->kind = 0;
+        lit->num = d;
+        return 1;
+    }
+}
+
+static int bc_module_add_const(BcModule *m, const BcConst *lit)
+{
+    size_t i;
+    for (i = 0; i < m->nconsts; i++) {
+        BcConst *c = &m->consts[i];
+        if (c->kind != lit->kind) continue;
+        if (lit->kind == 0 && memcmp(&c->num, &lit->num, sizeof(double)) == 0) return (int)i;
+        if (lit->kind == 1 && c->text_len == lit->text_len &&
+            (lit->text_len == 0 || memcmp(c->text, lit->text, lit->text_len) == 0)) return (int)i;
+        if (lit->kind == 2 && c->bval == lit->bval) return (int)i;
+    }
+    m->consts = (BcConst *)xrealloc(m->consts, (m->nconsts + 1) * sizeof(BcConst));
+    m->consts[m->nconsts] = *lit;
+    if (lit->kind == 1) {
+        m->consts[m->nconsts].text = (char *)xmalloc(lit->text_len + 1);
+        memcpy(m->consts[m->nconsts].text, lit->text, lit->text_len);
+        m->consts[m->nconsts].text[lit->text_len] = 0;
+    } else {
+        m->consts[m->nconsts].text = NULL;
+    }
+    m->nconsts++;
+    return (int)(m->nconsts - 1);
+}
+
+static int bc_module_add_cap(BcModule *m, const char *family, const char *op, int argc)
+{
+    size_t i;
+    for (i = 0; i < m->ncaps; i++) {
+        if (strcmp(m->caps[i].family, family) == 0 &&
+            strcmp(m->caps[i].op, op) == 0 &&
+            (int)m->caps[i].argc == argc) return (int)i;
+    }
+    m->caps = (BcCap *)xrealloc(m->caps, (m->ncaps + 1) * sizeof(BcCap));
+    m->caps[m->ncaps].family = xstrdup(family);
+    m->caps[m->ncaps].op = xstrdup(op);
+    m->caps[m->ncaps].argc = (unsigned char)argc;
+    m->ncaps++;
+    return (int)(m->ncaps - 1);
+}
+
+/* Mirrors compiler/ast.kaze family_of_word for needs matching. */
+static const char *bc_canon_family(const char *w)
+{
+    if (strcmp(w, "drone") == 0) return "drone";
+    if (strcmp(w, "rover") == 0) return "rover";
+    if (strcmp(w, "sensor") == 0) return "sensor";
+    if (strcmp(w, "device") == 0) return "device";
+    if (strcmp(w, "memory") == 0) return "memory";
+    if (strcmp(w, "policy") == 0) return "policy";
+    if (strcmp(w, "log") == 0) return "log";
+    if (strcmp(w, "alert") == 0) return "alert";
+    if (strcmp(w, "ai") == 0) return "ai";
+    if (strcmp(w, "tool") == 0) return "tool";
+    if (strcmp(w, "swarm") == 0) return "swarm";
+    if (strcmp(w, "regs") == 0) return "regs";
+    if (strcmp(w, "tools") == 0) return "tool";
+    if (strcmp(w, "agent") == 0 || strcmp(w, "model") == 0 || strcmp(w, "llm") == 0) return "ai";
+    if (strcmp(w, "lidar") == 0 || strcmp(w, "camera") == 0 ||
+        strcmp(w, "thermostat") == 0 || strcmp(w, "probe") == 0) return "sensor";
+    if (strcmp(w, "fan") == 0 || strcmp(w, "mister") == 0 || strcmp(w, "pump") == 0 ||
+        strcmp(w, "relay") == 0 || strcmp(w, "valve") == 0 || strcmp(w, "motor") == 0 ||
+        strcmp(w, "light") == 0) return "device";
+    return "device";
+}
+
+static int bc_module_need_declared(const BcModule *m, const char *family)
+{
+    size_t i;
+    for (i = 0; i < m->nneeds; i++) {
+        if (strcmp(bc_canon_family(m->needs[i]), family) == 0) return 1;
+    }
+    return 0;
+}
+
+static void asm_add_label(AsmCtx *c, const char *name, int line)
+{
+    size_t i;
+    for (i = 0; i < c->nlabels; i++) {
+        if (strcmp(c->labels[i].name, name) == 0) {
+            asm_set_err(c, line, "duplicate label '@'");
+            return;
+        }
+    }
+    if (c->nlabels + 1 > c->lcap) {
+        c->lcap = c->lcap ? c->lcap * 2 : 16;
+        c->labels = (AsmLabel *)xrealloc(c->labels, c->lcap * sizeof(AsmLabel));
+    }
+    c->labels[c->nlabels].name = xstrdup(name);
+    c->labels[c->nlabels].offset = (unsigned int)c->ncode;
+    c->nlabels++;
+}
+
+static unsigned int asm_find_label(AsmCtx *c, const char *name, int *found)
+{
+    size_t i;
+    for (i = 0; i < c->nlabels; i++) {
+        if (strcmp(c->labels[i].name, name) == 0) { *found = 1; return c->labels[i].offset; }
+    }
+    *found = 0;
+    return 0;
+}
+
+static void asm_add_fixup(AsmCtx *c, unsigned int imm_at, const char *label, int line)
+{
+    if (c->nfixups + 1 > c->fcap) {
+        c->fcap = c->fcap ? c->fcap * 2 : 16;
+        c->fixups = (AsmFixup *)xrealloc(c->fixups, c->fcap * sizeof(AsmFixup));
+    }
+    c->fixups[c->nfixups].imm_at = imm_at;
+    c->fixups[c->nfixups].label = xstrdup(label);
+    c->fixups[c->nfixups].line = line;
+    c->nfixups++;
+}
+
+static void asm_clear_item_state(AsmCtx *c)
+{
+    size_t i;
+    for (i = 0; i < c->nlabels; i++) free(c->labels[i].name);
+    for (i = 0; i < c->nfixups; i++) free(c->fixups[i].label);
+    c->nlabels = 0;
+    c->nfixups = 0;
+    c->ncode = 0;
+}
+
+static int asm_finish_item(AsmCtx *c)
+{
+    size_t i;
+    if (c->item == NULL) return 1;
+    for (i = 0; i < c->nfixups; i++) {
+        int found = 0;
+        unsigned int target = asm_find_label(c, c->fixups[i].label, &found);
+        long long rel;
+        if (!found) {
+            char msg[256];
+            snprintf(msg, sizeof msg, "undefined label '@%s'", c->fixups[i].label);
+            asm_set_err(c, c->fixups[i].line, msg);
+            return 0;
+        }
+        rel = (long long)target - (long long)(c->fixups[i].imm_at + 1u);
+        if (rel < -2147483647LL || rel > 2147483647LL) {
+            asm_set_err(c, c->fixups[i].line, "jump displacement does not fit in 32 bits");
+            return 0;
+        }
+        c->code[c->fixups[i].imm_at] = (unsigned int)(int)rel;
+    }
+    c->item->code = (unsigned int *)xmalloc((c->ncode ? c->ncode : 1) * sizeof(unsigned int));
+    if (c->ncode > 0) memcpy(c->item->code, c->code, c->ncode * sizeof(unsigned int));
+    c->item->ncode = c->ncode;
+    asm_clear_item_state(c);
+    return 1;
+}
+
+static int asm_start_item(AsmCtx *c, const char *kind, char *rest, int line)
+{
+    int tag = -1;
+    int i;
+    char *lp, *rp;
+    char *name;
+    char *params_text;
+    BcItem *it;
+    if (!asm_finish_item(c)) return 0;
+    for (i = 0; i < 5; i++) {
+        if (strcmp(kz_bc_tags[i], kind) == 0) tag = i;
+    }
+    if (tag < 0) {
+        asm_set_err(c, line, "unknown item kind");
+        return 0;
+    }
+    lp = strchr(rest, '(');
+    if (lp == NULL) {
+        asm_set_err(c, line, "item header needs a parameter list, such as 'action main():'");
+        return 0;
+    }
+    *lp = 0;
+    name = asm_trim(rest);
+    if (name[0] == 0) {
+        asm_set_err(c, line, "item header needs a name");
+        return 0;
+    }
+    rp = strchr(lp + 1, ')');
+    if (rp == NULL) {
+        asm_set_err(c, line, "item header needs a closing ')'");
+        return 0;
+    }
+    *rp = 0;
+    params_text = lp + 1;
+    c->mod->items = (BcItem *)xrealloc(c->mod->items, (c->mod->nitems + 1) * sizeof(BcItem));
+    it = &c->mod->items[c->mod->nitems];
+    memset(it, 0, sizeof *it);
+    it->tag = (unsigned char)tag;
+    it->period = 0.0;
+    it->line = (unsigned int)line;
+    it->slots = 0;
+    it->bound = 0;
+    it->name = xstrdup(name);
+    it->origin = xstrdup("");
+    c->mod->nitems++;
+    /* Parameter list: names, or a single integer N meaning N unnamed params. */
+    {
+        char *pt = asm_trim(params_text);
+        if (pt[0] != 0) {
+            long count = 0;
+            if (strchr(pt, ',') == NULL && asm_parse_int_text(pt, &count) && count >= 0 && count <= 255) {
+                long k;
+                it->nparams = (size_t)count;
+                if (it->nparams > 0) {
+                    it->params = (char **)xmalloc(it->nparams * sizeof(char *));
+                    for (k = 0; k < count; k++) {
+                        char nb[32];
+                        snprintf(nb, sizeof nb, "p%ld", k);
+                        it->params[k] = xstrdup(nb);
+                    }
+                }
+            } else {
+                char *copy = xstrdup(pt);
+                char *p = copy;
+                size_t cap = 0;
+                it->params = NULL;
+                while (*p != 0) {
+                    char *comma = strchr(p, ',');
+                    char *part;
+                    if (comma != NULL) *comma = 0;
+                    part = asm_trim(p);
+                    if (part[0] != 0) {
+                        if (it->nparams + 1 > cap) {
+                            cap = cap ? cap * 2 : 8;
+                            it->params = (char **)xrealloc(it->params, cap * sizeof(char *));
+                        }
+                        it->params[it->nparams++] = xstrdup(part);
+                    }
+                    if (comma == NULL) break;
+                    p = comma + 1;
+                }
+                free(copy);
+            }
+        }
+    }
+    c->item = it;
+    asm_clear_item_state(c);
+    return 1;
+}
+
+static int asm_emit_instruction(AsmCtx *c, const char *opname, const char *rest, int line)
+{
+    int op = kz_bc_op_number(opname);
+    const char *p = rest;
+    char tok[8192];
+    int a = 0;
+    int has_imm;
+    unsigned int imm = 0;
+    char label[8192] = "";
+    if (op < 0) {
+        char msg[256];
+        snprintf(msg, sizeof msg, "unknown opcode '%s'", opname);
+        asm_set_err(c, line, msg);
+        return 0;
+    }
+    if (c->item == NULL) {
+        asm_set_err(c, line, "instruction outside of an item");
+        return 0;
+    }
+    has_imm = kz_bc_has_imm(op);
+    if (op == 0) {
+        BcConst lit;
+        if (!asm_parse_literal(c, p, line, &lit)) return 0;
+        imm = (unsigned int)bc_module_add_const(c->mod, &lit);
+        if (lit.text != NULL) free(lit.text);
+        p = asm_advance_literal(p);
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p != 0) { asm_set_err(c, line, "unexpected text after Const literal"); return 0; }
+    } else if (op == 22) {
+        const char *family;
+        const char *dot;
+        char fam[256], verb[256];
+        long argc = 0;
+        if (!asm_next_word(&p, tok, sizeof tok, 0)) { asm_set_err(c, line, "CallCap needs '<family>.<op> <argc>'"); return 0; }
+        dot = strchr(tok, '.');
+        if (dot == NULL || dot == tok || dot[1] == 0) { asm_set_err(c, line, "CallCap needs '<family>.<op>'"); return 0; }
+        {
+            size_t fn = (size_t)(dot - tok);
+            if (fn >= sizeof fam) fn = sizeof fam - 1;
+            memcpy(fam, tok, fn); fam[fn] = 0;
+            snprintf(verb, sizeof verb, "%s", dot + 1);
+        }
+        if (!asm_next_word(&p, tok, sizeof tok, 0) || !asm_parse_int_text(tok, &argc) ||
+            argc < 0 || argc > 255) {
+            asm_set_err(c, line, "CallCap needs an argument count 0..255");
+            return 0;
+        }
+        family = bc_canon_family(fam);
+        if (strcmp(family, "host") != 0 && !bc_module_need_declared(c->mod, family)) {
+            char msg[256];
+            snprintf(msg, sizeof msg, "E_CAP_UNDECLARED: capability '%s' is not declared in needs:", family);
+            asm_set_err(c, line, msg);
+            return 0;
+        }
+        a = (int)argc;
+        imm = (unsigned int)bc_module_add_cap(c->mod, family, verb, (int)argc);
+    } else if (kz_bc_is_jump(op)) {
+        char *lbl;
+        if (!asm_next_word(&p, tok, sizeof tok, 0) || tok[0] != '@' || tok[1] == 0) {
+            asm_set_err(c, line, "a jump needs a label such as @done");
+            return 0;
+        }
+        lbl = xstrdup(tok + 1);
+        if (op == 44) {
+            char slot_tok[64];
+            if (asm_next_word(&p, slot_tok, sizeof slot_tok, 0)) {
+                long slot;
+                if (!asm_parse_int_text(slot_tok, &slot) || slot < 0 || slot > 255) {
+                    free(lbl);
+                    asm_set_err(c, line, "TryBegin slot must be 0..255");
+                    return 0;
+                }
+                a = (int)slot;
+            } else {
+                a = 255;
+            }
+        }
+        snprintf(label, sizeof label, "%s", lbl);
+        free(lbl);
+    } else if (op == 46) {
+        long ms = 0;
+        if (!asm_next_word(&p, tok, sizeof tok, 0) || !asm_parse_int_text(tok, &ms) || ms <= 0 || ms > 4294967295L) {
+            asm_set_err(c, line, "LinkLost needs a positive millisecond window");
+            return 0;
+        }
+        imm = (unsigned int)ms;
+    } else if (op == 26) {
+        long ln = 0;
+        if (!asm_next_word(&p, tok, sizeof tok, 0) || !asm_parse_int_text(tok, &ln) || ln < 0) {
+            asm_set_err(c, line, "FuelTick needs a non-negative line number");
+            return 0;
+        }
+        imm = (unsigned int)ln;
+    } else if (op == 27) {
+        BcConst lit;
+        if (!asm_parse_literal(c, p, line, &lit)) return 0;
+        imm = (unsigned int)bc_module_add_const(c->mod, &lit);
+        if (lit.text != NULL) free(lit.text);
+        p = asm_advance_literal(p);
+    } else if (op == 47) {
+        long target = 0, argc = 0;
+        if (!asm_next_word(&p, tok, sizeof tok, 0) || !asm_parse_int_text(tok, &target) || target < 0) {
+            asm_set_err(c, line, "CallRoutine needs a target item index and argument count");
+            return 0;
+        }
+        if (!asm_next_word(&p, tok, sizeof tok, 0) || !asm_parse_int_text(tok, &argc) || argc < 0 || argc > 255) {
+            asm_set_err(c, line, "CallRoutine needs an argument count 0..255");
+            return 0;
+        }
+        a = (int)argc;
+        imm = (unsigned int)target;
+    } else if (op == 1 || op == 2 || op == 3 || op == 33 || op == 48) {
+        long v = 0;
+        if (!asm_next_word(&p, tok, sizeof tok, 0) || !asm_parse_int_text(tok, &v) || v < 0 || v > 255) {
+            asm_set_err(c, line, "this opcode needs an operand 0..255");
+            return 0;
+        }
+        a = (int)v;
+    } else {
+        int want = kz_bc_fixed_argc(op);
+        if (want >= 0) {
+            a = want;
+            if (asm_next_word(&p, tok, sizeof tok, 0)) {
+                long v = 0;
+                if (!asm_parse_int_text(tok, &v) || v != want) {
+                    asm_set_err(c, line, "explicit operand does not match the opcode's fixed argument count");
+                    return 0;
+                }
+            }
+        }
+    }
+    while (*p == ' ' || *p == '\t') p++;
+    if (op != 0 && *p != 0 && op != 22) {
+        asm_set_err(c, line, "unexpected text after instruction");
+        return 0;
+    }
+    asm_code_push(c, (unsigned int)(op + (a * 256)));
+    if (has_imm) {
+        unsigned int imm_at = (unsigned int)c->ncode;
+        asm_code_push(c, imm);
+        if (label[0] != 0) asm_add_fixup(c, imm_at, label, line);
+    }
+    return 1;
+}
+
+static int kz_asm_parse(const char *src, size_t srclen, BcModule *mod,
+                         char *err, size_t errcap, int *errline)
+{
+    AsmCtx c;
+    size_t pos = 0;
+    int lineno = 0;
+    int ok = 1;
+    memset(&c, 0, sizeof c);
+    c.mod = mod;
+    c.err = err;
+    c.errcap = errcap;
+    c.err_line = 0;
+    while (pos <= srclen && ok) {
+        size_t start = pos;
+        size_t end = pos;
+        char *linebuf;
+        char *line;
+        while (end < srclen && src[end] != '\n') end++;
+        lineno++;
+        linebuf = (char *)xmalloc(end - start + 1);
+        memcpy(linebuf, src + start, end - start);
+        linebuf[end - start] = 0;
+        asm_strip_comment(linebuf);
+        line = asm_trim(linebuf);
+        if (line[0] != 0) {
+            if (strncmp(line, "format", 6) == 0 && (line[6] == ' ' || line[6] == '\t')) {
+                long v = 0;
+                if (!asm_parse_int_text(asm_trim(line + 6), &v) || v != 1) {
+                    asm_set_err(&c, lineno, "only 'format 1' is supported");
+                    ok = 0;
+                }
+            } else if (strncmp(line, "needs:", 6) == 0) {
+                char *copy = xstrdup(line + 6);
+                char *p = copy;
+                while (*p != 0) {
+                    char *comma = strchr(p, ',');
+                    char *part;
+                    if (comma != NULL) *comma = 0;
+                    part = asm_trim(p);
+                    if (part[0] != 0) {
+                        mod->needs = (char **)xrealloc(mod->needs, (mod->nneeds + 1) * sizeof(char *));
+                        mod->needs[mod->nneeds++] = xstrdup(part);
+                    }
+                    if (comma == NULL) break;
+                    p = comma + 1;
+                }
+                free(copy);
+            } else if (line[0] == '@') {
+                size_t n = strlen(line);
+                char *lbl;
+                if (c.item == NULL) {
+                    asm_set_err(&c, lineno, "label outside of an item");
+                    ok = 0;
+                } else if (n < 2 || line[n - 1] != ':') {
+                    asm_set_err(&c, lineno, "a label line must end with ':' (e.g. '@done:')");
+                    ok = 0;
+                } else {
+                    line[n - 1] = 0;
+                    lbl = asm_trim(line + 1);
+                    if (lbl[0] == 0) { asm_set_err(&c, lineno, "empty label name"); ok = 0; }
+                    else { c.item ? asm_add_label(&c, lbl, lineno) : (void)0; if (c.err_line != 0) ok = 0; }
+                }
+            } else {
+                /* Item kind or directive or instruction */
+                char kind[64];
+                const char *after;
+                size_t i = 0;
+                while (line[i] != 0 && line[i] != ' ' && line[i] != '\t' && i + 1 < sizeof kind) { kind[i] = line[i]; i++; }
+                kind[i] = 0;
+                after = line + i;
+                while (*after == ' ' || *after == '\t') after++;
+                if (strcmp(kind, "action") == 0 || strcmp(kind, "check") == 0 ||
+                    strcmp(kind, "filter") == 0 || strcmp(kind, "when") == 0 ||
+                    strcmp(kind, "every") == 0) {
+                    char *hdr = xstrdup(after);
+                    ok = asm_start_item(&c, kind, hdr, lineno);
+                    free(hdr);
+                } else if (c.item != NULL && strcmp(kind, "locals") == 0) {
+                    long v = 0;
+                    if (!asm_parse_int_text(asm_trim((char *)after), &v) || v < 0 || v > 255) {
+                        asm_set_err(&c, lineno, "locals needs 0..255");
+                        ok = 0;
+                    } else c.item->slots = (unsigned char)v;
+                } else if (c.item != NULL && strcmp(kind, "bound") == 0) {
+                    long v = 0;
+                    if (!asm_parse_int_text(asm_trim((char *)after), &v) || v < 0 || v > 65535) {
+                        asm_set_err(&c, lineno, "bound needs a non-negative integer");
+                        ok = 0;
+                    } else c.item->bound = (unsigned int)v;
+                } else if (c.item != NULL && strcmp(kind, "period") == 0) {
+                    char *ts = asm_trim((char *)after);
+                    char *end = NULL;
+                    double d = strtod(ts, &end);
+                    if (end == ts || *end != 0) {
+                        asm_set_err(&c, lineno, "period needs a number");
+                        ok = 0;
+                    } else c.item->period = d;
+                } else if (c.item != NULL && strcmp(kind, "line") == 0) {
+                    long v = 0;
+                    if (!asm_parse_int_text(asm_trim((char *)after), &v) || v < 0) {
+                        asm_set_err(&c, lineno, "line needs a non-negative integer");
+                        ok = 0;
+                    } else c.item->line = (unsigned int)v;
+                } else if (c.item != NULL && strcmp(kind, "origin") == 0) {
+                    char *ts = asm_trim((char *)after);
+                    if (ts[0] == '"') {
+                        size_t q = strlen(ts);
+                        if (q >= 2 && ts[q - 1] == '"') {
+                            free(c.item->origin);
+                            c.item->origin = asm_unquote_string(ts, NULL);
+                        } else { asm_set_err(&c, lineno, "unterminated origin string"); ok = 0; }
+                    } else {
+                        free(c.item->origin);
+                        c.item->origin = xstrdup(ts);
+                    }
+                } else {
+                    ok = asm_emit_instruction(&c, kind, after, lineno);
+                }
+            }
+        }
+        free(linebuf);
+        if (end >= srclen) break;
+        pos = end + 1;
+    }
+    if (ok) ok = asm_finish_item(&c);
+    if (c.err_line != 0) {
+        *errline = c.err_line;
+        ok = 0;
+    } else {
+        *errline = 0;
+    }
+    if (c.code != NULL) free(c.code);
+    {
+        size_t i;
+        for (i = 0; i < c.nlabels; i++) free(c.labels[i].name);
+        for (i = 0; i < c.nfixups; i++) free(c.fixups[i].label);
+        free(c.labels);
+        free(c.fixups);
+    }
+    return ok;
+}
+/* ── disassembler ─────────────────────────────────────────────────────── */
+
+static void bc_format_number(double v, char *buf, size_t cap)
+{
+    if (isnan(v)) { snprintf(buf, cap, "NaN"); return; }
+    if (isinf(v)) { snprintf(buf, cap, v > 0 ? "inf" : "-inf"); return; }
+    if (floor(v) == v && fabs(v) < 1e17) { snprintf(buf, cap, "%.0f", v); return; }
+    {
+        int prec;
+        for (prec = 15; prec <= 17; prec++) {
+            snprintf(buf, cap, "%.*g", prec, v);
+            if (strtod(buf, NULL) == v) return;
+        }
+    }
+}
+
+static void bc_print_kaze_string(FILE *fp, const char *s, size_t n)
+{
+    size_t i;
+    fputc('"', fp);
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '\\') fputs("\\\\", fp);
+        else if (c == '"') fputs("\\\"", fp);
+        else if (c == '\n') fputs("\\n", fp);
+        else if (c == '\t') fputs("\\t", fp);
+        else if (c == '\r') fputs("\\r", fp);
+        else fputc((int)c, fp);
+    }
+    fputc('"', fp);
+}
+
+static void bc_print_const(FILE *fp, const BcConst *c)
+{
+    if (c->kind == 0) {
+        char buf[64];
+        bc_format_number(c->num, buf, sizeof buf);
+        fputs(buf, fp);
+    } else if (c->kind == 1) {
+        bc_print_kaze_string(fp, c->text != NULL ? c->text : "", c->text_len);
+    } else {
+        fputs(c->bval ? "true" : "false", fp);
+    }
+}
+
+static int bc_label_in(const unsigned int *lbls, size_t n, unsigned int off)
+{
+    size_t i;
+    for (i = 0; i < n; i++) if (lbls[i] == off) return 1;
+    return 0;
+}
+
+static int kz_disasm_item(FILE *fp, const BcModule *m, const BcItem *it)
+{
+    unsigned int *targets = NULL;
+    size_t ntargets = 0, tcap = 0;
+    size_t pc;
+    size_t i;
+    for (pc = 0; pc < it->ncode; ) {
+        unsigned int w = it->code[pc];
+        int op = (int)(w & 0xffu);
+        if (op > 71) {
+            fprintf(stderr, "E_KAZE_BADCODE: unknown opcode %d in item '%s'\n", op, it->name != NULL ? it->name : "?");
+            free(targets);
+            return 0;
+        }
+        if (kz_bc_is_jump(op)) {
+            if (pc + 1 >= it->ncode) {
+                fprintf(stderr, "E_KAZE_BADCODE: truncated jump in item '%s'\n", it->name != NULL ? it->name : "?");
+                free(targets);
+                return 0;
+            }
+            {
+                long long target = (long long)(pc + 2) + (long long)(int)it->code[pc + 1];
+                if (target >= 0 && target < (long long)it->ncode &&
+                    (long long)(unsigned int)target == target) {
+                    unsigned int t = (unsigned int)target;
+                    if (!bc_label_in(targets, ntargets, t)) {
+                        if (ntargets + 1 > tcap) {
+                            tcap = tcap ? tcap * 2 : 16;
+                            targets = (unsigned int *)xrealloc(targets, tcap * sizeof(unsigned int));
+                        }
+                        targets[ntargets++] = t;
+                    }
+                }
+            }
+        }
+        pc += kz_bc_has_imm(op) ? 2u : 1u;
+    }
+    fprintf(fp, "%s %s(", kz_bc_tags[it->tag < 5 ? it->tag : 0], it->name != NULL ? it->name : "");
+    for (i = 0; i < it->nparams; i++) {
+        if (i > 0) fputs(", ", fp);
+        fputs(it->params[i] != NULL ? it->params[i] : "", fp);
+    }
+    fputs("):\n", fp);
+    if (it->slots != 0) fprintf(fp, "    locals %u\n", (unsigned)it->slots);
+    if (it->bound != 0) fprintf(fp, "    bound %u\n", (unsigned)it->bound);
+    if (it->period != 0.0) {
+        char buf[64];
+        bc_format_number(it->period, buf, sizeof buf);
+        fprintf(fp, "    period %s\n", buf);
+    }
+    if (it->line != 0) fprintf(fp, "    line %u\n", (unsigned)it->line);
+    if (it->origin != NULL && it->origin[0] != 0) {
+        fputs("    origin ", fp);
+        bc_print_kaze_string(fp, it->origin, strlen(it->origin));
+        fputc('\n', fp);
+    }
+    for (pc = 0; pc < it->ncode; ) {
+        unsigned int w = it->code[pc];
+        int op = (int)(w & 0xffu);
+        unsigned int a = (w >> 8) & 0xffu;
+        unsigned int imm = (kz_bc_has_imm(op) && pc + 1 < it->ncode) ? it->code[pc + 1] : 0;
+        if (bc_label_in(targets, ntargets, (unsigned int)pc)) fprintf(fp, "@L%u:\n", (unsigned int)pc);
+        fprintf(fp, "    %s", kz_bc_op_name(op));
+        switch (op) {
+        case 0:
+            if (imm < m->nconsts) { fputc(' ', fp); bc_print_const(fp, &m->consts[imm]); }
+            else fprintf(fp, " #%u", imm);
+            break;
+        case 1: case 2: case 3: case 33: case 48:
+            fprintf(fp, " %u", a);
+            break;
+        case 20: case 21: case 29: case 31: case 32: {
+            long long target = (long long)(pc + 2) + (long long)(int)imm;
+            if (target >= 0 && target < (long long)it->ncode) fprintf(fp, " @L%lld", target);
+            else fprintf(fp, " @%lld", target);
+            break;
+        }
+        case 44: {
+            long long target = (long long)(pc + 2) + (long long)(int)imm;
+            if (target >= 0 && target < (long long)it->ncode) fprintf(fp, " @L%lld", target);
+            else fprintf(fp, " @%lld", target);
+            if (a != 255u) fprintf(fp, " %u", a);
+            break;
+        }
+        case 22:
+            if (imm < m->ncaps) fprintf(fp, " %s.%s %u", m->caps[imm].family, m->caps[imm].op, a);
+            else fprintf(fp, " #%u %u", imm, a);
+            break;
+        case 26: case 46:
+            fprintf(fp, " %u", imm);
+            break;
+        case 27:
+            if (imm < m->nconsts) { fputc(' ', fp); bc_print_const(fp, &m->consts[imm]); }
+            else fprintf(fp, " %u", imm);
+            break;
+        case 47:
+            fprintf(fp, " %u %u", imm, a);
+            break;
+        default:
+            break;
+        }
+        fputc('\n', fp);
+        pc += kz_bc_has_imm(op) ? 2u : 1u;
+    }
+    fputc('\n', fp);
+    free(targets);
+    return 1;
+}
+
+static int kz_disasm_module(FILE *fp, const BcModule *m)
+{
+    size_t i;
+    fputs("format 1\n", fp);
+    if (m->nneeds > 0) {
+        fputs("needs: ", fp);
+        for (i = 0; i < m->nneeds; i++) {
+            if (i > 0) fputs(", ", fp);
+            fputs(m->needs[i], fp);
+        }
+        fputc('\n', fp);
+    }
+    for (i = 0; i < m->nitems; i++) {
+        if (!kz_disasm_item(fp, m, &m->items[i])) return 0;
+    }
+    return 1;
+}
+
+/* ── shared helpers for the bytecode commands ─────────────────────────── */
+
+static void kz_bc_print_diag_text(FILE *fp, const char *file, const kz_verify_diag_t *d)
+{
+    if (d->item_index == KZ_VERIFY_NO_ITEM)
+        fprintf(fp, "%s%s%s at offset %u: %s\n", file ? file : "", file ? ": " : "", d->code, d->offset, d->message);
+    else if (!d->has_opcode)
+        fprintf(fp, "%s%s%s at item %u offset %u (line %u): %s\n", file ? file : "", file ? ": " : "", d->code, d->item_index, d->offset, d->line, d->message);
+    else
+        fprintf(fp, "%s%s%s at item %u offset %u (opcode %s, line %u): %s\n", file ? file : "", file ? ": " : "", d->code, d->item_index, d->offset, kz_bc_op_name(d->opcode), d->line, d->message);
+}
+
+static void kz_bc_print_diag_json(FILE *fp, const kz_verify_diag_t *d)
+{
+    fputs("{\"ok\":false,\"code\":", fp);
+    json_escape_fp(fp, d->code);
+    if (d->item_index == KZ_VERIFY_NO_ITEM) fputs(",\"item\":null", fp);
+    else fprintf(fp, ",\"item\":%u", d->item_index);
+    fprintf(fp, ",\"offset\":%u,\"opcode\":", d->offset);
+    if (!d->has_opcode) fputs("null", fp);
+    else json_escape_fp(fp, kz_bc_op_name(d->opcode));
+    fprintf(fp, ",\"line\":%u,\"message\":", d->line);
+    json_escape_fp(fp, d->message);
+    fputs("}\n", fp);
+}
+
+static void bc_caps_push(char ***caps, size_t *n, size_t *cap, const char *spec)
+{
+    char buf[256];
+    const char *eq = strchr(spec, '=');
+    size_t len = eq != NULL ? (size_t)(eq - spec) : strlen(spec);
+    if (len >= sizeof buf) len = sizeof buf - 1;
+    memcpy(buf, spec, len);
+    buf[len] = 0;
+    if (buf[0] == 0) return;
+    if (*n + 1 > *cap) {
+        *cap = *cap ? *cap * 2 : 8;
+        *caps = (char **)xrealloc(*caps, *cap * sizeof(char *));
+    }
+    (*caps)[(*n)++] = xstrdup(buf);
+}
+
+static void bc_caps_free(char **caps, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++) free(caps[i]);
+    free(caps);
+}
+
+/* Parse a 32-byte key given either as 64 hex characters or as a file path
+ * holding 64 hex characters (whitespace ignored). */
+static int bc_parse_key32(const char *spec, unsigned char out[32], char *err, size_t errcap)
+{
+    char text[512];
+    size_t n = 0, i;
+    const char *s = spec;
+    if (s == NULL || s[0] == 0) {
+        snprintf(err, errcap, "a 32-byte key is required");
+        return 0;
+    }
+    if (strlen(s) == 64) {
+        snprintf(text, sizeof text, "%s", s);
+        n = 64;
+    } else {
+        Buf b;
+        buf_init(&b);
+        if (read_file(s, &b) != 0) {
+            buf_free(&b);
+            snprintf(err, errcap, "key is neither 64 hex characters nor a readable file: %s", s);
+            return 0;
+        }
+        for (i = 0; i < b.len && n + 1 < sizeof text; i++) {
+            unsigned char c = (unsigned char)b.data[i];
+            if (isspace(c)) continue;
+            text[n++] = (char)c;
+        }
+        buf_free(&b);
+        text[n] = 0;
+    }
+    if (n != 64) {
+        snprintf(err, errcap, "the Ed25519 key must be exactly 64 hexadecimal characters");
+        return 0;
+    }
+    for (i = 0; i < 32; i++) {
+        int hi = bc_hexval((unsigned char)text[i * 2]);
+        int lo = bc_hexval((unsigned char)text[i * 2 + 1]);
+        if (hi < 0 || lo < 0) {
+            snprintf(err, errcap, "the Ed25519 key contains a non-hex character");
+            return 0;
+        }
+        out[i] = (unsigned char)((hi << 4) | lo);
+    }
+    return 1;
+}
+
+/* ── VM host side (log) for run-bc ────────────────────────────────────── */
+
+static void bc_vm_print_log(const char *args_json)
+{
+    const char *p = args_json != NULL ? args_json : "";
+    while (*p != 0 && isspace((unsigned char)*p)) p++;
+    if (*p == '[') p++;
+    while (*p != 0 && isspace((unsigned char)*p)) p++;
+    if (*p == '"') {
+        const char *start = p;
+        size_t len, i;
+        if (*p == '"') p++;
+        while (*p != 0) {
+            if (*p == '\\' && p[1] != 0) { p += 2; continue; }
+            if (*p == '"') { p++; break; }
+            p++;
+        }
+        len = (size_t)(p - start);
+        /* decode the JSON string in a plain buffer */
+        {
+            Buf out;
+            buf_init(&out);
+            for (i = 1; i + 1 < len; i++) {
+                char c = start[i];
+                if (c == '\\' && i + 2 < len) {
+                    i++;
+                    if (start[i] == 'n') buf_appendc(&out, '\n');
+                    else if (start[i] == 't') buf_appendc(&out, '\t');
+                    else if (start[i] == 'r') buf_appendc(&out, '\r');
+                    else buf_appendc(&out, start[i]);
+                } else {
+                    buf_appendc(&out, c);
+                }
+            }
+            printf("[info] %s\n", out.data != NULL ? out.data : "");
+            buf_free(&out);
+        }
+    } else if (*p == 't') {
+        puts("[info] true");
+    } else if (*p == 'f') {
+        puts("[info] false");
+    } else if (*p == 'n') {
+        puts("[info] nil");
+    } else if (*p == '[') {
+        puts("[info] list");
+    } else if (*p == '{') {
+        puts("[info] record");
+    } else {
+        char buf[64];
+        bc_format_number(strtod(p, NULL), buf, sizeof buf);
+        printf("[info] %s\n", buf);
+    }
+}
+
+static kz_cap_status_t bc_vm_cap(void *ctx, const char *family, const char *verb,
+                                 const char *args_json, char *out_json, size_t out_cap,
+                                 size_t *out_len, char *out_err, size_t err_cap)
+{
+    (void)ctx;
+    if (family != NULL && strcmp(family, "log") == 0) {
+        bc_vm_print_log(args_json);
+        if (out_cap < 5u) {
+            snprintf(out_err, err_cap, "E_KAZE_MEMORY: capability result buffer too small");
+            return KZ_CAP_FAILED;
+        }
+        strcpy(out_json, "null");
+        *out_len = 4u;
+        return KZ_CAP_OK;
+    }
+    snprintf(out_err, err_cap, "E_CAP_MISSING: no host backend for %s.%s",
+             family != NULL ? family : "?", verb != NULL ? verb : "?");
+    return KZ_CAP_FAILED;
+}
+
+/* ── commands ─────────────────────────────────────────────────────────── */
+
+static int cmd_verify_bc(int argc, char **argv)
+{
+    const char *file = NULL;
+    int json = 0;
+    int strict_caps = 0;
+    char **caps = NULL;
+    size_t ncaps = 0, capcap = 0;
+    int i;
+    for (i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--json") == 0) json = 1;
+        else if (strcmp(argv[i], "--strict-caps") == 0) strict_caps = 1;
+        else if (strcmp(argv[i], "--cap") == 0 && i + 1 < argc) bc_caps_push(&caps, &ncaps, &capcap, argv[++i]);
+        else if (strncmp(argv[i], "--cap=", 6) == 0) bc_caps_push(&caps, &ncaps, &capcap, argv[i] + 6);
+        else if (argv[i][0] == '-' && argv[i][1] != 0) {
+            fprintf(stderr, "kaze verify-bc: unknown option %s\n", argv[i]);
+            bc_caps_free(caps, ncaps);
+            return KAZE_EXIT_USAGE;
+        } else if (file == NULL) {
+            file = argv[i];
+        } else {
+            fprintf(stderr, "kaze verify-bc: unexpected argument %s\n", argv[i]);
+            bc_caps_free(caps, ncaps);
+            return KAZE_EXIT_USAGE;
+        }
+    }
+    if (file == NULL) {
+        fputs("usage: kaze verify-bc <file.kazebc> [--json] [--cap <family>]... [--strict-caps]\n", stderr);
+        bc_caps_free(caps, ncaps);
+        return KAZE_EXIT_USAGE;
+    }
+    {
+        unsigned char *data = NULL;
+        size_t dlen = 0;
+        char err[256];
+        kz_verify_diag_t diag;
+        int enforce = strict_caps || ncaps > 0;
+        int ok;
+        if (!bc_read_module_file(file, &data, &dlen, err, sizeof err)) {
+            if (json) {
+                fputs("{\"ok\":false,\"code\":\"E_KAZE_IO\",\"message\":", stdout);
+                json_escape_fp(stdout, err);
+                fputs("}\n", stdout);
+            } else {
+                fprintf(stderr, "E_KAZE_IO: %s\n", err);
+            }
+            bc_caps_free(caps, ncaps);
+            return KAZE_EXIT_DIAG;
+        }
+        {
+            static const char *const no_caps[1] = { NULL };
+            const char *const *gptr = (caps != NULL) ? (const char *const *)caps : no_caps;
+            ok = kz_vm_verify(data, dlen, enforce ? gptr : NULL, enforce ? ncaps : 0, &diag);
+        }
+        if (json) {
+            if (ok) {
+                unsigned int ver = 0;
+                BcModule mod;
+                int have = 0;
+                size_t j;
+                if (dlen >= 10u) ver = (unsigned int)data[8] | ((unsigned int)data[9] << 8);
+                if (bc_parse_module(data, dlen, &mod, err, sizeof err)) have = 1;
+                printf("{\"ok\":true,\"version\":%u,\"bytes\":%lu,\"needs\":[", ver, (unsigned long)dlen);
+                if (have) {
+                    for (j = 0; j < mod.nneeds; j++) {
+                        if (j > 0) fputc(',', stdout);
+                        json_escape_fp(stdout, mod.needs[j]);
+                    }
+                    bc_module_free(&mod);
+                }
+                printf("]}\n");
+            } else {
+                kz_bc_print_diag_json(stdout, &diag);
+            }
+        } else if (ok) {
+            BcModule mod;
+            int have = bc_parse_module(data, dlen, &mod, err, sizeof err);
+            printf("verify-bc: ok (%lu bytes)", (unsigned long)dlen);
+            if (have && mod.nneeds > 0) {
+                size_t j;
+                fputs("; needs: ", stdout);
+                for (j = 0; j < mod.nneeds; j++) {
+                    if (j > 0) fputs(", ", stdout);
+                    fputs(mod.needs[j], stdout);
+                }
+            }
+            if (have) bc_module_free(&mod);
+            fputc('\n', stdout);
+        } else {
+            kz_bc_print_diag_text(stderr, file, &diag);
+        }
+        free(data);
+        bc_caps_free(caps, ncaps);
+        return ok ? KAZE_EXIT_OK : KAZE_EXIT_DIAG;
+    }
+}
+
+static int cmd_asm(int argc, char **argv)
+{
+    const char *in = NULL, *outpath = NULL;
+    int json = 0;
+    int i;
+    Buf src;
+    BcModule mod;
+    Buf bc;
+    for (i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--json") == 0) json = 1;
+        else if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--out") == 0) && i + 1 < argc) outpath = argv[++i];
+        else if (strncmp(argv[i], "--out=", 6) == 0) outpath = argv[i] + 6;
+        else if (argv[i][0] == '-' && argv[i][1] != 0) {
+            fprintf(stderr, "kaze asm: unknown option %s\n", argv[i]);
+            return KAZE_EXIT_USAGE;
+        } else if (in == NULL) in = argv[i];
+        else {
+            fprintf(stderr, "kaze asm: unexpected argument %s\n", argv[i]);
+            return KAZE_EXIT_USAGE;
+        }
+    }
+    if (in == NULL) {
+        fputs("usage: kaze asm <file.kazeasm> [-o <out.kazebc>] [--json]\n", stderr);
+        return KAZE_EXIT_USAGE;
+    }
+    buf_init(&src);
+    if (read_file(in, &src) != 0) {
+        if (json) { fputs("{\"ok\":false,\"code\":\"E_KAZE_IO\",\"message\":", stdout); json_escape_fp(stdout, "cannot read input"); fputs("}\n", stdout); }
+        else fprintf(stderr, "E_KAZE_IO: cannot read %s\n", in);
+        buf_free(&src);
+        return KAZE_EXIT_DIAG;
+    }
+    bc_module_init(&mod);
+    {
+        char err[512];
+        int errline = 0;
+        if (!kz_asm_parse(src.data != NULL ? src.data : "", src.len, &mod, err, sizeof err, &errline)) {
+            if (json) {
+                fputs("{\"ok\":false,\"code\":\"E_KAZE_BADCODE\",\"line\":", stdout);
+                printf("%d,\"message\":", errline);
+                json_escape_fp(stdout, err);
+                fputs("}\n", stdout);
+            } else {
+                fprintf(stderr, "E_KAZE_BADCODE: %s (assembler line %d)\n", err, errline);
+            }
+            bc_module_free(&mod);
+            buf_free(&src);
+            return KAZE_EXIT_DIAG;
+        }
+    }
+    buf_free(&src);
+    if (outpath == NULL) {
+        size_t n = strlen(in);
+        char *derived;
+        if (in[0] != 0 && n > 8 && strcmp(in + n - 8, ".kazeasm") == 0) derived = xasprintf("%.*s.kazebc", (int)(n - 8), in);
+        else derived = xasprintf("%s.kazebc", in);
+        outpath = derived;
+    }
+    buf_init(&bc);
+    bc_serialize_module(&mod, &bc);
+    {
+        kz_verify_diag_t diag;
+        if (!kz_vm_verify((const uint8_t *)bc.data, bc.len, NULL, 0, &diag)) {
+            if (json) kz_bc_print_diag_json(stdout, &diag);
+            else kz_bc_print_diag_text(stderr, outpath, &diag);
+            buf_free(&bc);
+            bc_module_free(&mod);
+            return KAZE_EXIT_DIAG;
+        }
+    }
+    if (write_file_raw(outpath, bc.data != NULL ? bc.data : "", bc.len, 0644) != 0) {
+        fprintf(stderr, "kaze asm: cannot write %s: %s\n", outpath, strerror(errno));
+        buf_free(&bc);
+        bc_module_free(&mod);
+        return KAZE_EXIT_USAGE;
+    }
+    if (json) {
+        printf("{\"ok\":true,\"bytes\":%lu,\"out\":", (unsigned long)bc.len);
+        json_escape_fp(stdout, outpath);
+        fputs("}\n", stdout);
+    } else {
+        printf("kaze asm: wrote %s (%lu bytes)\n", outpath, (unsigned long)bc.len);
+    }
+    buf_free(&bc);
+    bc_module_free(&mod);
+    return KAZE_EXIT_OK;
+}
+
+static int cmd_disasm(int argc, char **argv)
+{
+    const char *file = NULL;
+    int i;
+    unsigned char *data = NULL;
+    size_t dlen = 0;
+    char err[256];
+    BcModule mod;
+    for (i = 0; i < argc; i++) {
+        if (argv[i][0] == '-' && argv[i][1] != 0) {
+            fprintf(stderr, "kaze disasm: unknown option %s\n", argv[i]);
+            return KAZE_EXIT_USAGE;
+        }
+        if (file == NULL) file = argv[i];
+        else {
+            fprintf(stderr, "kaze disasm: unexpected argument %s\n", argv[i]);
+            return KAZE_EXIT_USAGE;
+        }
+    }
+    if (file == NULL) {
+        fputs("usage: kaze disasm <file.kazebc>\n", stderr);
+        return KAZE_EXIT_USAGE;
+    }
+    if (!bc_read_module_file(file, &data, &dlen, err, sizeof err)) {
+        fprintf(stderr, "E_KAZE_IO: %s\n", err);
+        return KAZE_EXIT_DIAG;
+    }
+    if (!bc_parse_module(data, dlen, &mod, err, sizeof err)) {
+        fprintf(stderr, "E_KAZE_BADCODE: %s\n", err);
+        free(data);
+        return KAZE_EXIT_DIAG;
+    }
+    {
+        int ok = kz_disasm_module(stdout, &mod);
+        bc_module_free(&mod);
+        free(data);
+        return ok ? KAZE_EXIT_OK : KAZE_EXIT_DIAG;
+    }
+}
+
+static int cmd_sign_bc(int argc, char **argv)
+{
+    const char *in = NULL, *key = NULL, *outpath = NULL;
+    int i;
+    for (i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--key") == 0 && i + 1 < argc) key = argv[++i];
+        else if (strncmp(argv[i], "--key=", 6) == 0) key = argv[i] + 6;
+        else if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--out") == 0) && i + 1 < argc) outpath = argv[++i];
+        else if (strncmp(argv[i], "--out=", 6) == 0) outpath = argv[i] + 6;
+        else if (argv[i][0] == '-' && argv[i][1] != 0) {
+            fprintf(stderr, "kaze sign-bc: unknown option %s\n", argv[i]);
+            return KAZE_EXIT_USAGE;
+        } else if (in == NULL) in = argv[i];
+        else {
+            fprintf(stderr, "kaze sign-bc: unexpected argument %s\n", argv[i]);
+            return KAZE_EXIT_USAGE;
+        }
+    }
+    if (in == NULL || key == NULL || outpath == NULL) {
+        fputs("usage: kaze sign-bc <in.kazebc> --key <priv-seed-hex> -o <out.kazebc.sig>\n", stderr);
+        return KAZE_EXIT_USAGE;
+    }
+    {
+        unsigned char *data = NULL;
+        size_t dlen = 0;
+        char err[512];
+        unsigned char seed[32], pk[32], sig[64];
+        Buf env;
+        if (!bc_read_module_file(in, &data, &dlen, err, sizeof err)) {
+            fprintf(stderr, "E_KAZE_IO: %s\n", err);
+            return KAZE_EXIT_DIAG;
+        }
+        if (!bc_parse_key32(key, seed, err, sizeof err)) {
+            fprintf(stderr, "E_KAZE_PARAM: %s\n", err);
+            free(data);
+            return KAZE_EXIT_USAGE;
+        }
+        kz_ed_ed25519_public_key(seed, pk);
+        buf_init(&env);
+        buf_append(&env, "KAZESIG1", 8);
+        buf_append(&env, pk, 32);
+        bc_w_u32(&env, (unsigned int)dlen);
+        {
+            int k;
+            for (k = 0; k < 64; k++) buf_appendc(&env, 0);
+        }
+        buf_append(&env, data, dlen);
+        {
+            unsigned char *msg = (unsigned char *)xmalloc(44u + dlen + 1u);
+            memcpy(msg, env.data, 44u);
+            if (dlen > 0) memcpy(msg + 44u, data, dlen);
+            kz_ed_ed25519_sign_seed(seed, msg, 44u + dlen, sig);
+            free(msg);
+        }
+        memcpy(env.data + 44u, sig, 64u);
+        if (write_file_raw(outpath, env.data, env.len, 0644) != 0) {
+            fprintf(stderr, "kaze sign-bc: cannot write %s: %s\n", outpath, strerror(errno));
+            buf_free(&env);
+            free(data);
+            return KAZE_EXIT_USAGE;
+        }
+        printf("kaze sign-bc: wrote %s (%lu bytes)\n", outpath, (unsigned long)env.len);
+        buf_free(&env);
+        free(data);
+        return KAZE_EXIT_OK;
+    }
+}
+
+static void kz_bc_print_result(const char *json)
+{
+    if (json == NULL) return;
+    while (*json != 0 && isspace((unsigned char)*json)) json++;
+    if (*json == '"') {
+        const char *start = json;
+        size_t len, i;
+        json++;
+        while (*json != 0) {
+            if (*json == '\\' && json[1] != 0) { json += 2; continue; }
+            if (*json == '"') { json++; break; }
+            json++;
+        }
+        len = (size_t)(json - start);
+        for (i = 1; i + 1 < len; i++) {
+            char c = start[i];
+            if (c == '\\' && i + 2 < len) {
+                i++;
+                if (start[i] == 'n') fputc('\n', stdout);
+                else if (start[i] == 't') fputc('\t', stdout);
+                else if (start[i] == 'r') fputc('\r', stdout);
+                else fputc((unsigned char)start[i], stdout);
+            } else {
+                fputc((unsigned char)c, stdout);
+            }
+        }
+        fputc('\n', stdout);
+    } else if (*json == 't') {
+        puts("true");
+    } else if (*json == 'f') {
+        puts("false");
+    } else if (*json == 'n' || *json == '[' || *json == '{') {
+        /* C99 main prints nothing for nothing/list/point/record */
+    } else {
+        char buf[64];
+        bc_format_number(strtod(json, NULL), buf, sizeof buf);
+        printf("%s\n", buf);
+    }
+}
+
+static int cmd_run_bc(int argc, char **argv)
+{
+    const char *file = NULL;
+    const char *entry = NULL;
+    const char *require_sig = NULL;
+    int json_err = 0;
+    int i;
+    char **caps = NULL;
+    size_t ncaps = 0, capcap = 0;
+    char **named_args = NULL;
+    size_t nnamed = 0, namedcap = 0;
+    char **posargs = NULL;
+    size_t npos = 0, poscap = 0;
+    uint64_t fuel = 1000000u;
+    size_t arena_bytes = (size_t)16 * 1024u * 1024u;
+
+    for (i = 0; i < argc; i++) {
+        const char *a = argv[i];
+        if (strcmp(a, "--json-err") == 0) json_err = 1;
+        else if (strcmp(a, "--cap") == 0 && i + 1 < argc) bc_caps_push(&caps, &ncaps, &capcap, argv[++i]);
+        else if (strncmp(a, "--cap=", 6) == 0) bc_caps_push(&caps, &ncaps, &capcap, a + 6);
+        else if (strcmp(a, "--fuel") == 0 && i + 1 < argc) fuel = (uint64_t)strtoull(argv[++i], NULL, 10);
+        else if (strncmp(a, "--fuel=", 7) == 0) fuel = (uint64_t)strtoull(a + 7, NULL, 10);
+        else if (strcmp(a, "--arena-mb") == 0 && i + 1 < argc) arena_bytes = (size_t)strtoull(argv[++i], NULL, 10) * 1024u * 1024u;
+        else if (strncmp(a, "--arena-mb=", 11) == 0) arena_bytes = (size_t)strtoull(a + 11, NULL, 10) * 1024u * 1024u;
+        else if (strcmp(a, "--require-sig") == 0 && i + 1 < argc) require_sig = argv[++i];
+        else if (strncmp(a, "--require-sig=", 14) == 0) require_sig = a + 14;
+        else if (strcmp(a, "--entry") == 0 && i + 1 < argc) entry = argv[++i];
+        else if (strncmp(a, "--entry=", 8) == 0) entry = a + 8;
+        else if (strcmp(a, "--arg") == 0 && i + 1 < argc) {
+            const char *kv = argv[++i];
+            if (named_args == NULL || nnamed + 1 > namedcap) { namedcap = namedcap ? namedcap * 2 : 8; named_args = (char **)xrealloc(named_args, namedcap * sizeof(char *)); }
+            named_args[nnamed++] = xstrdup(kv);
+        } else if (strncmp(a, "--arg=", 6) == 0) {
+            const char *kv = a + 6;
+            if (named_args == NULL || nnamed + 1 > namedcap) { namedcap = namedcap ? namedcap * 2 : 8; named_args = (char **)xrealloc(named_args, namedcap * sizeof(char *)); }
+            named_args[nnamed++] = xstrdup(kv);
+        } else if (strcmp(a, "--config") == 0 && i + 1 < argc) {
+            i++;
+        } else if (a[0] == '-' && a[1] != 0) {
+            fprintf(stderr, "kaze run-bc: unknown option %s\n", a);
+            bc_caps_free(caps, ncaps);
+            return KAZE_EXIT_USAGE;
+        } else if (file == NULL) {
+            file = a;
+        } else {
+            if (posargs == NULL || npos + 1 > poscap) { poscap = poscap ? poscap * 2 : 8; posargs = (char **)xrealloc(posargs, poscap * sizeof(char *)); }
+            posargs[npos++] = xstrdup(a);
+        }
+    }
+    if (file == NULL) {
+        fputs("usage: kaze run-bc <file.kazebc> [--cap <family>]... [--fuel N] [--arena-mb M] [--require-sig <pub>] [--json-err] [--entry NAME] [--arg name=value]...\n", stderr);
+        bc_caps_free(caps, ncaps);
+        return KAZE_EXIT_USAGE;
+    }
+    {
+        unsigned char *data = NULL;
+        size_t dlen = 0;
+        char err[512];
+        const unsigned char *payload = NULL;
+        size_t payload_len = 0;
+        int ok;
+        kz_verify_diag_t diag;
+        kz_vm_t *vm;
+        size_t idx = (size_t)-1;
+
+        if (!bc_read_module_file(file, &data, &dlen, err, sizeof err)) {
+            if (json_err) {
+                fputs("{\"ok\":false,\"code\":\"E_KAZE_IO\",\"line\":0,\"message\":", stderr);
+                json_escape_fp(stderr, err);
+                fputs("}\n", stderr);
+            } else fprintf(stderr, "E_KAZE_IO: %s\n", err);
+            bc_caps_free(caps, ncaps);
+            return KAZE_EXIT_DIAG;
+        }
+        if (dlen >= 8u && memcmp(data, "KAZESIG1", 8) == 0) {
+            unsigned int plen = 0;
+            if (dlen < 108u) {
+                err[0] = 0;
+                snprintf(err, sizeof err, "truncated KAZESIG1 envelope");
+                ok = 0;
+            } else {
+                plen = (unsigned int)data[40] | ((unsigned int)data[41] << 8) |
+                       ((unsigned int)data[42] << 16) | ((unsigned int)data[43] << 24);
+                if ((size_t)plen != dlen - 108u) {
+                    snprintf(err, sizeof err, "KAZESIG1 payload length does not match the file size");
+                    ok = 0;
+                } else if (require_sig == NULL) {
+                    snprintf(err, sizeof err, "a signed module needs --require-sig <pub>");
+                    ok = 0;
+                } else {
+                    unsigned char pub[32];
+                    if (!bc_parse_key32(require_sig, pub, err, sizeof err)) {
+                        ok = 0;
+                    } else if (memcmp(data + 8, pub, 32) != 0) {
+                        snprintf(err, sizeof err, "the KAZESIG1 key id does not match the pinned public key");
+                        ok = 0;
+                    } else {
+                        unsigned char *msg = (unsigned char *)xmalloc(44u + (size_t)plen + 1u);
+                        memcpy(msg, data, 44u);
+                        if (plen > 0) memcpy(msg + 44u, data + 108u, plen);
+                        if (!kz_ed_ed25519_verify(pub, msg, 44u + (size_t)plen, data + 44u)) {
+                            snprintf(err, sizeof err, "the KAZESIG1 signature does not verify with the pinned public key");
+                            ok = 0;
+                        } else {
+                            ok = 1;
+                        }
+                        free(msg);
+                    }
+                }
+            }
+            if (!ok) {
+                char msg[512];
+                snprintf(msg, sizeof msg, "E_KAZE_BADCODE: %s", err);
+                if (json_err) {
+                    fputs("{\"ok\":false,\"code\":\"E_KAZE_BADCODE\",\"line\":0,\"message\":", stderr);
+                    json_escape_fp(stderr, err);
+                    fputs("}\n", stderr);
+                } else {
+                    fprintf(stderr, "%s\n", msg);
+                }
+                free(data);
+                bc_caps_free(caps, ncaps);
+                return KAZE_EXIT_DIAG;
+            }
+            payload = data + 108u;
+            payload_len = (size_t)plen;
+        } else {
+            if (require_sig != NULL) {
+                const char *msg = "--require-sig needs a KAZESIG1 envelope";
+                if (json_err) {
+                    fputs("{\"ok\":false,\"code\":\"E_KAZE_BADCODE\",\"line\":0,\"message\":", stderr);
+                    json_escape_fp(stderr, msg);
+                    fputs("}\n", stderr);
+                } else fprintf(stderr, "E_KAZE_BADCODE: %s\n", msg);
+                free(data);
+                bc_caps_free(caps, ncaps);
+                return KAZE_EXIT_DIAG;
+            }
+            payload = data;
+            payload_len = dlen;
+        }
+        {
+            /* run-bc always enforces zero ambient grants: an empty grant list is
+             * still a non-NULL list, so every declared need must be granted. */
+            static const char *const no_caps[1] = { NULL };
+            const char *const *gptr = (caps != NULL) ? (const char *const *)caps : no_caps;
+            if (!kz_vm_verify(payload, payload_len, gptr, ncaps, &diag)) {
+                if (json_err) kz_bc_print_diag_json(stderr, &diag);
+                else kz_bc_print_diag_text(stderr, file, &diag);
+                free(data);
+                bc_caps_free(caps, ncaps);
+                return KAZE_EXIT_DIAG;
+            }
+        }
+        vm = kz_vm_create(payload, payload_len, arena_bytes, fuel);
+        if (vm == NULL) {
+            const char *le = kz_vm_last_error();
+            if (json_err) {
+                fputs("{\"ok\":false,\"code\":\"E_KAZE_BADCODE\",\"line\":0,\"message\":", stderr);
+                json_escape_fp(stderr, le != NULL ? le : "");
+                fputs("}\n", stderr);
+            } else {
+                fprintf(stderr, "%s\n", le != NULL && le[0] != 0 ? le : "E_KAZE_BADCODE: cannot create the VM");
+            }
+            free(data);
+            bc_caps_free(caps, ncaps);
+            return KAZE_EXIT_DIAG;
+        }
+        {
+            kz_host_cbs_t cbs;
+            memset(&cbs, 0, sizeof cbs);
+            cbs.cap_dispatch = bc_vm_cap;
+            (void)kz_vm_set_host(vm, &cbs);
+        }
+        if (entry != NULL) {
+            size_t j;
+            for (j = 0; j < kz_vm_item_count(vm); j++) {
+                if (strcmp(kz_vm_item_name(vm, j), entry) == 0) { idx = j; break; }
+            }
+            if (idx == (size_t)-1) {
+                fprintf(stderr, "E_KAZE_ENTRY: no such routine '%s'\n", entry);
+                kz_vm_destroy(vm);
+                free(data);
+                bc_caps_free(caps, ncaps);
+                return KAZE_EXIT_DIAG;
+            }
+        } else {
+            size_t j;
+            for (j = 0; j < kz_vm_item_count(vm); j++) {
+                if (strcmp(kz_vm_item_name(vm, j), "main") == 0) { idx = j; break; }
+            }
+            if (idx == (size_t)-1 && kz_vm_item_count(vm) == 1) idx = 0;
+        }
+        if (idx == (size_t)-1) {
+            printf("Kaze module loaded (no main entry)\n");
+            kz_vm_destroy(vm);
+            free(data);
+            bc_caps_free(caps, ncaps);
+            return KAZE_EXIT_OK;
+        }
+        {
+            char argsbuf[65536];
+            size_t at = 0;
+            size_t np = kz_vm_item_param_count(vm, idx);
+            size_t pi;
+            int pos_used = 0;
+            argsbuf[at++] = '[';
+            for (pi = 0; pi < np; pi++) {
+                const char *pname = kz_vm_item_param_name(vm, idx, pi);
+                const char *val = NULL;
+                size_t ni;
+                for (ni = 0; ni < nnamed; ni++) {
+                    const char *eq = strchr(named_args[ni], '=');
+                    if (eq != NULL && (size_t)(eq - named_args[ni]) == strlen(pname) &&
+                        strncmp(named_args[ni], pname, strlen(pname)) == 0) {
+                        val = eq + 1;
+                        break;
+                    }
+                }
+                if (val == NULL) {
+                    char up[128], envn[160];
+                    size_t k;
+                    for (k = 0; pname[k] != 0 && k + 1 < sizeof up; k++) up[k] = (char)toupper((unsigned char)pname[k]);
+                    up[k] = 0;
+                    snprintf(envn, sizeof envn, "AGENT_%s", up);
+                    val = getenv(envn);
+                    if (val == NULL) {
+                        snprintf(envn, sizeof envn, "SOFUU_%s", up);
+                        val = getenv(envn);
+                    }
+                }
+                if (val == NULL && (size_t)pos_used < npos) val = posargs[pos_used];
+                if (val == NULL) {
+                    fprintf(stderr, "E_KAZE_PARAM: parameter '%s' of '%s' has no value; provide --arg %s=<value>, the environment variable AGENT_%s, or \"%s\" in the config file\n",
+                            pname, kz_vm_item_name(vm, idx), pname, pname, pname);
+                    kz_vm_destroy(vm);
+                    free(data);
+                    bc_caps_free(caps, ncaps);
+                    return 2;
+                }
+                pos_used++;
+                if (pi > 0) argsbuf[at++] = ',';
+                {
+                    int is_num = 0;
+                    if (strcmp(val, "true") == 0 || strcmp(val, "false") == 0 || strcmp(val, "null") == 0) is_num = 1;
+                    if (!is_num) {
+                        const char *vp = val;
+                        if (*vp == '-') vp++;
+                        if (*vp >= '0' && *vp <= '9') {
+                            char *endv = NULL;
+                            (void)strtod(val, &endv);
+                            if (endv != NULL && *endv == 0) is_num = 1;
+                        }
+                    }
+                    if (is_num) {
+                        size_t vn = strlen(val);
+                        if (at + vn + 4 < sizeof argsbuf) { memcpy(argsbuf + at, val, vn); at += vn; }
+                    } else {
+                        argsbuf[at++] = '"';
+                        {
+                            const unsigned char *vp = (const unsigned char *)val;
+                            for (; *vp != 0; vp++) {
+                                if (at + 8 >= sizeof argsbuf) break;
+                                if (*vp == '"') { argsbuf[at++] = '\\'; argsbuf[at++] = '"'; }
+                                else if (*vp == '\\') { argsbuf[at++] = '\\'; argsbuf[at++] = '\\'; }
+                                else if (*vp == '\n') { argsbuf[at++] = '\\'; argsbuf[at++] = 'n'; }
+                                else if (*vp == '\t') { argsbuf[at++] = '\\'; argsbuf[at++] = 't'; }
+                                else if (*vp == '\r') { argsbuf[at++] = '\\'; argsbuf[at++] = 'r'; }
+                                else argsbuf[at++] = (char)*vp;
+                            }
+                        }
+                        argsbuf[at++] = '"';
+                    }
+                }
+            }
+            argsbuf[at++] = ']';
+            argsbuf[at] = 0;
+            if (!kz_vm_start(vm, idx, argsbuf)) {
+                const char *code = kz_vm_error_code(vm);
+                const char *msg = kz_vm_error_message(vm);
+                if (json_err) {
+                    fputs("{\"ok\":false,\"code\":", stderr);
+                    json_escape_fp(stderr, code != NULL ? code : "E_KAZE_PARAM");
+                    fprintf(stderr, ",\"line\":%d,\"message\":", kz_vm_error_line(vm));
+                    json_escape_fp(stderr, msg != NULL ? msg : "");
+                    fputs("}\n", stderr);
+                } else {
+                    fprintf(stderr, "%s: %s\n", code != NULL ? code : "E_KAZE_PARAM", msg != NULL ? msg : "");
+                }
+                kz_vm_destroy(vm);
+                free(data);
+                bc_caps_free(caps, ncaps);
+                return 2;
+            }
+        }
+        {
+            kz_slice_status_t st = KZ_SLICE_YIELD;
+            int guard_i;
+            const char *fam = NULL, *verb = NULL, *cargs = NULL;
+            for (guard_i = 0; guard_i < 1000000; guard_i++) {
+                st = kz_vm_step_slice(vm, 100000, &fam, &verb, &cargs);
+                if (st == KZ_SLICE_CAP_REQ) {
+                    char out_json[64];
+                    size_t out_len = 0;
+                    char out_err[512];
+                    kz_cap_status_t cs = bc_vm_cap(NULL, fam, verb, cargs, out_json, sizeof out_json,
+                                                   &out_len, out_err, sizeof out_err);
+                    if (cs == KZ_CAP_OK) (void)kz_vm_supply_cap_result(vm, out_json, NULL);
+                    else (void)kz_vm_supply_cap_result(vm, NULL, out_err);
+                    continue;
+                }
+                if (st != KZ_SLICE_YIELD) break;
+            }
+            if (st == KZ_SLICE_DONE) {
+                const char *vj = kz_vm_value_json(vm);
+                kz_bc_print_result(vj);
+                kz_vm_destroy(vm);
+                free(data);
+                bc_caps_free(caps, ncaps);
+                return KAZE_EXIT_OK;
+            }
+            {
+                const char *code = kz_vm_error_code(vm);
+                const char *msg = kz_vm_error_message(vm);
+                int ln = kz_vm_error_line(vm);
+                char norm[64];
+                snprintf(norm, sizeof norm, "%s", code != NULL ? code : "E_KAZE_TRAP");
+                if (code != NULL && strcmp(code, "E_KAZE_TRAP") == 0 && msg != NULL && strncmp(msg, "E_KAZE_", 7) == 0) {
+                    const char *colon = strchr(msg, ':');
+                    if (colon != NULL && (size_t)(colon - msg) < sizeof norm) {
+                        memcpy(norm, msg, (size_t)(colon - msg));
+                        norm[colon - msg] = 0;
+                    }
+                }
+                if (json_err) {
+                    fputs("{\"ok\":false,\"code\":", stderr);
+                    json_escape_fp(stderr, norm);
+                    fprintf(stderr, ",\"line\":%d,\"message\":", ln);
+                    json_escape_fp(stderr, msg != NULL ? msg : "");
+                    fputs("}\n", stderr);
+                } else if (code != NULL && strcmp(code, "E_KAZE_TRAP") == 0 && msg != NULL && strncmp(msg, "E_KAZE_", 7) == 0) {
+                    fprintf(stderr, "%s\n", msg);
+                } else {
+                    fprintf(stderr, "%s: %s\n", norm, msg != NULL ? msg : "");
+                }
+                kz_vm_destroy(vm);
+                free(data);
+                bc_caps_free(caps, ncaps);
+                return 70;
+            }
+        }
+    }
+}
+
+static int wasm_magic_ok(const char *path)
+{
+    unsigned char head[4];
+    FILE *fp = fopen(path, "rb");
+    size_t n;
+    if (fp == NULL) return 0;
+    n = fread(head, 1, sizeof head, fp);
+    fclose(fp);
+    return n == 4 && head[0] == 0x00 && head[1] == 'a' && head[2] == 's' && head[3] == 'm';
+}
+
+static size_t wasm_parse_mb(const char *s)
+{
+    unsigned long long mb = strtoull(s, NULL, 10);
+    if (mb > (unsigned long long)(SIZE_MAX / (1024u * 1024u)))
+        mb = (unsigned long long)(SIZE_MAX / (1024u * 1024u));
+    return (size_t)mb * 1024u * 1024u;
+}
+
+static int cmd_run_wasm(int argc, char **argv)
+{
+    const char *file = NULL;
+    uint64_t fuel = 1000000u;
+    size_t max_mem = (size_t)256 * 1024u * 1024u;
+    int i;
+    for (i = 0; i < argc; i++) {
+        const char *a = argv[i];
+        if (strcmp(a, "--fuel") == 0 && i + 1 < argc) fuel = (uint64_t)strtoull(argv[++i], NULL, 10);
+        else if (strncmp(a, "--fuel=", 7) == 0) fuel = (uint64_t)strtoull(a + 7, NULL, 10);
+        else if (strcmp(a, "--max-mem-mb") == 0 && i + 1 < argc) max_mem = wasm_parse_mb(argv[++i]);
+        else if (strncmp(a, "--max-mem-mb=", 14) == 0) max_mem = wasm_parse_mb(a + 14);
+        else if (strcmp(a, "--cap") == 0 && i + 1 < argc) i++;
+        else if (strncmp(a, "--cap=", 6) == 0) { /* no ambient WASI caps are granted */ }
+        else if (a[0] == '-' && a[1] != 0) {
+            fprintf(stderr, "kaze run-wasm: unknown option %s\n", a);
+            return KAZE_EXIT_USAGE;
+        } else if (file == NULL) file = a;
+        else {
+            fprintf(stderr, "kaze run-wasm: unexpected argument %s\n", a);
+            return KAZE_EXIT_USAGE;
+        }
+    }
+    if (file == NULL) {
+        fputs("usage: kaze run-wasm <file.wasm> [--fuel N] [--max-mem-mb M] [--cap <family>]\n", stderr);
+        return KAZE_EXIT_USAGE;
+    }
+    if (!is_regular(file)) {
+        fprintf(stderr, "kaze run-wasm: no such file: %s\n", file);
+        return KAZE_EXIT_USAGE;
+    }
+    if (!wasm_magic_ok(file)) {
+        fprintf(stderr, "E_KAZE_BADCODE: %s is not a WebAssembly module (missing \\0asm header)\n", file);
+        return 1;
+    }
+    {
+        const char *engine = getenv("KAZE_WASMTIME");
+        char fuelopt[128];
+        pid_t pid;
+        int status = 0;
+        if (engine == NULL || engine[0] == 0) engine = "wasmtime";
+        snprintf(fuelopt, sizeof fuelopt, "fuel=%llu,max-memory-size=%llu",
+                 (unsigned long long)fuel, (unsigned long long)max_mem);
+        fflush(NULL);
+        pid = fork();
+        if (pid < 0) {
+            fprintf(stderr, "kaze run-wasm: fork failed: %s\n", strerror(errno));
+            return KAZE_EXIT_USAGE;
+        }
+        if (pid == 0) {
+            char *av[12];
+            int n = 0;
+            av[n++] = (char *)engine;
+            av[n++] = (char *)"run";
+            av[n++] = (char *)"-W";
+            av[n++] = fuelopt;
+            av[n++] = (char *)"-S";
+            av[n++] = (char *)"cli=n";
+            av[n++] = (char *)"-S";
+            av[n++] = (char *)"inherit-env=n";
+            av[n++] = (char *)file;
+            av[n] = NULL;
+            execvp(engine, av);
+            if (errno == ENOENT)
+                fprintf(stderr, "E_KAZE_HOST: the wasm engine '%s' is not installed\n", engine);
+            else
+                fprintf(stderr, "E_KAZE_HOST: cannot run '%s': %s\n", engine, strerror(errno));
+            _exit(127);
+        }
+        if (waitpid(pid, &status, 0) < 0) {
+            fprintf(stderr, "kaze run-wasm: wait failed: %s\n", strerror(errno));
+            return KAZE_EXIT_USAGE;
+        }
+        if (WIFEXITED(status)) return WEXITSTATUS(status);
+        return KAZE_EXIT_TRAP;
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* commands                                                            */
 /* ------------------------------------------------------------------ */
 
@@ -2559,6 +4890,21 @@ static void usage(FILE *fp) {
         "  emit-ir <file.kaze>      Print the shared unboxed scalar IR\n"
         "  emit-qbe <file.kaze>     Print QBE SSA for --backend=native\n"
         "  compile <file.kaze>      Emit a compact Kaze bytecode module (hex)\n"
+        "  verify-bc <file.kazebc>  Verify bytecode statically before execution (no opcode runs)\n"
+        "    --json                   Emit one JSON diagnostic object\n"
+        "    --cap <family>          Grant a capability family (repeatable)\n"
+        "    --strict-caps           Fail unless every needed capability is granted\n"
+        "  asm <file.kazeasm>       Assemble mnemonic bytecode to a verified .kazebc (-o <out>)\n"
+        "  disasm <file.kazebc>     Print canonical .kazeasm for a bytecode module\n"
+        "  run-bc <file.kazebc>     Verify and run bytecode in the portable VM\n"
+        "    --cap <family>          Grant a capability family (repeatable)\n"
+        "    --fuel N                 VM fuel limit (default 1000000)\n"
+        "    --arena-mb M            VM arena in MiB (default 16)\n"
+        "    --require-sig <pub>     Require and verify a KAZESIG1 signed envelope\n"
+        "    --json-err              Emit errors as one JSON object\n"
+        "  sign-bc <in.kazebc>      Wrap a module in an Ed25519 KAZESIG1 envelope\n"
+        "    --key <seed-hex> -o <out.kazebc.sig>\n"
+        "  run-wasm <file.wasm>     Run a sandboxed pure-compute wasm32 module (needs wasmtime)\n"
         "  to-machine <file.kaze>   Convert human syntax -> canonical S-expression form\n"
         "  to-human <file.kaze>     Convert machine S-expression -> canonical human syntax\n"
         "  patch <target> <patch>   Splice one top-level item into an existing source\n"
@@ -2579,6 +4925,7 @@ static int is_known_command(const char *s) {
     static const char *cmds[] = {
         "init", "run", "build", "test", "check", "verify", "fmt",
         "emit-c", "emit-ir", "emit-qbe", "compile", "to-machine", "to-human",
+        "verify-bc", "asm", "disasm", "run-bc", "sign-bc", "run-wasm",
         "patch", "ast-hash",
         "module-manifest", "emit-c-unit", "emit-ir-c",
         "lsp", "repl", "pkg", "version", "surface", "help", NULL
@@ -6581,6 +8928,12 @@ int main(int argc, char **argv) {
     else if (strcmp(cmd, "fmt") == 0) rc = cmd_fmt(rest_argc, rest_argv);
     else if (strcmp(cmd, "emit-c") == 0) rc = cmd_emit_c(rest_argc, rest_argv);
     else if (strcmp(cmd, "compile") == 0) rc = cmd_compile_like("compile", rest_argc, rest_argv);
+    else if (strcmp(cmd, "verify-bc") == 0) rc = cmd_verify_bc(rest_argc, rest_argv);
+    else if (strcmp(cmd, "asm") == 0) rc = cmd_asm(rest_argc, rest_argv);
+    else if (strcmp(cmd, "disasm") == 0) rc = cmd_disasm(rest_argc, rest_argv);
+    else if (strcmp(cmd, "run-bc") == 0) rc = cmd_run_bc(rest_argc, rest_argv);
+    else if (strcmp(cmd, "sign-bc") == 0) rc = cmd_sign_bc(rest_argc, rest_argv);
+    else if (strcmp(cmd, "run-wasm") == 0) rc = cmd_run_wasm(rest_argc, rest_argv);
     else if (strcmp(cmd, "to-machine") == 0) rc = cmd_compile_like("to-machine", rest_argc, rest_argv);
     else if (strcmp(cmd, "to-human") == 0) rc = cmd_compile_like("to-human", rest_argc, rest_argv);
     else if (strcmp(cmd, "ast-hash") == 0) rc = cmd_compile_like("ast-hash", rest_argc, rest_argv);

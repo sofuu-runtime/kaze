@@ -30,6 +30,8 @@ VERIFY_C="$ROOT/bin/kaze_verify_gen.c"
 COMPILER_O="$ROOT/bin/kaze_compiler_entry.o"
 VERIFY_O="$ROOT/bin/kaze_verify_entry.o"
 CLI_O="$ROOT/bin/kaze_cli.o"
+VM_O="$ROOT/bin/kaze_vm.o"
+BCV_O="$ROOT/bin/kaze_bc_verify.o"
 
 mkdir -p "$ROOT/bin" "$ROOT/dist/lib"
 
@@ -116,6 +118,10 @@ if [ -s "$EMBED_SRC" ]; then
     rm -f "$ROOT/bin/kaze_embed.err"
 fi
 
+say "compiling the bytecode VM and verifier"
+"$CC" -std=c99 "$CFLAGS" $WARN_A -I "$ROOT/dist" -c "$ROOT/dist/kaze_bc_verify.c" -o "$BCV_O"
+"$CC" -std=c99 "$CFLAGS" $WARN_A -I "$ROOT/dist" -c "$ROOT/dist/kaze_vm.c" -o "$VM_O"
+
 say "compiling the unified driver"
 "$CC" -std=c99 "$CFLAGS" -Wall -Wextra -Wno-unused-parameter -I "$ROOT/dist" \
     -DKAZE_HAVE_VERIFIER="$verify_ok" -DKAZE_HAVE_EMBED="$embed_ok" -c "$CLI" -o "$CLI_O"
@@ -130,6 +136,7 @@ say "linking bin/kaze"
     "$CLI_O" "$COMPILER_O" \
     $( [ "$verify_ok" -eq 1 ] && printf '%s' "$VERIFY_O" ) \
     $( [ "$embed_ok" -eq 1 ] && printf '%s' "$EMBED_O" ) \
+    "$BCV_O" "$VM_O" \
     "$ROOT/dist/kaze_rt.c" -lm -o "$tmp_bin"
 chmod 755 "$tmp_bin"
 mv "$tmp_bin" "$OUT"

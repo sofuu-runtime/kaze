@@ -80,7 +80,7 @@ int main(int argc, char **argv)
 EOF
 
 if ! "$CC" -std=c99 -O2 -I "$ROOT/dist" "$WORK/probe.c" "$ROOT/dist/kaze_embed.c" \
-        "$ROOT/dist/kaze_vm.c" "$ROOT/dist/kaze_rt.c" -lm -o "$WORK/probe" 2>"$WORK/cc.err"; then
+        "$ROOT/dist/kaze_vm.c" "$ROOT/dist/kaze_bc_verify.c" "$ROOT/dist/kaze_rt.c" -lm -o "$WORK/probe" 2>"$WORK/cc.err"; then
     echo "FAIL  the embed probe did not build"
     tail -8 "$WORK/cc.err" | sed 's/^/    /'
     exit 1

@@ -8,8 +8,9 @@ Pure C99 in-process embeddings of the Kaze compiler and the resumable VM:
 | `kaze_node.c` | Node-API (N-API) | `kaze_node` |
 
 Both link the same engine sources (`dist/kaze_embed.c`, `dist/kaze_vm.c`,
-`dist/kaze_rt.c`). There is no Rust toolchain, no subprocess and no temporary
-file: the compiler and the bytecode VM run in the host process.
+`dist/kaze_bc_verify.c`, `dist/kaze_rt.c`). There is no Rust toolchain, no
+subprocess and no temporary file: the compiler, the bytecode verifier and the
+bytecode VM run in the host process.
 
 ## Build and test
 
