@@ -553,7 +553,7 @@ static bool kz_buf_put_json(kz_vm_t *vm, kz_buf *b, kz_value v, unsigned depth)
     case KZV_BOOL: return kz_buf_puts(b, v.u.b ? "true" : "false");
     case KZV_NUM:
         if (!isfinite(v.u.n)) { b->failed = 1; return false; }
-        if (v.u.n == 0.0) return kz_buf_putc(b, '0');
+        if (v.u.n == 0.0) return kz_buf_puts(b, signbit(v.u.n) ? "-0" : "0");
         return kz_buf_printf(b, "%.17g", v.u.n);
     case KZV_STR:
         return kz_buf_put_json_string(b, v.u.s.p, v.u.s.len);
@@ -613,11 +613,17 @@ static bool kz_buf_put_num(kz_buf *b, double n)
 {
     char tmp[64];
     if (!isfinite(n)) return false;
-    if (n == 0.0) return kz_buf_putc(b, '0');
-    if (n == (double)(long long)n && n > -1e15 && n < 1e15) {
-        snprintf(tmp, sizeof tmp, "%lld", (long long)n);
+    if (n == 0.0) return kz_buf_puts(b, signbit(n) ? "-0" : "0");
+    if (floor(n) == n && fabs(n) < 1e17) {
+        snprintf(tmp, sizeof tmp, "%.0f", n);
     } else {
-        snprintf(tmp, sizeof tmp, "%.17g", n);
+        int prec;
+        int done = 0;
+        for (prec = 15; prec <= 17; prec++) {
+            snprintf(tmp, sizeof tmp, "%.*g", prec, n);
+            if (strtod(tmp, NULL) == n) { done = 1; break; }
+        }
+        if (!done) snprintf(tmp, sizeof tmp, "%.17g", n);
     }
     return kz_buf_puts(b, tmp);
 }

@@ -131,6 +131,10 @@ action agent_dispatch(goal: text, call: ToolCall, cost: num) -> ToolCall:
 # charged, and the failed step is appended to `history` with status
 # "rolled_back". Use `agent_rollback` to revert strictly to the snapshot.
 action agent_commit(before: AgentTrace, call: ToolCall, cost: num, observation: text, min_confidence: num) -> AgentTrace:
+    ensure (result).goal == (before).goal
+    ensure (result).fuel_limit == (before).fuel_limit
+    ensure (result).fuel_used >= (before).fuel_used
+    ensure (result).step >= (before).step
     let c = cost
     if c < 0:
         c = 0
@@ -146,6 +150,10 @@ action agent_commit(before: AgentTrace, call: ToolCall, cost: num, observation: 
 # Roll back an in-flight trace to the last committed snapshot. Pure value
 # semantics make this a copy of the snapshot with the error recorded.
 action agent_rollback(committed: AgentTrace, failed: ToolCall) -> AgentTrace:
+    ensure (result).goal == (committed).goal
+    ensure (result).step == (committed).step
+    ensure (result).fuel_used == (committed).fuel_used
+    ensure (result).fuel_limit == (committed).fuel_limit
     return AgentTrace(goal: (committed).goal, step: (committed).step, fuel_used: (committed).fuel_used, fuel_limit: (committed).fuel_limit, status: "rolled_back", last_tool: (failed).name, last_error: (failed).error, confidence: (committed).confidence, history: (committed).history)
 
 # Run one ReAct loop over a bounded plan of requests. Each request is a

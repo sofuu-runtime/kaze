@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# backend-diff.sh -- prove --backend=native and --backend=c99 agree.
+# backend-diff.sh -- prove --backend=native, --backend=c99 and the bytecode VM agree.
 #
 # For every fixture under tests/native/cases this script builds the program
 # twice: once through the QBE native host, once through the authoritative C99
 # emitter and a C compiler.  stdout, stderr and the exit status must match
-# byte-for-byte, including the E_KAZE_* trap text.  It also runs the ABI layout
-# assertions and measures the 1k-LOC cold path.
+# byte-for-byte, including the E_KAZE_* trap text.  It also runs the fixture in
+# the bytecode VM (tests/native/vm_runner.c over dist/kaze_vm.c after
+# `kaze compile`) and compares exit status, stdout and the stderr error code;
+# constructs the VM does not implement must be refused upfront by
+# `kaze check --backend=bytecode`.  It also runs the ABI layout assertions and
+# measures the 1k-LOC cold path.
 #
 #   bash scripts/backend-diff.sh                 # cases + ABI + latency
 #   bash scripts/backend-diff.sh --full          # also 72 strict + 22 stdlib programs
@@ -59,7 +63,18 @@ export KAZE_NATIVE_NO_CHECK=1
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/kaze-backend-diff.XXXXXX") || die "mktemp"
 trap 'rm -rf "$TMP"' EXIT
 
+VM_RUNNER="$TMP/vm_runner"
+if ! "$CC" -std=c99 -O1 -w -I "$ROOT/dist" "$ROOT/tests/native/vm_runner.c" \
+        "$ROOT/dist/kaze_vm.c" "$ROOT/dist/kaze_rt.c" -lm -o "$VM_RUNNER" 2>"$TMP/vm_runner.err"; then
+    die "could not build the VM runner: $(head -3 "$TMP/vm_runner.err")"
+fi
+
+err_code() {
+    grep -oE 'E_[A-Z0-9_]+' "$1" 2>/dev/null | head -1
+}
+
 cases=0; passed=0; failed=0; unsupported=0
+vm_cases=0; vm_passed=0; vm_refused=0; vm_na=0; vm_failed=0
 for src in "$ROOT"/tests/native/cases/*.kaze; do
     name=$(basename "$src" .kaze)
     case "$name" in
@@ -107,7 +122,54 @@ for src in "$ROOT"/tests/native/cases/*.kaze; do
     if [ -f "${src%.kaze}.out" ] && ! cmp -s "$cout" "${src%.kaze}.out"; then
         golden_ok=0
     fi
-    if [ "$golden_ok" -eq 1 ] && [ "$nrc" -eq "$crc" ] && cmp -s "$nout" "$cout" && cmp -s "$nerr" "$cerr"; then
+    # ── VM leg: compare bytecode execution with the C99 oracle ────────────
+    # Exit status, stdout and the stderr error code must agree. A construct the
+    # VM does not implement must be refused upfront by
+    # `kaze check --backend=bytecode`; a fixture whose behavior depends on the
+    # checker being bypassed cannot be compiled to bytecode through the front
+    # end and is reported explicitly as N/A, never silently skipped.
+    vm_status="match"
+    vm_note=""
+    "$KAZE" check --backend=bytecode "$src" >"$TMP/$name.vmcheck.out" 2>&1
+    if grep -q 'E_KAZE_BACKEND_UNSUPPORTED' "$TMP/$name.vmcheck.out"; then
+        vm_status="refused"
+        vm_refused=$((vm_refused + 1))
+        vm_note="kaze check --backend=bytecode names E_KAZE_BACKEND_UNSUPPORTED"
+    elif [ -f "${src%.kaze}.vm-na" ]; then
+        vm_status="na"
+        vm_na=$((vm_na + 1))
+        vm_note=$(head -1 "${src%.kaze}.vm-na")
+    elif ! "$KAZE" compile "$src" >"$TMP/$name.hex" 2>"$TMP/$name.vm.emit.err"; then
+        "$KAZE" check "$src" >"$TMP/$name.vm.chk.out" 2>&1
+        chk_rc=$?
+        if [ "$chk_rc" -ne 0 ] && grep -qE 'E_[A-Z0-9_]+' "$TMP/$name.vm.chk.out"; then
+            vm_status="na"
+            vm_na=$((vm_na + 1))
+            vm_note="kaze compile refused (kaze check names $(err_code "$TMP/$name.vm.chk.out")); the fixture exercises runtime semantics the checker rejects"
+        else
+            vm_status="mismatch"
+            vm_failed=$((vm_failed + 1))
+            vm_note="kaze compile refused although kaze check passed"
+        fi
+    else
+        vm_cases=$((vm_cases + 1))
+        "$VM_RUNNER" "$TMP/$name.hex" ${case_args[@]+"${case_args[@]}"} >"$TMP/$name.vm.out" 2>"$TMP/$name.vm.err"
+        vrc=$?
+        ccode=$(err_code "$cerr")
+        vcode=$(err_code "$TMP/$name.vm.err")
+        if [ "$vrc" -eq "$crc" ] && cmp -s "$cout" "$TMP/$name.vm.out" && [ "$ccode" = "$vcode" ]; then
+            vm_passed=$((vm_passed + 1))
+        else
+            vm_status="mismatch"
+            vm_failed=$((vm_failed + 1))
+            vm_note="vm rc=$vrc c99 rc=$crc vm_out=[$(head -1 "$TMP/$name.vm.out")] c99_out=[$(head -1 "$cout")] vm_err=[$(head -1 "$TMP/$name.vm.err")] c99_err=[$(head -1 "$cerr")]"
+        fi
+    fi
+    case_ok=1
+    if [ "$golden_ok" -ne 1 ] || [ "$nrc" -ne "$crc" ] || ! cmp -s "$nout" "$cout" || ! cmp -s "$nerr" "$cerr" || [ "$vm_status" = "mismatch" ]; then
+        case_ok=0
+    fi
+    if [ "$case_ok" -eq 1 ]; then
         passed=$((passed + 1))
         printf 'PASS        %-22s rc=%d\n' "$name" "$nrc"
     else
@@ -119,6 +181,13 @@ for src in "$ROOT"/tests/native/cases/*.kaze; do
         fi
         diff -u "$cout" "$nout" | sed 's/^/    /' | head -12
         diff -u "$cerr" "$nerr" | sed 's/^/    /' | head -12
+    fi
+    if [ "$vm_status" = "refused" ]; then
+        printf 'VM REFUSED  %-22s %s\n' "$name" "$vm_note"
+    elif [ "$vm_status" = "na" ]; then
+        printf 'VM N/A      %-22s %s\n' "$name" "$vm_note"
+    elif [ "$vm_status" = "mismatch" ]; then
+        printf 'VM MISMATCH %-22s %s\n' "$name" "$vm_note"
     fi
 done
 
@@ -313,13 +382,14 @@ abi_label='ABI assertions'
 if [ "$ONLY" != '' ]; then abi_label='ABI skipped'; fi
 full_label=''
 if [ "$FULL" -eq 1 ]; then full_label="; full $full_passed/$full_cases"; fi
-if [ "$failed" -eq 0 ] && [ "$full_failed" -eq 0 ] && [ "$abi" -eq 1 ] && [ "$latency_ok" -eq 1 ] && [ "$unsupported" -eq 0 ]; then
-    echo "backend-diff: OK $passed of $cases cases$full_label; $abi_label; $latency_line"
+vm_label="vm $vm_passed/$vm_cases compare, $vm_refused refused upfront, $vm_na N/A"
+if [ "$failed" -eq 0 ] && [ "$full_failed" -eq 0 ] && [ "$vm_failed" -eq 0 ] && [ "$abi" -eq 1 ] && [ "$latency_ok" -eq 1 ] && [ "$unsupported" -eq 0 ]; then
+    echo "backend-diff: OK $passed of $cases cases$full_label; $vm_label; $abi_label; $latency_line"
     exit 0
 fi
 if [ "$cases" -eq 0 ]; then
     echo "backend-diff: no cases matched" >&2
     exit 1
 fi
-echo "backend-diff: FAIL $passed of $cases cases$full_label, $unsupported unsupported, $full_failed full failures; $abi_label; $latency_line"
+echo "backend-diff: FAIL $passed of $cases cases$full_label, $unsupported unsupported, $full_failed full failures, $vm_failed VM mismatches; $abi_label; $latency_line"
 exit 1

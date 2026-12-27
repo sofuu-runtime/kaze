@@ -262,7 +262,12 @@ action vf_lin_of(e: AstNode, env: list) -> list:
     if k == "FIELD":
         let base = child_at(e, 0)
         if (base).kind == "IDENT":
-            return vf_env_get(env, ((base).name + "." + (e).name))
+            let known = vf_env_get(env, ((base).name + "." + (e).name))
+            if len(known) > 0:
+                return known
+            # A field of a record parameter (or local) is a stable scalar: give
+            # it a named atom so equal field expressions relate to each other.
+            return vf_lin_atom(((base).name + "." + (e).name))
         return []
     if k == "LEN_LIT":
         return vf_lin_const((e).val_num)

@@ -1,7 +1,7 @@
-# Format: <path>::<routine>. Remove an entry when the routine gains an ensure.
-# Reason: Phases 18-21 modules (agent, rag, pkg, swarm, checker deadline) landed after the baseline was frozen; no meaningful postconditions were invented for them
 # ensure-baseline.txt -- routines returning a record or list
-# without an ensure clause, frozen on 2026-12-17.
+# without an ensure clause, frozen on 2026-12-27.
+# Reason: Plan 29 WS-C2: agent_commit and agent_rollback now carry proved postconditions (verifier models record-parameter fields as stable atoms)
+# Format: <path>::<routine>. Remove an entry when the routine gains an ensure.
 compiler/ast.kaze::use_symbols
 compiler/ast.kaze::with_pub
 compiler/autograd.kaze::ag_anf
@@ -190,10 +190,8 @@ compiler/qbe_codegen.kaze::qbe_slots_with_params
 compiler/qbe_codegen.kaze::qbe_split_args
 compiler/qbe_codegen.kaze::qbe_strs_add
 lib/agent.kaze::agent_budget_missing
-lib/agent.kaze::agent_commit
 lib/agent.kaze::agent_react
 lib/agent.kaze::agent_reason
-lib/agent.kaze::agent_rollback
 lib/baro.kaze::baro_failed
 lib/baro.kaze::baro_sample
 lib/base64.kaze::base64_bytes_of

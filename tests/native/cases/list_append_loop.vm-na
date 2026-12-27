@@ -1,0 +1,1 @@
+the fixture proves the C99 append-ownership in-place proof; the format-5 VM copies lists on + (O(n^2), exceeds the 4 MiB collection budget)
