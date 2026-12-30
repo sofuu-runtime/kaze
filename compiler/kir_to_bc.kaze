@@ -1,0 +1,59 @@
+# kir_to_bc.kaze -- flat KIR -> KAZEBC2 (format 6) serializer (Plan 35, phase U4).
+#
+# Translates canonical KIR1 text into the numeric KAZEBC2 format-6 stream
+# (exact opcode IDs 0..40 from compiler/kir_isa.kaze) consumed by
+# dist/kaze_kir_bc.{h,c}. Legacy KAZEBC1 (format 5, 0..71) stays untouched.
+use "./kir_isa.kaze"
+use "./kir.kaze"
+use "./kir_to_c99.kaze"
+
+action kbc_op_num(name: text) -> num:
+    let names = kir_opcode_names()
+    let i = 0
+    while i < len(names) bounded 64:
+        if ((names)[i] otherwise "") == name:
+            return i
+        i += 1
+    return (0 - 1)
+
+action kir_to_bc_text(kir_src: text) -> text:
+    # Emits deterministic numeric format-6 stream ("kirbc 6") matching the
+    # frozen opcode IDs 0..40 from compiler/kir_isa.kaze; `kaze emit-kir-bc`
+    # packs this into binary KAZEBC2\0 via dist/kaze_kir_bc.c.
+    let lines = kenc_split_lines(kir_src)
+    let out = "kirbc 6\n"
+    for ln in lines:
+        let raw_ts = kenc_toks(ln)
+        if len(raw_ts) == 0:
+            continue
+        let t0 = ((raw_ts)[0] otherwise "")
+        if (t0 == "kir") or (t0 == "need") or (t0 == "record") or (t0 == "func") or (t0 == "endfunc") or (t0 == "block"):
+            out += (ln + "\n")
+            continue
+        let pair = kenc_strip_at(raw_ts)
+        let ts = ((pair)[0] otherwise [])
+        let src_ln = ((pair)[1] otherwise "0")
+        if len(ts) == 0:
+            continue
+        let has_lhs = 0
+        let opi = 0
+        let lhs = ""
+        if (len(ts) >= 3) and (((ts)[1] otherwise "") == "="):
+            has_lhs = 1
+            lhs = ((ts)[0] otherwise "")
+            opi = 2
+        let op = ((ts)[opi] otherwise "")
+        let id = kbc_op_num(op)
+        if id < 0:
+            out += ("    op -1 " + op + " @" + src_ln + "\n")
+            continue
+        let rest = ""
+        let i = opi + 1
+        while i < len(ts) bounded 128:
+            rest += (" " + ((ts)[i] otherwise ""))
+            i += 1
+        if has_lhs == 1:
+            out += ("    " + lhs + " = op:" + kir_num_text(id) + rest + " @" + src_ln + "\n")
+        else:
+            out += ("    op:" + kir_num_text(id) + rest + " @" + src_ln + "\n")
+    return out

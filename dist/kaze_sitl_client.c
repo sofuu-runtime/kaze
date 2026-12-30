@@ -227,17 +227,20 @@ KZ_MAYBE_UNUSED static void kz_sitl_connect(void) {
     spec = getenv("KAZE_SITL");
     if (spec == NULL || spec[0] == '\0') {
         kz_sitl_fail("E_KAZE_LINK", "KAZE_SITL is not set; a drone call needs an explicitly selected vehicle");
+        return;
     }
     if (strncmp(spec, "udp:", 4) == 0) spec += 4;
     port_s = strrchr(spec, ':');
     if (port_s == NULL) {
         kz_sitl_fail("E_KAZE_LINK", "KAZE_SITL must name host:port, for example udp:127.0.0.1:14550");
+        return;
     }
     port = atoi(port_s + 1);
     for (i = 0; i < sizeof host - 1 && spec + i < port_s; i++) host[i] = spec[i];
     host[i] = '\0';
     if (port <= 0 || port > 65535) {
         kz_sitl_fail("E_KAZE_LINK", "KAZE_SITL has a port outside 1..65535");
+        return;
     }
 
     memset(&hints, 0, sizeof hints);
@@ -245,6 +248,7 @@ KZ_MAYBE_UNUSED static void kz_sitl_connect(void) {
     hints.ai_socktype = SOCK_DGRAM;
     if (getaddrinfo(host, NULL, &hints, &res) != 0 || res == NULL) {
         kz_sitl_fail("E_KAZE_LINK", "KAZE_SITL names a host that does not resolve");
+        return;
     }
     memset(&kz_sitl_addr, 0, sizeof kz_sitl_addr);
     kz_sitl_addr.sin_family = AF_INET;
@@ -396,6 +400,7 @@ KZ_MAYBE_UNUSED static KzValue kz_sitl_field(const char* family, const char* fie
     KzValue out = kz_nil();
     if (kz_sitl_enabled() == 0) return out;
     kz_sitl_connect();
+    if (!kz_sitl_up) return out;
     kz_sitl_pump();
     if (strcmp(family, "drone") != 0) return out;
     kz_sitl_telemetry_answer(field, &out);
@@ -407,6 +412,7 @@ KZ_MAYBE_UNUSED static KzValue kz_sitl_call(const char* recv, const char* op, in
     size_t len;
     if (kz_sitl_enabled() == 0) return kz_nil();
     kz_sitl_connect();
+    if (!kz_sitl_up) return kz_nil();
     kz_sitl_pump();
     if (strcmp(recv, "drone") != 0) {
         /* Other families keep failing closed: this link only flies a vehicle. */

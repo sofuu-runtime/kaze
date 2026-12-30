@@ -21,7 +21,7 @@ CFLAGS=${CFLAGS:--O2}
 # Real implicit declarations, pointer/int conversions and tautological
 # comparisons are errors; unused parameter/helper noise stays quiet.
 WARN_A="-Wall -Wextra -Wno-unused-parameter"
-WARN_B="-Wall -Wextra -Werror=incompatible-pointer-types -Werror=int-conversion -Werror=implicit-function-declaration -Werror=tautological-compare -Wno-unused-parameter -Wno-unused-variable -Wno-unused-function"
+WARN_B="-Wall -Wextra -Werror=incompatible-pointer-types -Werror=int-conversion -Werror=implicit-function-declaration -Werror=tautological-compare -Wno-unused-parameter -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-function -Wno-unused-label"
 BOOT="$ROOT/bin/kaze-bootstrap"
 OUT="$ROOT/bin/kaze"
 CLI="$ROOT/dist/kaze_cli.c"
@@ -32,6 +32,9 @@ VERIFY_O="$ROOT/bin/kaze_verify_entry.o"
 CLI_O="$ROOT/bin/kaze_cli.o"
 VM_O="$ROOT/bin/kaze_vm.o"
 BCV_O="$ROOT/bin/kaze_bc_verify.o"
+KIRV_O="$ROOT/bin/kaze_kir_verify.o"
+KIRRT_O="$ROOT/bin/kaze_kir_rt.o"
+KIRBC_O="$ROOT/bin/kaze_kir_bc.o"
 
 mkdir -p "$ROOT/bin" "$ROOT/dist/lib"
 
@@ -39,9 +42,9 @@ say() { printf 'build-cli: %s\n' "$*"; }
 
 # 1. A bootstrap compiler from the checked-in C.  It emits the verifier's C
 #    and is the same compiler the bootstrap gates use.
-if [ ! -x "$BOOT" ] || [ "$ROOT/dist/kaze.c" -nt "$BOOT" ] || [ "$ROOT/dist/kaze_rt.h" -nt "$BOOT" ]; then
+if [ ! -x "$BOOT" ] || [ "$ROOT/dist/kaze.c" -nt "$BOOT" ] || [ "$ROOT/dist/kaze_rt.h" -nt "$BOOT" ] || [ "$ROOT/dist/kaze_kir_rt.c" -nt "$BOOT" ]; then
     say "building bin/kaze-bootstrap from dist/kaze.c"
-    "$CC" -O2 $WARN_B -I "$ROOT/dist" "$ROOT/dist/kaze.c" "$ROOT/dist/kaze_rt.c" -lm -o "$BOOT"
+    "$CC" -std=c99 -O2 $WARN_B -DKAZE_KIR_COMPILER_MAIN -I "$ROOT/dist" "$ROOT/dist/kaze.c" "$ROOT/dist/kaze_kir_rt.c" "$ROOT/dist/kaze_rt.c" -lm -o "$BOOT"
 fi
 
 # 2. The runtime sources the unified binary carries.  Python is the natural
@@ -120,6 +123,9 @@ fi
 
 say "compiling the bytecode VM and verifier"
 "$CC" -std=c99 "$CFLAGS" $WARN_A -I "$ROOT/dist" -c "$ROOT/dist/kaze_bc_verify.c" -o "$BCV_O"
+"$CC" -std=c99 "$CFLAGS" $WARN_A -I "$ROOT/dist" -c "$ROOT/dist/kaze_kir_verify.c" -o "$KIRV_O"
+"$CC" -std=c99 "$CFLAGS" $WARN_A -DKAZE_KIR_COMPILER_MAIN -I "$ROOT/dist" -c "$ROOT/dist/kaze_kir_rt.c" -o "$KIRRT_O"
+"$CC" -std=c99 "$CFLAGS" $WARN_A -I "$ROOT/dist" -c "$ROOT/dist/kaze_kir_bc.c" -o "$KIRBC_O"
 "$CC" -std=c99 "$CFLAGS" $WARN_A -I "$ROOT/dist" -c "$ROOT/dist/kaze_vm.c" -o "$VM_O"
 
 say "compiling the unified driver"
@@ -136,7 +142,7 @@ say "linking bin/kaze"
     "$CLI_O" "$COMPILER_O" \
     $( [ "$verify_ok" -eq 1 ] && printf '%s' "$VERIFY_O" ) \
     $( [ "$embed_ok" -eq 1 ] && printf '%s' "$EMBED_O" ) \
-    "$BCV_O" "$VM_O" \
+    "$BCV_O" "$KIRV_O" "$KIRRT_O" "$KIRBC_O" "$VM_O" \
     "$ROOT/dist/kaze_rt.c" -lm -o "$tmp_bin"
 chmod 755 "$tmp_bin"
 mv "$tmp_bin" "$OUT"
@@ -151,10 +157,15 @@ rm -rf "$obj"
 mkdir -p "$obj"
 
 "$CC" -std=c99 "$CFLAGS" $WARN_A -I "$ROOT/dist" -c "$ROOT/dist/kaze_rt.c" -o "$obj/kaze_rt.o"
+"$CC" -std=c99 "$CFLAGS" $WARN_A -I "$ROOT/dist" -c "$ROOT/dist/kaze_kir_rt.c" -o "$obj/kaze_kir_rt.o"
+"$CC" -std=c99 "$CFLAGS" $WARN_A -I "$ROOT/dist" -c "$ROOT/dist/kaze_kir_ext.c" -o "$obj/kaze_kir_ext.o"
+"$CC" -std=c99 "$CFLAGS" $WARN_A -I "$ROOT/dist" -c "$ROOT/dist/kaze_kir_ml.c" -o "$obj/kaze_kir_ml.o"
+"$CC" -std=c99 "$CFLAGS" $WARN_A -I "$ROOT/dist" -c "$ROOT/dist/kaze_kir_http.c" -o "$obj/kaze_kir_http.o"
 "$CC" -std=c99 "$CFLAGS" $WARN_A -I "$ROOT/dist" -c "$ROOT/dist/kaze_fs.c" -o "$obj/kaze_fs.o"
 "$CC" -std=c99 "$CFLAGS" $WARN_A -I "$ROOT/dist" -c "$ROOT/dist/kaze_bitfield.c" -o "$obj/kaze_bitfield.o"
 "$CC" -std=c99 "$CFLAGS" $WARN_A -pthread -I "$ROOT/dist" -c "$ROOT/dist/kaze_ioq.c" -o "$obj/kaze_ioq.o"
 "$AR" rcs "$ROOT/dist/lib/libkaze_rt.a" "$obj/kaze_rt.o" "$obj/kaze_fs.o" "$obj/kaze_bitfield.o" "$obj/kaze_ioq.o"
+"$AR" rcs "$ROOT/dist/lib/libkaze_kir_rt.a" "$obj/kaze_kir_rt.o" "$obj/kaze_kir_ext.o" "$obj/kaze_kir_ml.o" "$obj/kaze_kir_http.o"
 
 tensor_objs=()
 for f in kaze_tensor kaze_quant kaze_gguf kaze_llama kaze_tokenizer kaze_autograd \

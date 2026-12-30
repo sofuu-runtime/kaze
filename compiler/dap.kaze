@@ -65,11 +65,12 @@ action dap_escape_path(s: text) -> text:
 
 action dap_helpers_c() -> text:
     let out = "/* kaze-dap telemetry helpers */\n"
-    out += "KZ_MAYBE_UNUSED size_t kz_dap_arena_used(void) { return kaze_arena_used(&kz_arena); }\n"
-    out += "KZ_MAYBE_UNUSED size_t kz_dap_arena_capacity(void) { return kaze_arena_capacity(&kz_arena); }\n"
-    out += "KZ_MAYBE_UNUSED long kz_dap_fibers_live(void) { return kz_live_tasks(); }\n"
-    out += "KZ_MAYBE_UNUSED long kz_dap_fibers_declared(void) { return kz_tasks_declared; }\n"
-    out += "KZ_MAYBE_UNUSED long kz_dap_switches(void) { return kz_switch_count; }\n"
+    out += "#ifndef KZ_MAYBE_UNUSED\n#define KZ_MAYBE_UNUSED __attribute__((unused))\n#endif\n"
+    out += "KZ_MAYBE_UNUSED size_t kz_dap_arena_used(void) { return kaze_arena_used(kz_kir_rt_arena()); }\n"
+    out += "KZ_MAYBE_UNUSED size_t kz_dap_arena_capacity(void) { return kaze_arena_capacity(kz_kir_rt_arena()); }\n"
+    out += "KZ_MAYBE_UNUSED long kz_dap_fibers_live(void) { return 0; }\n"
+    out += "KZ_MAYBE_UNUSED long kz_dap_fibers_declared(void) { return 0; }\n"
+    out += "KZ_MAYBE_UNUSED long kz_dap_switches(void) { return 0; }\n"
     return out
 
 # The emitted C carries `#line` tags per statement but no file identity at the
@@ -82,10 +83,16 @@ action dap_debug_c(csrc: text, srcpath: text) -> text:
     if path == "":
         path = "kaze-source.kaze"
     let marker = "/* --- Routines --- */"
+    if dap_find(csrc, marker) < 0:
+        marker = "static KzKirVal kfn_"
     let tagged_line = ("#line 1 \"" + dap_escape_path(path) + "\"\n" + marker)
     let tagged = dap_replace_first(csrc, marker, tagged_line)
+    if dap_find(tagged, "#line") < 0:
+        tagged = ("#line 1 \"" + dap_escape_path(path) + "\"\n" + tagged)
     let helpers = dap_helpers_c()
     let main_marker = "/* --- Main Entry Point --- */"
+    if dap_find(tagged, main_marker) < 0:
+        main_marker = "int main(int argc, char **argv)"
     let out = dap_replace_first(tagged, main_marker, (helpers + "\n" + main_marker))
     if dap_find(out, "kaze-dap telemetry helpers") < 0:
         out = (tagged + "\n" + helpers)

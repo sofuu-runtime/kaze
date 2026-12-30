@@ -165,7 +165,7 @@ static char *compiler_ssa(const char *source, size_t *len)
         if (dup2(fds[1], STDOUT_FILENO) < 0) _exit(70);
         close(fds[0]);
         close(fds[1]);
-        char *argv[] = { (char *)kaze_bin, (char *)"emit-qbe", (char *)source, NULL };
+        char *argv[] = { (char *)kaze_bin, (char *)"emit-kir-qbe", (char *)source, NULL };
         execvp(argv[0], argv);
         _exit(127);
     }
@@ -309,21 +309,33 @@ static int target_arch(const char *target, char *arch, size_t cap, int *apple)
     return 1;
 }
 
-static void ensure_runtime_object(char *path, size_t cap)
+static void ensure_named_runtime_object(const char *obj_name, const char *src_name,
+                                        char *path, size_t cap)
 {
-    find_dist("kaze_native_rt.o", path, cap);
+    find_dist(obj_name, path, cap);
     if (file_exists(path)) return;
     /* One-time convenience build.  The hot path still never invokes a C
-     * compiler; scripts/build-native.sh normally creates this object. */
+     * compiler; scripts/build-native.sh normally creates these objects. */
     const char *cc = getenv("KAZE_CC");
     if (cc == NULL || cc[0] == '\0') cc = "cc";
-    char src[PATH_MAX], obj[PATH_MAX], dir[PATH_MAX];
+    char src[PATH_MAX], inc[PATH_MAX], obj[PATH_MAX], dir[PATH_MAX];
     char *slash;
     size_t dlen;
-    find_dist("kaze_native_rt.c", src, sizeof src);
+    find_dist(src_name, src, sizeof src);
     if (!file_exists(src)) {
-        fprintf(stderr, "E_KAZE_BACKEND_UNSUPPORTED: kaze_native_rt.c not found\n");
+        fprintf(stderr, "E_KAZE_BACKEND_UNSUPPORTED: %s not found\n", src_name);
         exit(2);
+    }
+    slash = strrchr(src, '/');
+    if (slash == NULL) {
+        snprintf(inc, sizeof inc, ".");
+    } else if (slash == src) {
+        snprintf(inc, sizeof inc, "/");
+    } else {
+        size_t ilen = (size_t)(slash - src);
+        if (ilen >= sizeof inc) ilen = sizeof inc - 1u;
+        memcpy(inc, src, ilen);
+        inc[ilen] = '\0';
     }
     /* Compile into a private directory beside the destination and rename the
      * finished object into place. Compiling straight to the shared path meant
@@ -348,21 +360,21 @@ static void ensure_runtime_object(char *path, size_t cap)
     }
     snprintf(dir + dlen, sizeof dir - dlen, "/.kaze-native-rt-XXXXXX");
     if (mkdtemp(dir) == NULL) fail("mkdtemp");
-    snprintf(obj, sizeof obj, "%s/kaze_native_rt.o", dir);
+    snprintf(obj, sizeof obj, "%s/%s", dir, obj_name);
     {
         char *argv[] = { (char *)cc, (char *)"-O2", (char *)"-std=c99", (char *)"-w",
-                         (char *)"-c", src, (char *)"-o", obj, NULL };
+                         (char *)"-I", inc, (char *)"-c", src, (char *)"-o", obj, NULL };
         if (run_child(argv) != 0) {
             unlink(obj);
             rmdir(dir);
-            fprintf(stderr, "E_KAZE_BACKEND_UNSUPPORTED: cannot build kaze_native_rt.o\n");
+            fprintf(stderr, "E_KAZE_BACKEND_UNSUPPORTED: cannot build %s\n", obj_name);
             exit(2);
         }
     }
     if (rename(obj, path) != 0) {
         unlink(obj);
         rmdir(dir);
-        fprintf(stderr, "E_KAZE_BACKEND_UNSUPPORTED: cannot install kaze_native_rt.o\n");
+        fprintf(stderr, "E_KAZE_BACKEND_UNSUPPORTED: cannot install %s\n", obj_name);
         exit(2);
     }
     rmdir(dir);
@@ -507,16 +519,18 @@ static int build_native(const char *source, const char *out_path, const char *ta
         return rc;
     }
 
-    char rt_path[PATH_MAX];
-    ensure_runtime_object(rt_path, sizeof rt_path);
+    char kir_rt_path[PATH_MAX], rt_path[PATH_MAX];
+    ensure_named_runtime_object("kaze_kir_rt.o", "kaze_kir_rt.c", kir_rt_path, sizeof kir_rt_path);
+    ensure_named_runtime_object("kaze_rt.o", "kaze_rt.c", rt_path, sizeof rt_path);
 
-    char *ld_argv[20];
+    char *ld_argv[24];
     n = 0;
     ld_argv[n++] = (char *)"ld";
     ld_argv[n++] = (char *)"-w";
     ld_argv[n++] = (char *)"-o";
     ld_argv[n++] = (char *)out_path;
     ld_argv[n++] = obj_path;
+    ld_argv[n++] = kir_rt_path;
     ld_argv[n++] = rt_path;
     if (apple) {
         static char sdk[PATH_MAX];
@@ -562,7 +576,7 @@ static int build_native(const char *source, const char *out_path, const char *ta
         /* Some Linux distributions keep libc outside ld's default search path;
          * the C compiler's driver knows where it is.  This is a link fallback
          * only, never a C compilation of Kaze source. */
-        char *cc_argv[12];
+        char *cc_argv[16];
         int m = 0;
         const char *cc = getenv("KAZE_CC");
         if (cc == NULL || cc[0] == '\0') cc = "cc";
@@ -570,6 +584,7 @@ static int build_native(const char *source, const char *out_path, const char *ta
         cc_argv[m++] = (char *)"-o";
         cc_argv[m++] = (char *)out_path;
         cc_argv[m++] = obj_path;
+        cc_argv[m++] = kir_rt_path;
         cc_argv[m++] = rt_path;
         cc_argv[m++] = (char *)"-lm";
         cc_argv[m] = NULL;

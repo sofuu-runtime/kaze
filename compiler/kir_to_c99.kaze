@@ -1,0 +1,542 @@
+# kir_to_c99.kaze -- dumb 1:1 KIR1 -> ANSI C99 encoder (Plan 35, phase U2).
+#
+# Reads canonical KIR1 text emitted by compiler/kir.kaze and prints flat
+# structured ANSI C99 linked against dist/kaze_kir_rt.c + dist/kaze_rt.c.
+# Zero AST logic, zero safety invention, zero setjmp/longjmp.
+use "./kir_isa.kaze"
+use "./kir.kaze"
+
+action kenc_split_lines(src: text) -> list:
+    let out = vbuf_new()
+    let i = 0
+    let start = 0
+    let n = len(src)
+    while i < n bounded 33554432:
+        let b = byte_at(src, i)
+        if b == 10:
+            let end = i
+            if (end > start) and (byte_at(src, (end - 1)) == 13):
+                end = end - 1
+            vbuf_add(out, slice(src, start, end))
+            start = i + 1
+        i += 1
+    if start < n:
+        let end = n
+        if (end > start) and (byte_at(src, (end - 1)) == 13):
+            end = end - 1
+        vbuf_add(out, slice(src, start, end))
+    return vbuf_list(out)
+
+action kenc_toks(line: text) -> list:
+    let out = vbuf_new()
+    let i = 0
+    let n = len(line)
+    while i < n bounded 65536:
+        while i < n bounded 65536:
+            let b = byte_at(line, i)
+            if (b != 32) and (b != 9):
+                break
+            i += 1
+        if i >= n:
+            break
+        let start = i
+        if byte_at(line, i) == 34:
+            i += 1
+            while i < n bounded 65536:
+                let b = byte_at(line, i)
+                if (b == 92) and ((i + 1) < n):
+                    i += 2
+                elif b == 34:
+                    i += 1
+                    break
+                else:
+                    i += 1
+        else:
+            while i < n bounded 65536:
+                let b = byte_at(line, i)
+                if (b == 32) or (b == 9) or (b == 34):
+                    break
+                i += 1
+        vbuf_add(out, slice(line, start, i))
+    return vbuf_list(out)
+
+action kenc_strip_at(toks: list) -> list:
+    let n = len(toks)
+    if n == 0:
+        return [toks, "0"]
+    let last = ((toks)[(n - 1)] otherwise "")
+    if (len(last) >= 2) and (((last)[0] otherwise "") == "@"):
+        let rest = []
+        let i = 0
+        while i < (n - 1) bounded 512:
+            rest += [((toks)[i] otherwise "")]
+            i += 1
+        let ln = ""
+        let j = 1
+        while j < len(last) bounded 32:
+            ln += ((last)[j] otherwise "")
+            j += 1
+        return [rest, ln]
+    return [toks, "0"]
+
+action kenc_ssa_c(raw: text) -> text:
+    let out = "k_"
+    let i = 0
+    let n = len(raw)
+    while i < n bounded 128:
+        let c = ((raw)[i] otherwise "")
+        if c == ":":
+            return out
+        if (c == "%") or (c == " "):
+            i += 1
+        else:
+            out += c
+            i += 1
+    return out
+
+action kenc_fn_c(name: text) -> text:
+    let out = "kfn_"
+    let i = 0
+    let n = len(name)
+    while i < n bounded 128:
+        let c = ((name)[i] otherwise "_")
+        let ok = 0
+        if (c >= "a") and (c <= "z"):
+            ok = 1
+        elif (c >= "A") and (c <= "Z"):
+            ok = 1
+        elif (c >= "0") and (c <= "9"):
+            ok = 1
+        elif c == "_":
+            ok = 1
+        if ok == 1:
+            out += c
+        else:
+            out += "_"
+        i += 1
+    return out
+
+action kenc_block_name(tok: text) -> text:
+    let out = ""
+    let i = 0
+    let n = len(tok)
+    while i < n bounded 64:
+        let c = ((tok)[i] otherwise "")
+        if (c == "(") or (c == ":"):
+            return out
+        out += c
+        i += 1
+    return out
+
+action kenc_block_params(line: text) -> list:
+    let out = []
+    let i = 0
+    let n = len(line)
+    let in_p = 0
+    let cur = ""
+    while i < n bounded 2048:
+        let c = ((line)[i] otherwise "")
+        if in_p == 0:
+            if c == "(":
+                in_p = 1
+        elif c == ")":
+            if cur != "":
+                out += [kenc_ssa_c(cur)]
+            return out
+        elif c == ",":
+            if cur != "":
+                out += [kenc_ssa_c(cur)]
+                cur = ""
+        elif (c != " ") and (c != "\t"):
+            cur += c
+        i += 1
+    return out
+
+action kenc_user_funcs(lines: list) -> list:
+    let out = vbuf_new()
+    for ln in lines:
+        if kir_str_prefix(ln, "func ") == 1:
+            let ts = kenc_toks(ln)
+            if len(ts) >= 2:
+                vbuf_add(out, ((ts)[1] otherwise ""))
+    return vbuf_list(out)
+
+action kenc_func_param_counts(lines: list) -> list:
+    let out = vbuf_new()
+    let cur_fn = ""
+    for ln in lines:
+        if kir_str_prefix(ln, "func ") == 1:
+            let ts = kenc_toks(ln)
+            if len(ts) >= 2:
+                cur_fn = ((ts)[1] otherwise "")
+        elif (cur_fn != "") and ((kir_str_prefix(ln, "block ") == 1) or (kir_str_prefix(ln, "  block ") == 1)):
+            let ps = kenc_block_params(ln)
+            vbuf_add(out, [cur_fn, len(ps)])
+            cur_fn = ""
+    return vbuf_list(out)
+
+action kenc_arg_expr(tok: text) -> text:
+    if (len(tok) > 0) and (((tok)[0] otherwise "") == "%"):
+        return kenc_ssa_c(tok)
+    if (len(tok) > 0) and (((tok)[0] otherwise "") == "\""):
+        return ("kz_kir_str(" + tok + ")")
+    return tok
+
+action kenc_c_decl_line(name: text) -> text:
+    return ("    KzKirVal " + name + " = kz_kir_unit();\n")
+
+action kenc_c_emit_func(fn_name: text, flines: list, user_funcs: list) -> text:
+    # Collect entry block params and every SSA defined in the function so all
+    # C locals are declared cleanly at the top (strict ANSI C99, zero warnings).
+    let params = []
+    let defs_b = vbuf_new()
+    let slots_b = vbuf_new()
+    let tok_lines_b = vbuf_new()
+    for ln in flines:
+        let ts = kenc_toks(ln)
+        vbuf_add(tok_lines_b, ts)
+        if len(ts) >= 2:
+            let t0 = ((ts)[0] otherwise "")
+            if (t0 == "block") and (len(params) == 0):
+                params = kenc_block_params(ln)
+            elif (len(ts) >= 3) and (((ts)[1] otherwise "") == "="):
+                let snm = kenc_ssa_c(t0)
+                vbuf_add(defs_b, snm)
+                if ((ts)[2] otherwise "") == "arena_alloc":
+                    vbuf_add(slots_b, snm)
+    let defs = vbuf_list(defs_b)
+    let slot_defs = vbuf_list(slots_b)
+    let tok_lines = vbuf_list(tok_lines_b)
+    let sig = ("static KzKirVal " + kenc_fn_c(fn_name) + "(")
+    if len(params) == 0:
+        sig += "void)"
+    else:
+        let pi = 0
+        for p in params:
+            if pi > 0:
+                sig += ", "
+            sig += ("KzKirVal " + p)
+            pi += 1
+        sig += ")"
+    let out_b = buf_new()
+    buf_add(out_b, (sig + "\n{\n"))
+    for dv in defs:
+        buf_add(out_b, kenc_c_decl_line(dv))
+    for sv in slot_defs:
+        buf_add(out_b, ("    KzKirObj _so_" + sv + "; KzKirVal _sc_" + sv + " = kz_kir_unit();\n"))
+    buf_add(out_b, "    (void)0;\n")
+    let str_id = 0
+    for raw_ts in tok_lines:
+        if len(raw_ts) == 0:
+            continue
+        let pair = kenc_strip_at(raw_ts)
+        let ts = ((pair)[0] otherwise [])
+        let src_ln = ((pair)[1] otherwise "0")
+        if len(ts) == 0:
+            continue
+        let t0 = ((ts)[0] otherwise "")
+        if t0 == "block":
+            buf_add(out_b, ("L_" + kenc_block_name(((ts)[1] otherwise "b0")) + ": ;\n"))
+            continue
+        let lhs = ""
+        let opi = 0
+        if (len(ts) >= 3) and (((ts)[1] otherwise "") == "="):
+            lhs = kenc_ssa_c(t0)
+            opi = 2
+        let op = ((ts)[opi] otherwise "")
+        let assign = ""
+        if lhs != "":
+            assign = (lhs + " = ")
+        if op == "const_i64":
+            buf_add(out_b, ("    " + assign + "kz_kir_i64(" + ((ts)[(opi + 1)] otherwise "0") + "LL);\n"))
+        elif op == "const_f64":
+            buf_add(out_b, ("    " + assign + "kz_kir_f64(" + ((ts)[(opi + 1)] otherwise "0") + ");\n"))
+        elif op == "const_bool":
+            let bv = "0"
+            if ((ts)[(opi + 1)] otherwise "false") == "true":
+                bv = "1"
+            buf_add(out_b, ("    " + assign + "kz_kir_bool(" + bv + ");\n"))
+        elif op == "const_unit":
+            buf_add(out_b, ("    " + assign + "kz_kir_unit();\n"))
+        elif op == "const_str":
+            let sid = ("_st_" + kir_num_text(str_id))
+            str_id += 1
+            let lit = ((ts)[(opi + 1)] otherwise "\"\"")
+            buf_add(out_b, ("    { static KzKirObj " + sid + " = { 0, 0, { 0 } }; " + assign + "kz_kir_str_lit(&" + sid + ", " + lit + ", sizeof(" + lit + ") - 1u); }\n"))
+        elif op == "copy":
+            buf_add(out_b, ("    " + assign + kenc_ssa_c(((ts)[(opi + 1)] otherwise "%v0")) + ";\n"))
+        elif (op == "iadd_checked") or (op == "isub_checked") or (op == "imul_checked") or (op == "idiv_checked") or (op == "imod_checked"):
+            buf_add(out_b, ("    " + assign + "kz_kir_" + op + "(" + kenc_ssa_c(((ts)[(opi + 1)] otherwise "%v0")) + ", " + kenc_ssa_c(((ts)[(opi + 2)] otherwise "%v0")) + ", " + src_ln + "LL);\n"))
+        elif (op == "iadd_wrap") or (op == "isub_wrap") or (op == "imul_wrap") or (op == "iadd_sat") or (op == "isub_sat") or (op == "imul_sat") or (op == "fadd") or (op == "fsub") or (op == "fmul") or (op == "fdiv"):
+            buf_add(out_b, ("    " + assign + "kz_kir_" + op + "(" + kenc_ssa_c(((ts)[(opi + 1)] otherwise "%v0")) + ", " + kenc_ssa_c(((ts)[(opi + 2)] otherwise "%v0")) + ");\n"))
+        elif op == "fassert_finite":
+            buf_add(out_b, ("    kz_kir_fassert_finite(" + kenc_ssa_c(((ts)[(opi + 1)] otherwise "%v0")) + ", " + src_ln + "LL);\n"))
+        elif op == "arena_alloc":
+            buf_add(out_b, ("    " + assign + "kz_kir_slot_stack(&_so_" + lhs + ", &_sc_" + lhs + ");\n"))
+        elif op == "bounds_check":
+            buf_add(out_b, ("    kz_kir_bounds_check(" + kenc_ssa_c(((ts)[(opi + 1)] otherwise "%v0")) + ", " + kenc_ssa_c(((ts)[(opi + 2)] otherwise "%v0")) + ", " + src_ln + "LL);\n"))
+        elif op == "secret_zero":
+            buf_add(out_b, ("    kz_kir_secret_zero(" + kenc_ssa_c(((ts)[(opi + 1)] otherwise "%v0")) + ", " + ((ts)[(opi + 2)] otherwise "32") + ");\n"))
+        elif op == "loop_tick":
+            buf_add(out_b, ("    kz_kir_loop_tick(" + kenc_ssa_c(((ts)[(opi + 1)] otherwise "%v0")) + ", " + ((ts)[(opi + 2)] otherwise "1000000") + "LL, " + src_ln + "LL);\n"))
+        elif op == "frame_enter":
+            buf_add(out_b, ("    kz_kir_frame_enter(" + ((ts)[(opi + 1)] otherwise "0") + "LL, " + kir_escape_str(fn_name) + ", " + src_ln + "LL);\n"))
+        elif op == "frame_leave":
+            buf_add(out_b, "    kz_kir_frame_leave();\n")
+        elif op == "fuel_tick":
+            buf_add(out_b, ("    kz_kir_fuel_tick(" + src_ln + "LL);\n"))
+        elif op == "br":
+            buf_add(out_b, ("    goto L_" + ((ts)[(opi + 1)] otherwise "b0") + ";\n"))
+        elif op == "cond_br":
+            buf_add(out_b, ("    if (kz_kir_truthy(" + kenc_ssa_c(((ts)[(opi + 1)] otherwise "%v0")) + ")) goto L_" + ((ts)[(opi + 2)] otherwise "b0") + "; else goto L_" + ((ts)[(opi + 3)] otherwise "b0") + ";\n"))
+        elif op == "switch":
+            let sv = kenc_ssa_c(((ts)[(opi + 1)] otherwise "%v0"))
+            let si = opi + 2
+            while si < len(ts) bounded 128:
+                let spec = ((ts)[si] otherwise "")
+                let cv = ""
+                let tgt = ""
+                let seen_c = 0
+                let k = 0
+                while k < len(spec) bounded 64:
+                    let sc = ((spec)[k] otherwise "")
+                    if seen_c == 1:
+                        tgt += sc
+                    elif sc == ":":
+                        seen_c = 1
+                    else:
+                        cv += sc
+                    k += 1
+                buf_add(out_b, ("    if (kz_kir_truthy(kz_kir_eq(" + sv + ", kz_kir_i64(" + cv + "LL)))) goto L_" + tgt + ";\n"))
+                si += 1
+            buf_add(out_b, "    return kz_kir_unit();\n")
+        elif op == "ret":
+            buf_add(out_b, ("    return " + kenc_ssa_c(((ts)[(opi + 1)] otherwise "%v0")) + ";\n"))
+        elif op == "trap":
+            buf_add(out_b, ("    kz_kir_trap(" + kir_escape_str(((ts)[(opi + 1)] otherwise "Fatal")) + ", " + kir_escape_str(((ts)[(opi + 2)] otherwise "E_KAZE_TRAP")) + ", " + src_ln + "LL);\n"))
+            buf_add(out_b, "    return kz_kir_unit();\n")
+        elif op == "call_cap":
+            let fam = ((ts)[(opi + 1)] otherwise "")
+            let verb = ((ts)[(opi + 2)] otherwise "")
+            let eff = ((ts)[(opi + 3)] otherwise "NonIdempotentWrite")
+            let nargs = len(ts) - (opi + 4)
+            if nargs <= 0:
+                buf_add(out_b, ("    " + assign + "kz_kir_call_cap(" + kir_escape_str(fam) + ", " + kir_escape_str(verb) + ", " + kir_escape_str(eff) + ", 0, NULL);\n"))
+            else:
+                let args_c = ""
+                let ai = opi + 4
+                while ai < len(ts) bounded 256:
+                    if args_c != "":
+                        args_c += ", "
+                    args_c += kenc_arg_expr(((ts)[ai] otherwise "%v0"))
+                    ai += 1
+                buf_add(out_b, ("    { KzKirVal _ka[] = { " + args_c + " }; " + assign + "kz_kir_call_cap(" + kir_escape_str(fam) + ", " + kir_escape_str(verb) + ", " + kir_escape_str(eff) + ", " + kir_num_text(nargs) + ", _ka); }\n"))
+        elif op == "call":
+            let callee = ((ts)[(opi + 1)] otherwise "")
+            if callee == "__kz_store":
+                buf_add(out_b, ("    kz_kir_store(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ");\n"))
+            elif callee == "__kz_load":
+                buf_add(out_b, ("    " + assign + "kz_kir_load(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ");\n"))
+            elif callee == "__kz_field_get":
+                buf_add(out_b, ("    " + assign + "kz_kir_field_get(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + ((ts)[(opi + 3)] otherwise "\"\"") + ");\n"))
+            elif callee == "__kz_add":
+                buf_add(out_b, ("    " + assign + "kz_kir_add(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ", " + src_ln + "LL);\n"))
+            elif callee == "__kz_sub":
+                buf_add(out_b, ("    " + assign + "kz_kir_sub(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ", " + src_ln + "LL);\n"))
+            elif callee == "__kz_mul":
+                buf_add(out_b, ("    " + assign + "kz_kir_mul(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ", " + src_ln + "LL);\n"))
+            elif callee == "__kz_div":
+                buf_add(out_b, ("    " + assign + "kz_kir_div(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ", " + src_ln + "LL);\n"))
+            elif callee == "__kz_mod":
+                buf_add(out_b, ("    " + assign + "kz_kir_mod(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ", " + src_ln + "LL);\n"))
+            elif callee == "__kz_eq":
+                buf_add(out_b, ("    " + assign + "kz_kir_eq(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ");\n"))
+            elif callee == "__kz_ne":
+                buf_add(out_b, ("    " + assign + "kz_kir_ne(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ");\n"))
+            elif callee == "__kz_lt":
+                buf_add(out_b, ("    " + assign + "kz_kir_lt(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ");\n"))
+            elif callee == "__kz_le":
+                buf_add(out_b, ("    " + assign + "kz_kir_le(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ");\n"))
+            elif callee == "__kz_gt":
+                buf_add(out_b, ("    " + assign + "kz_kir_gt(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ");\n"))
+            elif callee == "__kz_ge":
+                buf_add(out_b, ("    " + assign + "kz_kir_ge(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ");\n"))
+            elif callee == "__kz_and":
+                buf_add(out_b, ("    " + assign + "kz_kir_and(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ");\n"))
+            elif callee == "__kz_or":
+                buf_add(out_b, ("    " + assign + "kz_kir_or(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ");\n"))
+            elif (callee == "__kz_not") or (callee == "not"):
+                buf_add(out_b, ("    " + assign + "kz_kir_not(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ");\n"))
+            elif callee == "__kz_is_truthy":
+                buf_add(out_b, ("    " + assign + "kz_kir_is_truthy(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ");\n"))
+            elif (callee == "__kz_len") or (callee == "len"):
+                buf_add(out_b, ("    " + assign + "kz_kir_len(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ");\n"))
+            elif callee == "__kz_index_get":
+                buf_add(out_b, ("    " + assign + "kz_kir_index_get(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ", " + src_ln + "LL);\n"))
+            elif callee == "__kz_iter_has_next":
+                buf_add(out_b, ("    " + assign + "kz_kir_iter_has_next(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ");\n"))
+            elif callee == "__kz_iter_next":
+                buf_add(out_b, ("    " + assign + "kz_kir_iter_next(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ");\n"))
+            elif callee == "__kz_bit_and":
+                buf_add(out_b, ("    " + assign + "kz_kir_bit_and(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ");\n"))
+            elif callee == "__kz_bit_or":
+                buf_add(out_b, ("    " + assign + "kz_kir_bit_or(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ");\n"))
+            elif callee == "__kz_bit_xor":
+                buf_add(out_b, ("    " + assign + "kz_kir_bit_xor(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ");\n"))
+            elif callee == "__kz_bit_shl":
+                buf_add(out_b, ("    " + assign + "kz_kir_bit_shl(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ");\n"))
+            elif callee == "__kz_bit_shr":
+                buf_add(out_b, ("    " + assign + "kz_kir_bit_shr(" + kenc_arg_expr(((ts)[(opi + 2)] otherwise "%v0")) + ", " + kenc_arg_expr(((ts)[(opi + 3)] otherwise "%v0")) + ");\n"))
+            elif kir_list_contains(user_funcs, callee) == 1:
+                let uargs = ""
+                let ai = opi + 2
+                while ai < len(ts) bounded 256:
+                    if uargs != "":
+                        uargs += ", "
+                    uargs += kenc_arg_expr(((ts)[ai] otherwise "%v0"))
+                    ai += 1
+                buf_add(out_b, ("    " + assign + kenc_fn_c(callee) + "(" + uargs + ");\n"))
+            else:
+                let nargs = len(ts) - (opi + 2)
+                if nargs <= 0:
+                    buf_add(out_b, ("    " + assign + "kz_kir_builtin(" + kir_escape_str(callee) + ", 0, NULL);\n"))
+                else:
+                    let bargs = ""
+                    let ai = opi + 2
+                    while ai < len(ts) bounded 256:
+                        if bargs != "":
+                            bargs += ", "
+                        bargs += kenc_arg_expr(((ts)[ai] otherwise "%v0"))
+                        ai += 1
+                    buf_add(out_b, ("    { KzKirVal _ba[] = { " + bargs + " }; " + assign + "kz_kir_builtin(" + kir_escape_str(callee) + ", " + kir_num_text(nargs) + ", _ba); }\n"))
+        elif (op == "par_for") or (op == "par_map") or (op == "par_filter"):
+            if lhs != "":
+                buf_add(out_b, ("    " + assign + "kz_kir_vec_new(0);\n"))
+    buf_add(out_b, "}\n\n")
+    return buf_text(out_b)
+
+action kenc_func_param_specs(lines: list, want_fn: text) -> list:
+    let out = []
+    for ln in lines:
+        let ts = kenc_toks(ln)
+        if (len(ts) >= 2) and (((ts)[0] otherwise "") == "func") and (((ts)[1] otherwise "") == want_fn):
+            for tok in ts:
+                if kir_str_prefix(tok, "params=") == 1:
+                    let raw = ""
+                    let i = 7
+                    while i < len(tok) bounded 1024:
+                        raw += ((tok)[i] otherwise "")
+                        i += 1
+                    let cur = ""
+                    let j = 0
+                    while j < len(raw) bounded 1024:
+                        let c = ((raw)[j] otherwise "")
+                        if c == ",":
+                            if cur != "":
+                                out += [cur]
+                                cur = ""
+                        else:
+                            cur += c
+                        j += 1
+                    if cur != "":
+                        out += [cur]
+    return out
+
+action kenc_split_colon(spec: text) -> list:
+    let a = ""
+    let b = ""
+    let seen = 0
+    let i = 0
+    while i < len(spec) bounded 128:
+        let c = ((spec)[i] otherwise "")
+        if seen == 1:
+            b += c
+        elif c == ":":
+            seen = 1
+        else:
+            a += c
+        i += 1
+    return [a, b]
+
+action kir_to_c99_emit(kir_src: text, with_main: num) -> text:
+    let lines = kenc_split_lines(kir_src)
+    let user_funcs = kenc_user_funcs(lines)
+    let pcounts = kenc_func_param_counts(lines)
+    let out_b = buf_new()
+    buf_add(out_b, "/* Generated by Kaze Plan 35 U2 (compiler/kir_to_c99.kaze) */\n")
+    buf_add(out_b, "#include \"kaze_kir_rt.h\"\n")
+    buf_add(out_b, "#ifdef KAZE_KIR_HAVE_EXT\n#include \"kaze_kir_ext.h\"\n#endif\n")
+    buf_add(out_b, "#ifdef KAZE_KIR_HAVE_ML\n#include \"kaze_kir_ml.h\"\n#endif\n")
+    buf_add(out_b, "#ifdef KAZE_KIR_HAVE_HTTP\n#include \"kaze_kir_http.h\"\n#endif\n\n")
+    # Forward declarations
+    for row in pcounts:
+        let fnm = ((row)[0] otherwise "")
+        let np = ((row)[1] otherwise 0)
+        let ps = "void"
+        if np > 0:
+            ps = ""
+            let i = 0
+            while i < np bounded 256:
+                if i > 0:
+                    ps += ", "
+                ps += "KzKirVal"
+                i += 1
+        buf_add(out_b, ("static KzKirVal " + kenc_fn_c(fnm) + "(" + ps + ");\n"))
+    buf_add(out_b, "\n")
+    # Function bodies
+    let in_fn = 0
+    let cur_fn = ""
+    let flines = vbuf_new()
+    for ln in lines:
+        let ts = kenc_toks(ln)
+        if len(ts) == 0:
+            continue
+        let t0 = ((ts)[0] otherwise "")
+        if t0 == "func":
+            in_fn = 1
+            cur_fn = ((ts)[1] otherwise "anon")
+            vbuf_clear(flines)
+        elif t0 == "endfunc":
+            buf_add(out_b, kenc_c_emit_func(cur_fn, vbuf_list(flines), user_funcs))
+            in_fn = 0
+            cur_fn = ""
+            vbuf_clear(flines)
+        elif in_fn == 1:
+            vbuf_add(flines, ln)
+    if with_main == 1:
+        # Entry selection: main() if present, else the sole function (single_entry), else no_main
+        let entry_fn = ""
+        if kir_list_contains(user_funcs, "main") == 1:
+            entry_fn = "main"
+        elif len(user_funcs) == 1:
+            entry_fn = ((user_funcs)[0] otherwise "")
+        buf_add(out_b, "int main(int argc, char **argv)\n{\n")
+        buf_add(out_b, "    kz_kir_rt_init();\n")
+        buf_add(out_b, "    kz_kir_rt_set_args(argc, argv);\n")
+        buf_add(out_b, "#ifdef KAZE_KIR_HAVE_EXT\n    kz_kir_ext_register();\n#endif\n")
+        buf_add(out_b, "#ifdef KAZE_KIR_HAVE_ML\n    kz_kir_ml_register();\n#endif\n")
+        buf_add(out_b, "#ifdef KAZE_KIR_HAVE_HTTP\n    kz_kir_http_register();\n#endif\n")
+        if entry_fn != "":
+            let pspecs = kenc_func_param_specs(lines, entry_fn)
+            let call_args = ""
+            let pi = 0
+            for ps in pspecs:
+                let sp = kenc_split_colon(ps)
+                let pn = ((sp)[0] otherwise "arg")
+                let pt = ((sp)[1] otherwise "val")
+                if pi > 0:
+                    call_args += ", "
+                call_args += ("kz_kir_param(" + kir_escape_str(entry_fn) + ", " + kir_escape_str(pn) + ", " + kir_escape_str(pt) + ", " + kir_num_text(pi) + ")")
+                pi += 1
+            buf_add(out_b, ("    KzKirVal r = " + kenc_fn_c(entry_fn) + "(" + call_args + ");\n"))
+            buf_add(out_b, "    return kz_kir_entry_finish(r);\n")
+        else:
+            buf_add(out_b, "    return kz_kir_no_main();\n")
+        buf_add(out_b, "}\n")
+    return buf_text(out_b)
+
+action kir_to_c99_text(kir_src: text) -> text:
+    return kir_to_c99_emit(kir_src, 1)
+
+action kir_to_c99_lib_text(kir_src: text) -> text:
+    return kir_to_c99_emit(kir_src, 0)

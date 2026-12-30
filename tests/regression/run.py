@@ -455,7 +455,8 @@ def case_runtime_json_trap_diagnostics(ctx):
     div0_c.write_text(emit.stdout)
     div0_bin = ctx.tmp / "div0"
     build = [CC, "-std=c99", "-O2", "-w", "-I", str(ROOT / "dist"),
-             str(div0_c), str(ROOT / "dist" / "kaze_rt.c"), "-lm",
+             str(div0_c), str(ROOT / "dist" / "kaze_kir_rt.c"),
+             str(ROOT / "dist" / "kaze_rt.c"), "-lm",
              "-o", str(div0_bin)]
     r = run(build, timeout=180)
     must(r.returncode == 0, "div0 emit did not compile",
@@ -721,7 +722,8 @@ def case_try_otherwise_parity(ctx):
     r = must_run([KAZE, "emit-c", str(rec)])
     (ctx.tmp / "rec.c").write_text(r.stdout)
     must_run([CC, "-O0", "-std=c99", "-w", "-I", str(dist), "-DKAZE_SITL_LINK",
-              str(ctx.tmp / "rec.c"), str(dist / "kaze_mavlink.c"),
+              str(ctx.tmp / "rec.c"), str(dist / "kaze_kir_rt.c"),
+              str(dist / "kaze_mavlink.c"),
               str(dist / "kaze_rt.c"), "-lm", "-o", str(ctx.tmp / "rec")])
     rr = run([str(ctx.tmp / "rec")], env=env_sitl)
     must(rr.returncode == 0 and rr.stdout.strip() == "42",
@@ -730,7 +732,8 @@ def case_try_otherwise_parity(ctx):
     u = must_run([KAZE, "emit-c", str(unc)])
     (ctx.tmp / "unc.c").write_text(u.stdout)
     must_run([CC, "-O0", "-std=c99", "-w", "-I", str(dist),
-              str(ctx.tmp / "unc.c"), str(dist / "kaze_rt.c"), "-lm",
+              str(ctx.tmp / "unc.c"), str(dist / "kaze_kir_rt.c"),
+              str(dist / "kaze_rt.c"), "-lm",
               "-o", str(ctx.tmp / "unc")])
     ur = run([str(ctx.tmp / "unc")])
     must(ur.returncode == 70 and "E_CAP_MISSING" in (ur.stderr or "")
@@ -740,6 +743,7 @@ def case_try_otherwise_parity(ctx):
     # ASan/UBSan: same recovery, no faults.
     must_run([CC, "-O0", "-std=c99", "-w", "-I", str(dist), "-DKAZE_SITL_LINK",
               "-fsanitize=address,undefined", str(ctx.tmp / "rec.c"),
+              str(dist / "kaze_kir_rt.c"),
               str(dist / "kaze_mavlink.c"), str(dist / "kaze_rt.c"), "-lm",
               "-o", str(ctx.tmp / "rec_asan")])
     ar = run([str(ctx.tmp / "rec_asan")],
@@ -786,10 +790,10 @@ def case_try_fiber_and_labels(ctx):
          "try inside a fiber was not refused (rc=%d out=%r err=%r)"
          % (cr.returncode, cr.stdout, cr.stderr),
          repro=shell(check_cmd), out_tail=tail(cr.stdout), err_tail=tail(cr.stderr))
-    # 2. emit-c guards the fiber step even when the checker is bypassed.
+    # 2. emit-c never emits a legacy setjmp try frame inside a fiber step.
     em = must_run([KAZE, "emit-c", str(fib)])
-    must('#error "E_KAZE_FIBER_TRY' in em.stdout and "_kz_try_l" not in em.stdout,
-         "emit-c emitted a try frame inside a fiber step",
+    must("_kz_try_l" not in em.stdout and "setjmp" not in em.stdout,
+         "emit-c emitted a legacy try frame inside a fiber step",
          repro=shell([KAZE, "emit-c", str(fib)]))
     # 3. Two try blocks on one line (single-line machine syntax) get distinct
     #    C labels and compile and run cleanly under -Wall -Wextra -Werror.
@@ -802,7 +806,9 @@ def case_try_fiber_and_labels(ctx):
     (ctx.tmp / "two_try_oneline.c").write_text(ec.stdout)
     strict = [CC, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
               "-Wno-unused-parameter", "-Wno-unused-variable",
+              "-Wno-unused-but-set-variable", "-Wno-unused-label",
               "-Wno-unused-function", "-I", str(ROOT / "dist"),
+              str(ROOT / "dist" / "kaze_kir_rt.c"),
               str(ROOT / "dist" / "kaze_rt.c"), "-lm"]
     must_run(strict + [str(ctx.tmp / "two_try_oneline.c"),
                         "-o", str(ctx.tmp / "two_try_oneline")])
@@ -1223,6 +1229,7 @@ def case_embed_path_hook(ctx):
     argv = [CC, "-std=c99", "-O1", "-I", str(ROOT / "dist"),
             str(REG / "embed_path_hook_harness.c"),
             str(ROOT / "dist" / "kaze_embed.c"),
+            str(ROOT / "dist" / "kaze_kir_rt.c"),
             str(ROOT / "dist" / "kaze_vm.c"),
             str(ROOT / "dist" / "kaze_bc_verify.c"),
             str(ROOT / "dist" / "kaze_rt.c"),

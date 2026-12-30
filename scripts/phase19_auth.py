@@ -66,7 +66,7 @@ def build(work: pathlib.Path) -> pathlib.Path:
     cc_extra = os.environ.get("CFLAGS", "").split()
     cc = subprocess.run([cc_name, "-std=c99", "-O2", "-I", str(DIST), "-DKAZE_SWARM_LINK"]
                         + cc_extra +
-                        [str(cfile), str(DIST / "kaze_rt.c"), "-lm", "-o", str(binary)],
+                        [str(cfile), str(DIST / "kaze_kir_rt.c"), str(DIST / "kaze_rt.c"), "-lm", "-o", str(binary)],
                         capture_output=True)
     if cc.returncode != 0:
         raise SystemExit("cc failed: " + cc.stderr.decode())

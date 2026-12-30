@@ -14,7 +14,8 @@ use "./ast.kaze"
 use "./lexer.kaze"
 use "./parser.kaze"
 use "./checker.kaze"
-use "./codegen.kaze"
+use "./kir.kaze"
+use "./kir_to_c99.kaze"
 action core_mode(word: text) -> text:
     if (word == "--check") or (word == "check"):
         return "check"
@@ -39,7 +40,7 @@ action core_main(mode, src):
     if selected == "emit-c":
         let tokens = tokenize(src)
         let program = parse_program(tokens)
-        return emit_c_program(program)
+        return kir_to_c99_text(kir_render_phase(program))
     return "core: usage: <binary> check|emit-c <file>"
 
 action main(mode, src):

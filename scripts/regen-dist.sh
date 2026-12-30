@@ -10,7 +10,7 @@ set -u
 cd "$(dirname "$0")/.." || exit 2
 ROOT=$(pwd)
 CC=${CC:-cc}
-WARN_B="-Wall -Wextra -Werror=incompatible-pointer-types -Werror=int-conversion -Werror=implicit-function-declaration -Werror=tautological-compare -Wno-unused-parameter -Wno-unused-variable -Wno-unused-function"
+WARN_B="-Wall -Wextra -Werror=incompatible-pointer-types -Werror=int-conversion -Werror=implicit-function-declaration -Werror=tautological-compare -Wno-unused-parameter -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-function -Wno-unused-label"
 OUT="$ROOT/dist/kaze.c"
 BOOT="$ROOT/bin/kaze-bootstrap"
 
@@ -27,7 +27,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-if ! "$CC" -O2 $WARN_B -I "$ROOT/dist" "$OUT" "$ROOT/dist/kaze_rt.c" -lm -o "$BOOT"; then
+if ! "$CC" -std=c99 -O2 $WARN_B -DKAZE_KIR_COMPILER_MAIN -I "$ROOT/dist" "$OUT" "$ROOT/dist/kaze_kir_rt.c" "$ROOT/dist/kaze_rt.c" -lm -o "$BOOT"; then
     echo "regen-dist: the C in dist/ does not build" >&2
     exit 1
 fi
@@ -54,7 +54,7 @@ if [ "$((new_bytes * 2))" -lt "$old_bytes" ]; then
 fi
 # Never install a bootstrap that does not compile: a poisoned dist/kaze.c has to be
 # recovered with git, and that happened twice. The candidate is linked first.
-if ! "$CC" -x c -O1 $WARN_B -I "$ROOT/dist" "$NEW" "$ROOT/dist/kaze_rt.c" -lm -o "$NEW.bin" 2>"$NEW.err"; then
+if ! "$CC" -x c -std=c99 -O1 $WARN_B -DKAZE_KIR_COMPILER_MAIN -I "$ROOT/dist" "$NEW" "$ROOT/dist/kaze_kir_rt.c" "$ROOT/dist/kaze_rt.c" -lm -o "$NEW.bin" 2>"$NEW.err"; then
     echo "regen-dist: the emitted C does not build; dist/kaze.c left untouched" >&2
     head -5 "$NEW.err" >&2
     rm -f "$NEW" "$NEW.err"

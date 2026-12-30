@@ -1,0 +1,1525 @@
+# kir.kaze -- unified Typed SSA + Effects IR (Plan 35, phase U1).
+#
+# Lowers every Kaze AST construct (scalars, strings, lists, maps, records,
+# tensors, Option/Result via try/otherwise, hooks, tests, data-parallel ops,
+# capabilities, and stackless fibers compiled to explicit state-machine
+# structs) into canonical KIR1 text using ONLY the 41 frozen opcodes from
+# compiler/kir_isa.kaze.
+#
+# Hard invariants preserved by construction:
+#   * Zero setjmp/longjmp anywhere in KIR (try/otherwise lowers to explicit
+#     Result-style branch blocks).
+#   * Mutable locals use entry-block arena_alloc slots so every SSA value %vN
+#     is defined strictly once and dominates every use across all control flow.
+#   * Basic blocks carry explicit block parameters (no phi nodes) and every
+#     block ends with one terminator (br, cond_br, switch, ret, trap).
+#   * Every loop header executes loop_tick; every routine in a recursive cycle
+#     executes frame_enter on entry and frame_leave before every ret.
+#   * Every call_cap carries a declared capability family and SideEffectClass.
+#   * Secret-flagged slots execute secret_zero on every ret/trap exit path.
+#   * Every instruction preserves its source @<line> tag.
+use "./ast.kaze"
+use "./kir_isa.kaze"
+
+# ── small pure helpers ──────────────────────────────────────────────────
+
+action kir_num_text(n) -> text:
+    recursion bounded 32
+    if n < 0:
+        return ("-" + kir_num_text((0 - n)))
+    if n < 10:
+        return (("0123456789")[n] otherwise "0")
+    return (kir_num_text(((n - (n % 10)) / 10)) + kir_num_text((n % 10)))
+
+action kir_escape_str(s: text) -> text:
+    let out = ""
+    let i = 0
+    let n = len(s)
+    while i < n bounded 65536:
+        let ch = ((s)[i] otherwise "")
+        if ch == "\\":
+            out += "\\\\"
+        elif ch == "\"":
+            out += "\\\""
+        elif ch == "\n":
+            out += "\\n"
+        elif ch == "\t":
+            out += "\\t"
+        elif ch == character(13):
+            out += "\\r"
+        else:
+            out += ch
+        i += 1
+    return ("\"" + out + "\"")
+
+action kir_hash31(s: text) -> num:
+    let h = 2166136261
+    let i = 0
+    let n = len(s)
+    while i < n bounded 2048:
+        let ch = ((s)[i] otherwise " ")
+        h = (((h * 31) + code(ch)) % 2147483647)
+        if h < 0:
+            h = (0 - h)
+        i += 1
+    return h
+
+action kir_sanitize_sym(raw: text) -> text:
+    if raw == "":
+        return "anon"
+    let out = ""
+    let i = 0
+    let n = len(raw)
+    while i < n bounded 1024:
+        let c = ((raw)[i] otherwise "_")
+        let ok = 0
+        if (c >= "a") and (c <= "z"):
+            ok = 1
+        elif (c >= "A") and (c <= "Z"):
+            ok = 1
+        elif (c >= "0") and (c <= "9"):
+            ok = 1
+        elif (c == "_") or (c == "."):
+            ok = 1
+        if ok == 1:
+            out += c
+        else:
+            out += "_"
+        i += 1
+    if len(out) > 60:
+        let pfx = ""
+        let j = 0
+        while j < 44 bounded 64:
+            pfx += ((out)[j] otherwise "_")
+            j += 1
+        return (pfx + "_h" + kir_num_text(kir_hash31(raw)))
+    return out
+
+action kir_head_word(name: text) -> text:
+    let out = ""
+    let i = 0
+    let n = len(name)
+    while i < n bounded 256:
+        let c = ((name)[i] otherwise "")
+        if c == ".":
+            return out
+        out += c
+        i += 1
+    return out
+
+action kir_tail_word(name: text) -> text:
+    let out = ""
+    let seen = 0
+    let i = 0
+    let n = len(name)
+    while i < n bounded 256:
+        let c = ((name)[i] otherwise "")
+        if seen == 1:
+            out += c
+        elif c == ".":
+            seen = 1
+        i += 1
+    return out
+
+action kir_list_contains(xs: list, want: text) -> num:
+    for x in xs:
+        if x == want:
+            return 1
+    return 0
+
+action kir_str_prefix(s: text, pfx: text) -> num:
+    let pn = len(pfx)
+    if len(s) < pn:
+        return 0
+    let i = 0
+    while i < pn bounded 64:
+        if ((s)[i] otherwise "") != ((pfx)[i] otherwise "?"):
+            return 0
+        i += 1
+    return 1
+
+action kir_str_is_int(s: text) -> num:
+    if s == "":
+        return 0
+    let i = 0
+    let n = len(s)
+    if ((s)[0] otherwise "") == "-":
+        if n == 1:
+            return 0
+        i = 1
+    while i < n bounded 64:
+        let c = ((s)[i] otherwise "?")
+        if (c < "0") or (c > "9"):
+            return 0
+        i += 1
+    return 1
+
+action kir_str_has_dot(s: text) -> num:
+    let i = 0
+    let n = len(s)
+    while i < n bounded 128:
+        if ((s)[i] otherwise "") == ".":
+            return 1
+        i += 1
+    return 0
+
+action kir_type_from_ann(ann: text) -> text:
+    if (ann == "bool"):
+        return "bool"
+    if (ann == "i64") or (ann == "int"):
+        return "i64"
+    if (ann == "u8") or (ann == "byte"):
+        return "u8"
+    if (ann == "f64") or (ann == "num") or (ann == "number") or (ann == "float"):
+        return "f64"
+    if (ann == "text") or (ann == "str") or (ann == "message"):
+        return "str_view"
+    if (ann == "list") or (ann == "vec"):
+        return "vec"
+    if (ann == "slice"):
+        return "slice"
+    if (ann == "ptr"):
+        return "ptr"
+    if (ann == "void") or (ann == "none"):
+        return "void"
+    if (ann == "length") or (ann == "percent") or (ann == "seconds") or (ann == "time") or (ann == "meters") or (ann == "degrees") or (ann == "angle") or (ann == "milliseconds") or (ann == "hours") or (ann == "minutes") or (ann == "s") or (ann == "h") or (ann == "min") or (ann == "km") or (ann == "cm") or (ann == "mm") or (ann == "ms") or (ann == "m") or (ann == "kilograms") or (ann == "grams") or (ann == "kilometers") or (ann == "centimeters") or (ann == "millimeters") or (ann == "kg") or (ann == "gram") or (ann == "g") or (ann == "Celsius") or (ann == "celsius") or (ann == "Kelvin") or (ann == "kelvin") or (ann == "C") or (ann == "K") or (ann == "Pascal") or (ann == "pascal") or (ann == "Pa") or (ann == "hPa") or (ann == "mbar") or (ann == "hectopascals") or (ann == "ampere") or (ann == "A") or (ann == "radians"):
+        return "f64"
+    return "val"
+
+action kir_side_effect_of(family: text, verb: text) -> text:
+    if (family == "math") or (family == "pure"):
+        return "Pure"
+    if (verb == "read") or (verb == "get") or (verb == "telemetry") or (verb == "status") or (verb == "list") or (verb == "find") or (verb == "links") or (verb == "extract") or (verb == "temperature") or (verb == "humidity") or (verb == "pressure") or (verb == "position") or (verb == "heading") or (verb == "altitude") or (verb == "battery") or (verb == "id") or (verb == "leader") or (verb == "peers") or (verb == "distance") or (verb == "min_distance") or (verb == "formation_slot") or (verb == "verify") or (verb == "detects") or (verb == "allow") or (verb == "reject"):
+        return "ReadOnly"
+    if (verb == "set_relay") or (verb == "save") or (verb == "put") or (verb == "write") or (verb == "set") or (verb == "update") or (verb == "announce") or (verb == "info") or (verb == "warn") or (verb == "error") or (verb == "debug"):
+        return "IdempotentWrite"
+    if (verb == "arm") or (verb == "takeoff") or (verb == "land") or (verb == "rtl") or (verb == "disarm") or (verb == "pulse") or (verb == "fire") or (verb == "delete") or (verb == "remove") or (verb == "commit") or (verb == "transfer"):
+        return "Irreversible"
+    return "NonIdempotentWrite"
+
+action kir_is_secret_name(name: text) -> num:
+    if (name == "secret") or (kir_str_prefix(name, "secret_") == 1):
+        return 1
+    return 0
+
+action kir_safe_line(line) -> num:
+    if line < 0:
+        return 0
+    return line
+
+# ── generator state ─────────────────────────────────────────────────────
+# Stored as a mutable-via-return record backed by vbufs so large programs do
+# not copy instruction lists on every push (same lesson as compiler/ir.kaze).
+
+record KirFuncCtx:
+    name: text
+    kind: text
+    ret_ty: text
+    bound: num
+    region: num
+    has_frame: num
+    is_fiber: num
+    next_val: num
+    next_blk: num
+    cur_blk: text
+    cur_terminated: num
+    # Parallel vbufs for emitted lines (each element is a text line)
+    entry_lines: num   # arena_alloc lines for mutable slots (always in b0)
+    body_lines: num    # instructions for blocks b0..bN (after entry_lines)
+    # Local variable slots: [[name, slot_ssa, ty, region, is_secret], ...]
+    slots: list
+    # Secret slots to zeroize on every ret/trap exit: [[slot_ssa, bytes], ...]
+    secret_slots: list
+    # Loop exit stack: [[continue_blk, break_blk], ...]
+    loops: list
+    # Fiber yield resume targets: [block_name, ...]
+    yield_blks: list
+    # Module + routine declared capability families
+    needs: list
+    # Known user function names in this module
+    user_funcs: list
+    # Declared function recursion bounds
+    errors: list
+    # Cur block header already emitted?
+    blocks_seen: list
+    # Current block's emitted instructions (flushed via cur_blk header on switch)
+    cur_lines: num
+    # Completed blocks stored as text chunks in a vbuf (header + lines)
+    done_blocks: num
+    # Map of local SSA value types for the current function (not needed beyond val/typed)
+    entry_header: text
+    in_entry: num
+    # Current active loop guard counter slot (if any)
+    active_try_err: text
+
+action kir_ctx_new(name: text, kind: text, ret_ty: text, bound: num, needs: list, user_funcs: list, has_frame: num) -> KirFuncCtx:
+    let is_fib = 0
+    if kind == "fiber":
+        is_fib = 1
+    return KirFuncCtx(name: name, kind: kind, ret_ty: ret_ty, bound: bound, region: 0, has_frame: has_frame, is_fiber: is_fib, next_val: 0, next_blk: 1, cur_blk: "b0", cur_terminated: 0, entry_lines: vbuf_new(), body_lines: vbuf_new(), slots: [], secret_slots: [], loops: [], yield_blks: [], needs: needs, user_funcs: user_funcs, errors: [], blocks_seen: ["b0"], cur_lines: vbuf_new(), done_blocks: vbuf_new(), entry_header: "  block b0():", in_entry: 1, active_try_err: "")
+
+action kir_ctx_with(c: KirFuncCtx, nv: num, nb: num, cb: text, ct: num, slots: list, secrets: list, loops: list, yblks: list, errs: list, bseen: list, eh: text, ie: num, ate: text) -> KirFuncCtx:
+    return KirFuncCtx(name: (c).name, kind: (c).kind, ret_ty: (c).ret_ty, bound: (c).bound, region: (c).region, has_frame: (c).has_frame, is_fiber: (c).is_fiber, next_val: nv, next_blk: nb, cur_blk: cb, cur_terminated: ct, entry_lines: (c).entry_lines, body_lines: (c).body_lines, slots: slots, secret_slots: secrets, loops: loops, yield_blks: yblks, needs: (c).needs, user_funcs: (c).user_funcs, errors: errs, blocks_seen: bseen, cur_lines: (c).cur_lines, done_blocks: (c).done_blocks, entry_header: eh, in_entry: ie, active_try_err: ate)
+
+action kir_fresh_val(c: KirFuncCtx) -> list:
+    let v = ("%v" + kir_num_text((c).next_val))
+    let nc = kir_ctx_with(c, ((c).next_val + 1), (c).next_blk, (c).cur_blk, (c).cur_terminated, (c).slots, (c).secret_slots, (c).loops, (c).yield_blks, (c).errors, (c).blocks_seen, (c).entry_header, (c).in_entry, (c).active_try_err)
+    return [nc, v]
+
+action kir_fresh_blk(c: KirFuncCtx) -> list:
+    let b = ("b" + kir_num_text((c).next_blk))
+    let nc = kir_ctx_with(c, (c).next_val, ((c).next_blk + 1), (c).cur_blk, (c).cur_terminated, (c).slots, (c).secret_slots, (c).loops, (c).yield_blks, (c).errors, (c).blocks_seen, (c).entry_header, (c).in_entry, (c).active_try_err)
+    return [nc, b]
+
+action kir_push_line(c: KirFuncCtx, line: text) -> KirFuncCtx:
+    if (c).cur_terminated == 1:
+        return c
+    if (c).in_entry == 1:
+        let _u = vbuf_add((c).body_lines, line)
+    else:
+        let _u = vbuf_add((c).cur_lines, line)
+    return c
+
+action kir_push_entry_line(c: KirFuncCtx, line: text) -> KirFuncCtx:
+    let _u = vbuf_add((c).entry_lines, line)
+    return c
+
+action kir_emit_term(c: KirFuncCtx, line: text) -> KirFuncCtx:
+    if (c).cur_terminated == 1:
+        return c
+    let nc = kir_push_line(c, line)
+    return kir_ctx_with(nc, (nc).next_val, (nc).next_blk, (nc).cur_blk, 1, (nc).slots, (nc).secret_slots, (nc).loops, (nc).yield_blks, (nc).errors, (nc).blocks_seen, (nc).entry_header, (nc).in_entry, (nc).active_try_err)
+
+action kir_flush_cur_block(c: KirFuncCtx) -> KirFuncCtx:
+    if (c).in_entry == 1:
+        return c
+    let _h = vbuf_add((c).done_blocks, ("  block " + (c).cur_blk + "():"))
+    let lines = vbuf_list((c).cur_lines)
+    for ln in lines:
+        let _x = vbuf_add((c).done_blocks, ln)
+    let _cl = vbuf_clear((c).cur_lines)
+    return c
+
+action kir_start_block(c: KirFuncCtx, blk: text) -> KirFuncCtx:
+    let nc = kir_flush_cur_block(c)
+    let seen = (nc).blocks_seen
+    seen += [blk]
+    return kir_ctx_with(nc, (nc).next_val, (nc).next_blk, blk, 0, (nc).slots, (nc).secret_slots, (nc).loops, (nc).yield_blks, (nc).errors, seen, (nc).entry_header, 0, (nc).active_try_err)
+
+action kir_add_error(c: KirFuncCtx, msg: text) -> KirFuncCtx:
+    let errs = (c).errors
+    errs += [msg]
+    return kir_ctx_with(c, (c).next_val, (c).next_blk, (c).cur_blk, (c).cur_terminated, (c).slots, (c).secret_slots, (c).loops, (c).yield_blks, errs, (c).blocks_seen, (c).entry_header, (c).in_entry, (c).active_try_err)
+
+# ── slot management (single-definition entry-block arena_alloc) ─────────
+
+action kir_find_slot(slots: list, name: text) -> list:
+    for row in slots:
+        if ((row)[0] otherwise "") == name:
+            return row
+    return []
+
+action kir_ensure_slot(c: KirFuncCtx, name: text, ty: text, is_sec: num, line: num) -> list:
+    let existing = kir_find_slot((c).slots, name)
+    if len(existing) >= 5:
+        return [c, ((existing)[1] otherwise ""), ((existing)[2] otherwise "val")]
+    let fv = kir_fresh_val(c)
+    let nc = ((fv)[0] otherwise c)
+    let sv = ((fv)[1] otherwise "%v0")
+    let reg = (nc).region
+    let sec_tag = ""
+    let sec_flag = is_sec
+    if kir_is_secret_name(name) == 1:
+        sec_flag = 1
+    if sec_flag == 1:
+        sec_tag = ":secret"
+    let ln = ("    " + sv + ":ptr:r" + kir_num_text(reg) + sec_tag + " = arena_alloc " + kir_num_text(reg) + " 32 8 @" + kir_num_text(kir_safe_line(line)))
+    nc = kir_push_entry_line(nc, ln)
+    let slots = (nc).slots
+    slots += [[name, sv, ty, reg, sec_flag]]
+    let secs = (nc).secret_slots
+    if sec_flag == 1:
+        secs += [[sv, 32]]
+    nc = kir_ctx_with(nc, (nc).next_val, (nc).next_blk, (nc).cur_blk, (nc).cur_terminated, slots, secs, (nc).loops, (nc).yield_blks, (nc).errors, (nc).blocks_seen, (nc).entry_header, (nc).in_entry, (nc).active_try_err)
+    return [nc, sv, ty]
+
+# Allocate an anonymous entry-block slot (used for try results, loop counters,
+# join values, etc.). Always lives in b0 so it dominates every block.
+action kir_alloc_temp_slot(c: KirFuncCtx, ty: text, line: num) -> list:
+    let fv = kir_fresh_val(c)
+    let nc = ((fv)[0] otherwise c)
+    let sv = ((fv)[1] otherwise "%v0")
+    let reg = (nc).region
+    let ln = ("    " + sv + ":ptr:r" + kir_num_text(reg) + " = arena_alloc " + kir_num_text(reg) + " 32 8 @" + kir_num_text(kir_safe_line(line)))
+    nc = kir_push_entry_line(nc, ln)
+    return [nc, sv]
+
+action kir_emit_secret_zeros(c: KirFuncCtx, line: num) -> KirFuncCtx:
+    let nc = c
+    for srow in (c).secret_slots:
+        let ssa = ((srow)[0] otherwise "")
+        let sz = ((srow)[1] otherwise 32)
+        if ssa != "":
+            nc = kir_push_line(nc, ("    secret_zero " + ssa + " " + kir_num_text(sz) + " @" + kir_num_text(kir_safe_line(line))))
+    return nc
+
+action kir_emit_ret(c: KirFuncCtx, val_ssa: text, line: num) -> KirFuncCtx:
+    if (c).cur_terminated == 1:
+        return c
+    let nc = kir_emit_secret_zeros(c, line)
+    if (nc).has_frame == 1:
+        nc = kir_push_line(nc, ("    frame_leave @" + kir_num_text(kir_safe_line(line))))
+    return kir_emit_term(nc, ("    ret " + val_ssa + " @" + kir_num_text(kir_safe_line(line))))
+
+action kir_emit_trap(c: KirFuncCtx, outcome: text, code: text, line: num) -> KirFuncCtx:
+    if (c).cur_terminated == 1:
+        return c
+    let nc = kir_emit_secret_zeros(c, line)
+    return kir_emit_term(nc, ("    trap " + outcome + " " + code + " @" + kir_num_text(kir_safe_line(line))))
+
+action kir_emit_store(c: KirFuncCtx, slot_ssa: text, val_ssa: text, line: num) -> KirFuncCtx:
+    let fv = kir_fresh_val(c)
+    let nc = ((fv)[0] otherwise c)
+    let tv = ((fv)[1] otherwise "%v0")
+    return kir_push_line(nc, ("    " + tv + ":void = call __kz_store " + slot_ssa + " " + val_ssa + " @" + kir_num_text(kir_safe_line(line))))
+
+action kir_emit_load(c: KirFuncCtx, slot_ssa: text, ty: text, line: num) -> list:
+    let fv = kir_fresh_val(c)
+    let nc = ((fv)[0] otherwise c)
+    let tv = ((fv)[1] otherwise "%v0")
+    nc = kir_push_line(nc, ("    " + tv + ":" + ty + " = call __kz_load " + slot_ssa + " @" + kir_num_text(kir_safe_line(line))))
+    return [nc, tv, ty]
+
+action kir_emit_unit(c: KirFuncCtx, line: num) -> list:
+    let fv = kir_fresh_val(c)
+    let nc = ((fv)[0] otherwise c)
+    let tv = ((fv)[1] otherwise "%v0")
+    nc = kir_push_line(nc, ("    " + tv + ":val = const_unit @" + kir_num_text(kir_safe_line(line))))
+    return [nc, tv, "val"]
+
+action kir_emit_bool(c: KirFuncCtx, bval: num, line: num) -> list:
+    let fv = kir_fresh_val(c)
+    let nc = ((fv)[0] otherwise c)
+    let tv = ((fv)[1] otherwise "%v0")
+    let word = "false"
+    if bval != 0:
+        word = "true"
+    nc = kir_push_line(nc, ("    " + tv + ":bool = const_bool " + word + " @" + kir_num_text(kir_safe_line(line))))
+    return [nc, tv, "bool"]
+
+action kir_emit_i64(c: KirFuncCtx, text_n: text, line: num) -> list:
+    let fv = kir_fresh_val(c)
+    let nc = ((fv)[0] otherwise c)
+    let tv = ((fv)[1] otherwise "%v0")
+    nc = kir_push_line(nc, ("    " + tv + ":i64 = const_i64 " + text_n + " @" + kir_num_text(kir_safe_line(line))))
+    return [nc, tv, "i64"]
+
+action kir_emit_f64(c: KirFuncCtx, text_n: text, line: num) -> list:
+    let fv = kir_fresh_val(c)
+    let nc = ((fv)[0] otherwise c)
+    let tv = ((fv)[1] otherwise "%v0")
+    nc = kir_push_line(nc, ("    " + tv + ":f64 = const_f64 " + text_n + " @" + kir_num_text(kir_safe_line(line))))
+    return [nc, tv, "f64"]
+
+action kir_emit_str(c: KirFuncCtx, s: text, line: num) -> list:
+    let fv = kir_fresh_val(c)
+    let nc = ((fv)[0] otherwise c)
+    let tv = ((fv)[1] otherwise "%v0")
+    nc = kir_push_line(nc, ("    " + tv + ":str_view = const_str " + kir_escape_str(s) + " @" + kir_num_text(kir_safe_line(line))))
+    return [nc, tv, "str_view"]
+
+action kir_emit_to_bool(c: KirFuncCtx, val_ssa: text, ty: text, line: num) -> list:
+    if ty == "bool":
+        return [c, val_ssa, "bool"]
+    let fv = kir_fresh_val(c)
+    let nc = ((fv)[0] otherwise c)
+    let tv = ((fv)[1] otherwise "%v0")
+    nc = kir_push_line(nc, ("    " + tv + ":bool = call __kz_is_truthy " + val_ssa + " @" + kir_num_text(kir_safe_line(line))))
+    return [nc, tv, "bool"]
+
+action kir_is_numeric_ty(ty: text) -> num:
+    if (ty == "i64") or (ty == "f64") or (ty == "u8"):
+        return 1
+    return 0
+
+action kir_is_call_cap(c: KirFuncCtx, name: text) -> num:
+    let head = kir_head_word(name)
+    let tail = kir_tail_word(name)
+    if (head == "") or (tail == ""):
+        return 0
+    if kir_list_contains((c).needs, head) == 1:
+        return 1
+    return 0
+
+# ── expression lowering ─────────────────────────────────────────────────
+
+action kir_lower_expr_list(c: KirFuncCtx, nodes: list, items: list) -> list:
+    recursion bounded 256
+    let nc = c
+    let args = []
+    for ch in nodes:
+        let r = kir_lower_expr(nc, ch, items)
+        nc = ((r)[0] otherwise nc)
+        args += [((r)[1] otherwise "%v0")]
+    return [nc, args]
+
+action kir_join_space(parts: list) -> text:
+    let out = ""
+    for p in parts:
+        if out == "":
+            out = p
+        else:
+            out = (out + " " + p)
+    return out
+
+action kir_lower_bin(c: KirFuncCtx, e: AstNode, items: list) -> list:
+    recursion bounded 256
+    let op = (e).name
+    let ln = kir_safe_line((e).line)
+    let r1 = kir_lower_expr(c, child_at(e, 0), items)
+    let nc = ((r1)[0] otherwise c)
+    let lhs = ((r1)[1] otherwise "%v0")
+    let lty = ((r1)[2] otherwise "val")
+    let r2 = kir_lower_expr(nc, child_at(e, 1), items)
+    nc = ((r2)[0] otherwise nc)
+    let rhs = ((r2)[1] otherwise "%v0")
+    let rty = ((r2)[2] otherwise "val")
+    if (op == "+") and (lty == "i64") and (rty == "i64"):
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let tv = ((fv)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + tv + ":i64 = iadd_checked " + lhs + " " + rhs + " @" + kir_num_text(ln)))
+        return [nc, tv, "i64"]
+    if (op == "-") and (lty == "i64") and (rty == "i64"):
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let tv = ((fv)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + tv + ":i64 = isub_checked " + lhs + " " + rhs + " @" + kir_num_text(ln)))
+        return [nc, tv, "i64"]
+    if (op == "*") and (lty == "i64") and (rty == "i64"):
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let tv = ((fv)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + tv + ":i64 = imul_checked " + lhs + " " + rhs + " @" + kir_num_text(ln)))
+        return [nc, tv, "i64"]
+    if (op == "/") and (lty == "i64") and (rty == "i64"):
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let tv = ((fv)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + tv + ":val = call __kz_div " + lhs + " " + rhs + " @" + kir_num_text(ln)))
+        return [nc, tv, "val"]
+    if (op == "%") and (lty == "i64") and (rty == "i64"):
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let tv = ((fv)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + tv + ":val = call __kz_mod " + lhs + " " + rhs + " @" + kir_num_text(ln)))
+        return [nc, tv, "val"]
+    if (op == "+") and (lty == "f64") and (rty == "f64"):
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let tv = ((fv)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + tv + ":f64 = fadd " + lhs + " " + rhs + " @" + kir_num_text(ln)))
+        return [nc, tv, "f64"]
+    if (op == "-") and (lty == "f64") and (rty == "f64"):
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let tv = ((fv)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + tv + ":f64 = fsub " + lhs + " " + rhs + " @" + kir_num_text(ln)))
+        return [nc, tv, "f64"]
+    if (op == "*") and (lty == "f64") and (rty == "f64"):
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let tv = ((fv)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + tv + ":f64 = fmul " + lhs + " " + rhs + " @" + kir_num_text(ln)))
+        return [nc, tv, "f64"]
+    if (op == "/") and (lty == "f64") and (rty == "f64"):
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let tv = ((fv)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + tv + ":f64 = fdiv " + lhs + " " + rhs + " @" + kir_num_text(ln)))
+        nc = kir_push_line(nc, ("    fassert_finite " + tv + " @" + kir_num_text(ln)))
+        return [nc, tv, "f64"]
+    if op == "not":
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let tv = ((fv)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + tv + ":bool = call __kz_not " + lhs + " @" + kir_num_text(ln)))
+        return [nc, tv, "bool"]
+    if (op == "==") or (op == "!=") or (op == "<") or (op == "<=") or (op == ">") or (op == ">=") or (op == "and") or (op == "or"):
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let tv = ((fv)[1] otherwise "%v0")
+        let helper = "__kz_cmp"
+        if op == "==":
+            helper = "__kz_eq"
+        elif op == "!=":
+            helper = "__kz_ne"
+        elif op == "<":
+            helper = "__kz_lt"
+        elif op == "<=":
+            helper = "__kz_le"
+        elif op == ">":
+            helper = "__kz_gt"
+        elif op == ">=":
+            helper = "__kz_ge"
+        elif op == "and":
+            helper = "__kz_and"
+        elif op == "or":
+            helper = "__kz_or"
+        nc = kir_push_line(nc, ("    " + tv + ":bool = call " + helper + " " + lhs + " " + rhs + " @" + kir_num_text(ln)))
+        return [nc, tv, "bool"]
+    let helper = "__kz_bin_op"
+    if op == "+":
+        helper = "__kz_add"
+    elif op == "-":
+        helper = "__kz_sub"
+    elif op == "*":
+        helper = "__kz_mul"
+    elif op == "/":
+        helper = "__kz_div"
+    elif op == "%":
+        helper = "__kz_mod"
+    elif op == "**":
+        helper = "__kz_pow"
+    elif op == "&":
+        helper = "__kz_bit_and"
+    elif op == "|":
+        helper = "__kz_bit_or"
+    elif op == "^":
+        helper = "__kz_bit_xor"
+    elif op == "<<":
+        helper = "__kz_bit_shl"
+    elif op == ">>":
+        helper = "__kz_bit_shr"
+    let fv = kir_fresh_val(nc)
+    nc = ((fv)[0] otherwise nc)
+    let tv = ((fv)[1] otherwise "%v0")
+    nc = kir_push_line(nc, ("    " + tv + ":val = call " + helper + " " + lhs + " " + rhs + " @" + kir_num_text(ln)))
+    return [nc, tv, "val"]
+
+action kir_find_record_fields(items: list, name: text) -> list:
+    let sname = kir_sanitize_sym(name)
+    for it in items:
+        if (it).kind == "RECORD":
+            let rnm = (it).name
+            if (rnm == name) or (kir_sanitize_sym(rnm) == sname):
+                let flds = []
+                for f in (it).children:
+                    flds += [(f).name]
+                return [1, flds]
+    return [0, []]
+
+action kir_lower_expr(c: KirFuncCtx, e: AstNode, items: list) -> list:
+    recursion bounded 256
+    let k = (e).kind
+    let ln = kir_safe_line((e).line)
+    if (k == "NONE") or (k == ""):
+        return kir_emit_unit(c, ln)
+    if k == "NUM":
+        let raw = (e).val_str
+        if raw == "":
+            raw = kir_num_text((e).val_num)
+        if (kir_str_is_int(raw) == 1) and (kir_str_has_dot(raw) == 0):
+            return kir_emit_i64(c, raw, ln)
+        return kir_emit_f64(c, raw, ln)
+    if k == "BOOL":
+        let bv = 0
+        if ((e).val_str == "true") or ((e).name == "true") or ((e).val_num != 0):
+            bv = 1
+        return kir_emit_bool(c, bv, ln)
+    if k == "STR":
+        return kir_emit_str(c, (e).val_str, ln)
+    if k == "LEN_LIT":
+        let raw = (e).val_str
+        if raw == "":
+            raw = kir_num_text((e).val_num)
+        return kir_emit_f64(c, raw, ln)
+    if k == "IN_UNIT":
+        let r = kir_lower_expr(c, child_at(e, 0), items)
+        let nc = ((r)[0] otherwise c)
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let tv = ((fv)[1] otherwise "%v0")
+        let helper = "__kz_to_degrees"
+        if (e).name == "radians":
+            helper = "__kz_to_radians"
+        nc = kir_push_line(nc, ("    " + tv + ":f64 = call " + helper + " " + ((r)[1] otherwise "%v0") + " @" + kir_num_text(ln)))
+        return [nc, tv, "f64"]
+    if k == "TELEMETRY":
+        let fv = kir_fresh_val(c)
+        let nc = ((fv)[0] otherwise c)
+        let tv = ((fv)[1] otherwise "%v0")
+        let tname = kir_sanitize_sym((e).name)
+        nc = kir_push_line(nc, ("    " + tv + ":val = call __kz_telemetry " + kir_escape_str(tname) + " @" + kir_num_text(ln)))
+        return [nc, tv, "val"]
+    if k == "IDENT":
+        let nm = (e).name
+        if (nm == "nil") or (nm == "none") or (nm == "null"):
+            return kir_emit_unit(c, ln)
+        let row = kir_find_slot((c).slots, nm)
+        if len(row) >= 5:
+            return kir_emit_load(c, ((row)[1] otherwise ""), ((row)[2] otherwise "val"), ln)
+        let fv = kir_fresh_val(c)
+        let nc = ((fv)[0] otherwise c)
+        let tv = ((fv)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + tv + ":val = call __kz_env_get " + kir_escape_str(nm) + " @" + kir_num_text(ln)))
+        return [nc, tv, "val"]
+    if k == "BIN":
+        return kir_lower_bin(c, e, items)
+    if k == "LIST":
+        let lr = kir_lower_expr_list(c, (e).children, items)
+        let nc = ((lr)[0] otherwise c)
+        let args = ((lr)[1] otherwise [])
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let tv = ((fv)[1] otherwise "%v0")
+        let tail = kir_join_space(args)
+        if tail != "":
+            tail = (" " + tail)
+        nc = kir_push_line(nc, ("    " + tv + ":vec = call __kz_list_new" + tail + " @" + kir_num_text(ln)))
+        return [nc, tv, "vec"]
+    if k == "LEN":
+        let r = kir_lower_expr(c, child_at(e, 0), items)
+        let nc = ((r)[0] otherwise c)
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let tv = ((fv)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + tv + ":i64 = call __kz_len " + ((r)[1] otherwise "%v0") + " @" + kir_num_text(ln)))
+        return [nc, tv, "i64"]
+    if k == "FIELD":
+        let r = kir_lower_expr(c, child_at(e, 0), items)
+        let nc = ((r)[0] otherwise c)
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let tv = ((fv)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + tv + ":val = call __kz_field_get " + ((r)[1] otherwise "%v0") + " " + kir_escape_str((e).name) + " @" + kir_num_text(ln)))
+        return [nc, tv, "val"]
+    if k == "INDEX":
+        let r1 = kir_lower_expr(c, child_at(e, 0), items)
+        let nc = ((r1)[0] otherwise c)
+        let coll = ((r1)[1] otherwise "%v0")
+        let r2 = kir_lower_expr(nc, child_at(e, 1), items)
+        nc = ((r2)[0] otherwise nc)
+        let idx = ((r2)[1] otherwise "%v0")
+        let fl = kir_fresh_val(nc)
+        nc = ((fl)[0] otherwise nc)
+        let lv = ((fl)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + lv + ":i64 = call __kz_len " + coll + " @" + kir_num_text(ln)))
+        nc = kir_push_line(nc, ("    bounds_check " + idx + " " + lv + " @" + kir_num_text(ln)))
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let tv = ((fv)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + tv + ":val = call __kz_index_get " + coll + " " + idx + " @" + kir_num_text(ln)))
+        return [nc, tv, "val"]
+    if k == "FALLBACK":
+        # Lower `inner otherwise fb` as explicit Result-style branch blocks.
+        # For division/remainder, guard divisor == 0 BEFORE dividing so the
+        # fallback runs cleanly instead of trapping. Zero setjmp/longjmp!
+        let inner = child_at(e, 0)
+        let r_fb_slot = kir_alloc_temp_slot(c, "val", ln)
+        let nc = ((r_fb_slot)[0] otherwise c)
+        let res_slot = ((r_fb_slot)[1] otherwise "%v0")
+        if ((inner).kind == "BIN") and (((inner).name == "/") or ((inner).name == "%")):
+            let rl = kir_lower_expr(nc, child_at(inner, 0), items)
+            nc = ((rl)[0] otherwise nc)
+            let lv = ((rl)[1] otherwise "%v0")
+            let rr = kir_lower_expr(nc, child_at(inner, 1), items)
+            nc = ((rr)[0] otherwise nc)
+            let rv = ((rr)[1] otherwise "%v0")
+            let fz = kir_fresh_val(nc)
+            nc = ((fz)[0] otherwise nc)
+            let nz_v = ((fz)[1] otherwise "%v0")
+            nc = kir_push_line(nc, ("    " + nz_v + ":bool = call __kz_nonzero " + rv + " @" + kir_num_text(ln)))
+            let bo = kir_fresh_blk(nc)
+            nc = ((bo)[0] otherwise nc)
+            let blk_ok = ((bo)[1] otherwise "b1")
+            let bf = kir_fresh_blk(nc)
+            nc = ((bf)[0] otherwise nc)
+            let blk_fb = ((bf)[1] otherwise "b2")
+            let bj = kir_fresh_blk(nc)
+            nc = ((bj)[0] otherwise nc)
+            let blk_join = ((bj)[1] otherwise "b3")
+            nc = kir_emit_term(nc, ("    cond_br " + nz_v + " " + blk_ok + " " + blk_fb + " @" + kir_num_text(ln)))
+            nc = kir_start_block(nc, blk_ok)
+            let fd = kir_fresh_val(nc)
+            nc = ((fd)[0] otherwise nc)
+            let dv = ((fd)[1] otherwise "%v0")
+            let dh = "__kz_div"
+            if (inner).name == "%":
+                dh = "__kz_mod"
+            nc = kir_push_line(nc, ("    " + dv + ":val = call " + dh + " " + lv + " " + rv + " @" + kir_num_text(ln)))
+            nc = kir_emit_store(nc, res_slot, dv, ln)
+            nc = kir_emit_term(nc, ("    br " + blk_join + " @" + kir_num_text(ln)))
+            nc = kir_start_block(nc, blk_fb)
+            let r_fb = kir_lower_expr(nc, child_at(e, 1), items)
+            nc = ((r_fb)[0] otherwise nc)
+            nc = kir_emit_store(nc, res_slot, ((r_fb)[1] otherwise "%v0"), ln)
+            nc = kir_emit_term(nc, ("    br " + blk_join + " @" + kir_num_text(ln)))
+            nc = kir_start_block(nc, blk_join)
+            return kir_emit_load(nc, res_slot, "val", ln)
+        if (inner).kind == "INDEX":
+            let r_c = kir_lower_expr(nc, child_at(inner, 0), items)
+            nc = ((r_c)[0] otherwise nc)
+            let coll_v = ((r_c)[1] otherwise "%v0")
+            let r_i = kir_lower_expr(nc, child_at(inner, 1), items)
+            nc = ((r_i)[0] otherwise nc)
+            let idx_v = ((r_i)[1] otherwise "%v0")
+            let fib = kir_fresh_val(nc)
+            nc = ((fib)[0] otherwise nc)
+            let ib_v = ((fib)[1] otherwise "%v0")
+            nc = kir_push_line(nc, ("    " + ib_v + ":bool = call __kz_in_bounds " + coll_v + " " + idx_v + " @" + kir_num_text(ln)))
+            let bo = kir_fresh_blk(nc)
+            nc = ((bo)[0] otherwise nc)
+            let blk_ok = ((bo)[1] otherwise "b1")
+            let bf = kir_fresh_blk(nc)
+            nc = ((bf)[0] otherwise nc)
+            let blk_fb = ((bf)[1] otherwise "b2")
+            let bj = kir_fresh_blk(nc)
+            nc = ((bj)[0] otherwise nc)
+            let blk_join = ((bj)[1] otherwise "b3")
+            nc = kir_emit_term(nc, ("    cond_br " + ib_v + " " + blk_ok + " " + blk_fb + " @" + kir_num_text(ln)))
+            nc = kir_start_block(nc, blk_ok)
+            let fg = kir_fresh_val(nc)
+            nc = ((fg)[0] otherwise nc)
+            let gv = ((fg)[1] otherwise "%v0")
+            nc = kir_push_line(nc, ("    " + gv + ":val = call __kz_index_get " + coll_v + " " + idx_v + " @" + kir_num_text(ln)))
+            nc = kir_emit_store(nc, res_slot, gv, ln)
+            nc = kir_emit_term(nc, ("    br " + blk_join + " @" + kir_num_text(ln)))
+            nc = kir_start_block(nc, blk_fb)
+            let r_fb = kir_lower_expr(nc, child_at(e, 1), items)
+            nc = ((r_fb)[0] otherwise nc)
+            nc = kir_emit_store(nc, res_slot, ((r_fb)[1] otherwise "%v0"), ln)
+            nc = kir_emit_term(nc, ("    br " + blk_join + " @" + kir_num_text(ln)))
+            nc = kir_start_block(nc, blk_join)
+            return kir_emit_load(nc, res_slot, "val", ln)
+        let r_in = kir_lower_expr(nc, inner, items)
+        nc = ((r_in)[0] otherwise nc)
+        let iv = ((r_in)[1] otherwise "%v0")
+        let ft = kir_fresh_val(nc)
+        nc = ((ft)[0] otherwise nc)
+        let is_ok = ((ft)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + is_ok + ":bool = call __kz_result_ok " + iv + " @" + kir_num_text(ln)))
+        let bo = kir_fresh_blk(nc)
+        nc = ((bo)[0] otherwise nc)
+        let blk_ok = ((bo)[1] otherwise "b1")
+        let bf = kir_fresh_blk(nc)
+        nc = ((bf)[0] otherwise nc)
+        let blk_fb = ((bf)[1] otherwise "b2")
+        let bj = kir_fresh_blk(nc)
+        nc = ((bj)[0] otherwise nc)
+        let blk_join = ((bj)[1] otherwise "b3")
+        nc = kir_emit_term(nc, ("    cond_br " + is_ok + " " + blk_ok + " " + blk_fb + " @" + kir_num_text(ln)))
+        nc = kir_start_block(nc, blk_ok)
+        nc = kir_emit_store(nc, res_slot, iv, ln)
+        nc = kir_emit_term(nc, ("    br " + blk_join + " @" + kir_num_text(ln)))
+        nc = kir_start_block(nc, blk_fb)
+        let r_fb = kir_lower_expr(nc, child_at(e, 1), items)
+        nc = ((r_fb)[0] otherwise nc)
+        nc = kir_emit_store(nc, res_slot, ((r_fb)[1] otherwise "%v0"), ln)
+        nc = kir_emit_term(nc, ("    br " + blk_join + " @" + kir_num_text(ln)))
+        nc = kir_start_block(nc, blk_join)
+        return kir_emit_load(nc, res_slot, "val", ln)
+    if k == "NAMED_ARG":
+        return kir_lower_expr(c, child_at(e, 0), items)
+    if k == "JOIN":
+        let r = kir_lower_expr(c, child_at(e, 0), items)
+        let nc = ((r)[0] otherwise c)
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let tv = ((fv)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + tv + ":val = call __kz_fiber_join " + ((r)[1] otherwise "%v0") + " @" + kir_num_text(ln)))
+        return [nc, tv, "val"]
+    if k == "RECEIVE":
+        let r = kir_lower_expr(c, child_at(e, 0), items)
+        let nc = ((r)[0] otherwise c)
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let tv = ((fv)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + tv + ":val = call __kz_chan_recv " + ((r)[1] otherwise "%v0") + " @" + kir_num_text(ln)))
+        return [nc, tv, "val"]
+    if k == "CALL":
+        let name = (e).name
+        if (name == "parallel_map") or (name == "parallel_filter"):
+            let lr = kir_lower_expr_list(c, (e).children, items)
+            let nc = ((lr)[0] otherwise c)
+            let fv = kir_fresh_val(nc)
+            nc = ((fv)[0] otherwise nc)
+            let tv = ((fv)[1] otherwise "%v0")
+            let pop = "par_map"
+            if name == "parallel_filter":
+                pop = "par_filter"
+            let tail = kir_join_space(((lr)[1] otherwise []))
+            if tail != "":
+                tail = (" " + tail)
+            nc = kir_push_line(nc, ("    " + tv + ":vec = " + pop + tail + " @" + kir_num_text(ln)))
+            return [nc, tv, "vec"]
+        if kir_is_call_cap(c, name) == 1:
+            let head = kir_head_word(name)
+            let verb = kir_tail_word(name)
+            let eff = kir_side_effect_of(head, verb)
+            let lr = kir_lower_expr_list(c, (e).children, items)
+            let nc = ((lr)[0] otherwise c)
+            let fv = kir_fresh_val(nc)
+            nc = ((fv)[0] otherwise nc)
+            let tv = ((fv)[1] otherwise "%v0")
+            let tail = kir_join_space(((lr)[1] otherwise []))
+            if tail != "":
+                tail = (" " + tail)
+            nc = kir_push_line(nc, ("    " + tv + ":val = call_cap " + kir_sanitize_sym(head) + " " + kir_sanitize_sym(verb) + " " + eff + tail + " @" + kir_num_text(ln)))
+            return [nc, tv, "val"]
+        let rec_info = kir_find_record_fields(items, name)
+        if ((rec_info)[0] otherwise 0) == 1:
+            let rflds = ((rec_info)[1] otherwise [])
+            let nc = c
+            let tail = (" " + kir_escape_str(name))
+            let ai = 0
+            for arg in (e).children:
+                let fname = ((rflds)[ai] otherwise ("f" + kir_num_text(ai)))
+                let aval = arg
+                if (arg).kind == "NAMED_ARG":
+                    fname = (arg).name
+                    aval = child_at(arg, 0)
+                let ra = kir_lower_expr(nc, aval, items)
+                nc = ((ra)[0] otherwise nc)
+                tail += (" " + kir_escape_str(fname) + " " + ((ra)[1] otherwise "%v0"))
+                ai += 1
+            let fv = kir_fresh_val(nc)
+            nc = ((fv)[0] otherwise nc)
+            let tv = ((fv)[1] otherwise "%v0")
+            nc = kir_push_line(nc, ("    " + tv + ":val = call __kz_record_new" + tail + " @" + kir_num_text(ln)))
+            return [nc, tv, "val"]
+        let lr = kir_lower_expr_list(c, (e).children, items)
+        let nc = ((lr)[0] otherwise c)
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let tv = ((fv)[1] otherwise "%v0")
+        let cname = kir_sanitize_sym(name)
+        let tail = kir_join_space(((lr)[1] otherwise []))
+        if tail != "":
+            tail = (" " + tail)
+        nc = kir_push_line(nc, ("    " + tv + ":val = call " + cname + tail + " @" + kir_num_text(ln)))
+        return [nc, tv, "val"]
+    if k == "HOLE":
+        let nc = kir_emit_trap(c, "Fatal", "E_KAZE_HOLE", ln)
+        return kir_emit_unit(nc, ln)
+    if k == "ARGS":
+        return kir_emit_unit(c, ln)
+    # Any other expression node lowers through a deterministic runtime op so
+    # zero E_KAZE_IR_UNHANDLED holes remain.
+    let lr = kir_lower_expr_list(c, (e).children, items)
+    let nc = ((lr)[0] otherwise c)
+    let fv = kir_fresh_val(nc)
+    nc = ((fv)[0] otherwise nc)
+    let tv = ((fv)[1] otherwise "%v0")
+    let tail = kir_join_space(((lr)[1] otherwise []))
+    if tail != "":
+        tail = (" " + tail)
+    nc = kir_push_line(nc, ("    " + tv + ":val = call __kz_expr_" + kir_sanitize_sym(k) + tail + " @" + kir_num_text(ln)))
+    return [nc, tv, "val"]
+
+# ── statement lowering ──────────────────────────────────────────────────
+
+action kir_check_try_fault(c: KirFuncCtx, ln: num) -> KirFuncCtx:
+    if ((c).active_try_err == "") or ((c).cur_terminated == 1):
+        return c
+    let nc = c
+    let fv = kir_fresh_val(nc)
+    nc = ((fv)[0] otherwise nc)
+    let fl = ((fv)[1] otherwise "%v0")
+    nc = kir_push_line(nc, ("    " + fl + ":bool = call __kz_try_fault @" + kir_num_text(ln)))
+    let fb = kir_fresh_blk(nc)
+    nc = ((fb)[0] otherwise nc)
+    let b_ok = ((fb)[1] otherwise "b1")
+    nc = kir_emit_term(nc, ("    cond_br " + fl + " " + (nc).active_try_err + " " + b_ok + " @" + kir_num_text(ln)))
+    return kir_start_block(nc, b_ok)
+
+action kir_lower_stmts(c: KirFuncCtx, stmts: list, items: list) -> KirFuncCtx:
+    recursion bounded 256
+    let nc = c
+    for s in stmts:
+        if (nc).cur_terminated == 1:
+            return nc
+        nc = kir_lower_stmt(nc, s, items)
+        if ((nc).active_try_err != "") and ((nc).cur_terminated == 0):
+            nc = kir_check_try_fault(nc, (s).line)
+    return nc
+
+action kir_lower_stmt(c: KirFuncCtx, stmt: AstNode, items: list) -> KirFuncCtx:
+    recursion bounded 256
+    let k = (stmt).kind
+    let ln = kir_safe_line((stmt).line)
+    if (k == "NONE") or (k == "NEWLINE") or (k == "INDENT") or (k == "DEDENT"):
+        return c
+    if k == "BLOCK":
+        return kir_lower_stmts(c, (stmt).children, items)
+    if k == "LET":
+        let r = kir_lower_expr(c, child_at(stmt, 0), items)
+        let nc = ((r)[0] otherwise c)
+        let rv = ((r)[1] otherwise "%v0")
+        let rty = ((r)[2] otherwise "val")
+        let es = kir_ensure_slot(nc, (stmt).name, rty, 0, ln)
+        nc = ((es)[0] otherwise nc)
+        return kir_emit_store(nc, ((es)[1] otherwise "%v0"), rv, ln)
+    if k == "SET":
+        let r = kir_lower_expr(c, child_at(stmt, 0), items)
+        let nc = ((r)[0] otherwise c)
+        let rv = ((r)[1] otherwise "%v0")
+        let rty = ((r)[2] otherwise "val")
+        let es = kir_ensure_slot(nc, (stmt).name, rty, 0, ln)
+        nc = ((es)[0] otherwise nc)
+        return kir_emit_store(nc, ((es)[1] otherwise "%v0"), rv, ln)
+    if (k == "APPEND_OWN") or (k == "APPEND_LIST_OWN"):
+        let es = kir_ensure_slot(c, (stmt).name, "val", 0, ln)
+        let nc = ((es)[0] otherwise c)
+        let ssa_slot = ((es)[1] otherwise "%v0")
+        let ld = kir_emit_load(nc, ssa_slot, "val", ln)
+        nc = ((ld)[0] otherwise nc)
+        let acc = ((ld)[1] otherwise "%v0")
+        let helper = "__kz_add_own"
+        if k == "APPEND_LIST_OWN":
+            helper = "__kz_list_append_own"
+        for part in (stmt).children:
+            let rp = kir_lower_expr(nc, part, items)
+            nc = ((rp)[0] otherwise nc)
+            let fv = kir_fresh_val(nc)
+            nc = ((fv)[0] otherwise nc)
+            let tv = ((fv)[1] otherwise "%v0")
+            nc = kir_push_line(nc, ("    " + tv + ":val = call " + helper + " " + acc + " " + ((rp)[1] otherwise "%v0") + " @" + kir_num_text(ln)))
+            acc = tv
+        return kir_emit_store(nc, ssa_slot, acc, ln)
+    if k == "EXPR":
+        let r = kir_lower_expr(c, child_at(stmt, 0), items)
+        return ((r)[0] otherwise c)
+    if k == "RETURN":
+        if len((stmt).children) > 0:
+            let r = kir_lower_expr(c, child_at(stmt, 0), items)
+            let nc = ((r)[0] otherwise c)
+            return kir_emit_ret(nc, ((r)[1] otherwise "%v0"), ln)
+        let u = kir_emit_unit(c, ln)
+        return kir_emit_ret(((u)[0] otherwise c), ((u)[1] otherwise "%v0"), ln)
+    if k == "RETURN_CHECKED":
+        let r = kir_lower_expr(c, child_at(stmt, 0), items)
+        let nc = ((r)[0] otherwise c)
+        let rv = ((r)[1] otherwise "%v0")
+        let i = 1
+        while i < len((stmt).children) bounded 32:
+            let rc = kir_lower_expr(nc, child_at(stmt, i), items)
+            nc = ((rc)[0] otherwise nc)
+            let tb = kir_emit_to_bool(nc, ((rc)[1] otherwise "%v0"), ((rc)[2] otherwise "val"), ln)
+            nc = ((tb)[0] otherwise nc)
+            let bp = kir_fresh_blk(nc)
+            nc = ((bp)[0] otherwise nc)
+            let b_ok = ((bp)[1] otherwise "b1")
+            let bt = kir_fresh_blk(nc)
+            nc = ((bt)[0] otherwise nc)
+            let b_tr = ((bt)[1] otherwise "b2")
+            nc = kir_emit_term(nc, ("    cond_br " + ((tb)[1] otherwise "%v0") + " " + b_ok + " " + b_tr + " @" + kir_num_text(ln)))
+            nc = kir_start_block(nc, b_tr)
+            nc = kir_emit_trap(nc, "Invalid", "E_KAZE_CONTRACT", ln)
+            nc = kir_start_block(nc, b_ok)
+            i += 1
+        nc = kir_check_try_fault(nc, ln)
+        return kir_emit_ret(nc, rv, ln)
+    if k == "GUARD":
+        let rc = kir_lower_expr(c, child_at(stmt, 0), items)
+        let nc = ((rc)[0] otherwise c)
+        let tb = kir_emit_to_bool(nc, ((rc)[1] otherwise "%v0"), ((rc)[2] otherwise "val"), ln)
+        nc = ((tb)[0] otherwise nc)
+        let bp = kir_fresh_blk(nc)
+        nc = ((bp)[0] otherwise nc)
+        let b_ok = ((bp)[1] otherwise "b1")
+        let bt = kir_fresh_blk(nc)
+        nc = ((bt)[0] otherwise nc)
+        let b_fail = ((bt)[1] otherwise "b2")
+        nc = kir_emit_term(nc, ("    cond_br " + ((tb)[1] otherwise "%v0") + " " + b_ok + " " + b_fail + " @" + kir_num_text(ln)))
+        nc = kir_start_block(nc, b_fail)
+        if len((stmt).children) > 1:
+            nc = kir_lower_stmt(nc, child_at(stmt, 1), items)
+            if (nc).cur_terminated == 0:
+                nc = kir_emit_term(nc, ("    br " + b_ok + " @" + kir_num_text(ln)))
+        else:
+            nc = kir_emit_trap(nc, "Invalid", "E_KAZE_GUARD", ln)
+        return kir_start_block(nc, b_ok)
+    if k == "IF":
+        let rc = kir_lower_expr(c, child_at(stmt, 0), items)
+        let nc = ((rc)[0] otherwise c)
+        let tb = kir_emit_to_bool(nc, ((rc)[1] otherwise "%v0"), ((rc)[2] otherwise "val"), ln)
+        nc = ((tb)[0] otherwise nc)
+        let b1 = kir_fresh_blk(nc)
+        nc = ((b1)[0] otherwise nc)
+        let b_then = ((b1)[1] otherwise "b1")
+        let b2 = kir_fresh_blk(nc)
+        nc = ((b2)[0] otherwise nc)
+        let b_else = ((b2)[1] otherwise "b2")
+        let b3 = kir_fresh_blk(nc)
+        nc = ((b3)[0] otherwise nc)
+        let b_join = ((b3)[1] otherwise "b3")
+        nc = kir_emit_term(nc, ("    cond_br " + ((tb)[1] otherwise "%v0") + " " + b_then + " " + b_else + " @" + kir_num_text(ln)))
+        nc = kir_start_block(nc, b_then)
+        nc = kir_lower_stmts(nc, kids_of(child_at(stmt, 1)), items)
+        if (nc).cur_terminated == 0:
+            nc = kir_emit_term(nc, ("    br " + b_join + " @" + kir_num_text(ln)))
+        nc = kir_start_block(nc, b_else)
+        nc = kir_lower_stmts(nc, kids_of(child_at(stmt, 2)), items)
+        if (nc).cur_terminated == 0:
+            nc = kir_emit_term(nc, ("    br " + b_join + " @" + kir_num_text(ln)))
+        return kir_start_block(nc, b_join)
+    if k == "WHILE":
+        let bnd_node = child_at(stmt, 2)
+        let bound_n = (bnd_node).val_num
+        if (bound_n <= 0) and ((bnd_node).val_str != "") and ((bnd_node).val_str != "?"):
+            bound_n = text_to_num((bnd_node).val_str)
+        if bound_n <= 0:
+            bound_n = 1000000
+        let cs = kir_alloc_temp_slot(c, "i64", ln)
+        let nc = ((cs)[0] otherwise c)
+        let cnt_slot = ((cs)[1] otherwise "%v0")
+        let z0 = kir_emit_i64(nc, "0", ln)
+        nc = ((z0)[0] otherwise nc)
+        nc = kir_emit_store(nc, cnt_slot, ((z0)[1] otherwise "%v0"), ln)
+        let bh = kir_fresh_blk(nc)
+        nc = ((bh)[0] otherwise nc)
+        let b_hdr = ((bh)[1] otherwise "b1")
+        let bb = kir_fresh_blk(nc)
+        nc = ((bb)[0] otherwise nc)
+        let b_body = ((bb)[1] otherwise "b2")
+        let be = kir_fresh_blk(nc)
+        nc = ((be)[0] otherwise nc)
+        let b_end = ((be)[1] otherwise "b3")
+        nc = kir_emit_term(nc, ("    br " + b_hdr + " @" + kir_num_text(ln)))
+        nc = kir_start_block(nc, b_hdr)
+        let rc = kir_lower_expr(nc, child_at(stmt, 0), items)
+        nc = ((rc)[0] otherwise nc)
+        let tb = kir_emit_to_bool(nc, ((rc)[1] otherwise "%v0"), ((rc)[2] otherwise "val"), ln)
+        nc = ((tb)[0] otherwise nc)
+        nc = kir_emit_term(nc, ("    cond_br " + ((tb)[1] otherwise "%v0") + " " + b_body + " " + b_end + " @" + kir_num_text(ln)))
+        let old_loops = (nc).loops
+        let new_loops = ([[b_hdr, b_end]] + old_loops)
+        nc = kir_ctx_with(nc, (nc).next_val, (nc).next_blk, (nc).cur_blk, (nc).cur_terminated, (nc).slots, (nc).secret_slots, new_loops, (nc).yield_blks, (nc).errors, (nc).blocks_seen, (nc).entry_header, (nc).in_entry, (nc).active_try_err)
+        nc = kir_start_block(nc, b_body)
+        nc = kir_push_line(nc, ("    loop_tick " + cnt_slot + " " + kir_num_text(bound_n) + " @" + kir_num_text(ln)))
+        nc = kir_lower_stmts(nc, kids_of(child_at(stmt, 1)), items)
+        if (nc).cur_terminated == 0:
+            nc = kir_emit_term(nc, ("    br " + b_hdr + " @" + kir_num_text(ln)))
+        nc = kir_ctx_with(nc, (nc).next_val, (nc).next_blk, (nc).cur_blk, (nc).cur_terminated, (nc).slots, (nc).secret_slots, old_loops, (nc).yield_blks, (nc).errors, (nc).blocks_seen, (nc).entry_header, (nc).in_entry, (nc).active_try_err)
+        return kir_start_block(nc, b_end)
+    if (k == "REPEAT") or (k == "FOR_EACH") or (k == "PARALLEL_FOR"):
+        let rc = kir_lower_expr(c, child_at(stmt, 0), items)
+        let nc = ((rc)[0] otherwise c)
+        let src_v = ((rc)[1] otherwise "%v0")
+        let cs = kir_alloc_temp_slot(nc, "i64", ln)
+        nc = ((cs)[0] otherwise nc)
+        let cnt_slot = ((cs)[1] otherwise "%v0")
+        let ts = kir_alloc_temp_slot(nc, "i64", ln)
+        nc = ((ts)[0] otherwise nc)
+        let tick_slot = ((ts)[1] otherwise "%v0")
+        let z0 = kir_emit_i64(nc, "0", ln)
+        nc = ((z0)[0] otherwise nc)
+        nc = kir_emit_store(nc, cnt_slot, ((z0)[1] otherwise "%v0"), ln)
+        let z1 = kir_emit_i64(nc, "0", ln)
+        nc = ((z1)[0] otherwise nc)
+        nc = kir_emit_store(nc, tick_slot, ((z1)[1] otherwise "%v0"), ln)
+        if k == "PARALLEL_FOR":
+            nc = kir_push_line(nc, ("    par_for " + src_v + " @" + kir_num_text(ln)))
+        let bh = kir_fresh_blk(nc)
+        nc = ((bh)[0] otherwise nc)
+        let b_hdr = ((bh)[1] otherwise "b1")
+        let bb = kir_fresh_blk(nc)
+        nc = ((bb)[0] otherwise nc)
+        let b_body = ((bb)[1] otherwise "b2")
+        let be = kir_fresh_blk(nc)
+        nc = ((be)[0] otherwise nc)
+        let b_end = ((be)[1] otherwise "b3")
+        nc = kir_emit_term(nc, ("    br " + b_hdr + " @" + kir_num_text(ln)))
+        nc = kir_start_block(nc, b_hdr)
+        let fl = kir_fresh_val(nc)
+        nc = ((fl)[0] otherwise nc)
+        let cond_v = ((fl)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + cond_v + ":bool = call __kz_iter_has_next " + src_v + " " + cnt_slot + " @" + kir_num_text(ln)))
+        nc = kir_emit_term(nc, ("    cond_br " + cond_v + " " + b_body + " " + b_end + " @" + kir_num_text(ln)))
+        let old_loops = (nc).loops
+        let new_loops = ([[b_hdr, b_end]] + old_loops)
+        nc = kir_ctx_with(nc, (nc).next_val, (nc).next_blk, (nc).cur_blk, (nc).cur_terminated, (nc).slots, (nc).secret_slots, new_loops, (nc).yield_blks, (nc).errors, (nc).blocks_seen, (nc).entry_header, (nc).in_entry, (nc).active_try_err)
+        nc = kir_start_block(nc, b_body)
+        nc = kir_push_line(nc, ("    loop_tick " + tick_slot + " 1000000 @" + kir_num_text(ln)))
+        if (k == "FOR_EACH") or (k == "PARALLEL_FOR"):
+            let iter_nm = (stmt).name
+            if iter_nm != "":
+                let es = kir_ensure_slot(nc, iter_nm, "val", 0, ln)
+                nc = ((es)[0] otherwise nc)
+                let fi = kir_fresh_val(nc)
+                nc = ((fi)[0] otherwise nc)
+                let iv = ((fi)[1] otherwise "%v0")
+                nc = kir_push_line(nc, ("    " + iv + ":val = call __kz_iter_next " + src_v + " " + cnt_slot + " @" + kir_num_text(ln)))
+                nc = kir_emit_store(nc, ((es)[1] otherwise "%v0"), iv, ln)
+        nc = kir_lower_stmts(nc, kids_of(child_at(stmt, 1)), items)
+        if (nc).cur_terminated == 0:
+            nc = kir_emit_term(nc, ("    br " + b_hdr + " @" + kir_num_text(ln)))
+        nc = kir_ctx_with(nc, (nc).next_val, (nc).next_blk, (nc).cur_blk, (nc).cur_terminated, (nc).slots, (nc).secret_slots, old_loops, (nc).yield_blks, (nc).errors, (nc).blocks_seen, (nc).entry_header, (nc).in_entry, (nc).active_try_err)
+        return kir_start_block(nc, b_end)
+    if k == "BREAK":
+        if len((c).loops) > 0:
+            let top = ((c).loops)[0]
+            return kir_emit_term(c, ("    br " + ((top)[1] otherwise "b0") + " @" + kir_num_text(ln)))
+        return c
+    if k == "CONTINUE":
+        if len((c).loops) > 0:
+            let top = ((c).loops)[0]
+            return kir_emit_term(c, ("    br " + ((top)[0] otherwise "b0") + " @" + kir_num_text(ln)))
+        return c
+    if k == "TRY":
+        # Lower try/otherwise as explicit Result-branch blocks — ZERO setjmp!
+        let f_ok = kir_fresh_val(c)
+        let nc = ((f_ok)[0] otherwise c)
+        let ok_v = ((f_ok)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + ok_v + ":bool = call __kz_try_begin @" + kir_num_text(ln)))
+        let b1 = kir_fresh_blk(nc)
+        nc = ((b1)[0] otherwise nc)
+        let b_try = ((b1)[1] otherwise "b1")
+        let b2 = kir_fresh_blk(nc)
+        nc = ((b2)[0] otherwise nc)
+        let b_oth = ((b2)[1] otherwise "b2")
+        let b3 = kir_fresh_blk(nc)
+        nc = ((b3)[0] otherwise nc)
+        let b_join = ((b3)[1] otherwise "b3")
+        nc = kir_emit_term(nc, ("    cond_br " + ok_v + " " + b_try + " " + b_oth + " @" + kir_num_text(ln)))
+        nc = kir_start_block(nc, b_try)
+        let old_try = (nc).active_try_err
+        nc = kir_ctx_with(nc, (nc).next_val, (nc).next_blk, (nc).cur_blk, (nc).cur_terminated, (nc).slots, (nc).secret_slots, (nc).loops, (nc).yield_blks, (nc).errors, (nc).blocks_seen, (nc).entry_header, (nc).in_entry, b_oth)
+        nc = kir_lower_stmts(nc, kids_of(child_at(stmt, 0)), items)
+        nc = kir_ctx_with(nc, (nc).next_val, (nc).next_blk, (nc).cur_blk, (nc).cur_terminated, (nc).slots, (nc).secret_slots, (nc).loops, (nc).yield_blks, (nc).errors, (nc).blocks_seen, (nc).entry_header, (nc).in_entry, old_try)
+        if (nc).cur_terminated == 0:
+            let fe = kir_fresh_val(nc)
+            nc = ((fe)[0] otherwise nc)
+            nc = kir_push_line(nc, ("    " + ((fe)[1] otherwise "%v0") + ":void = call __kz_try_end @" + kir_num_text(ln)))
+            nc = kir_emit_term(nc, ("    br " + b_join + " @" + kir_num_text(ln)))
+        nc = kir_start_block(nc, b_oth)
+        if (stmt).name != "":
+            let es = kir_ensure_slot(nc, (stmt).name, "val", 0, ln)
+            nc = ((es)[0] otherwise nc)
+            let fr = kir_fresh_val(nc)
+            nc = ((fr)[0] otherwise nc)
+            let ev = ((fr)[1] otherwise "%v0")
+            nc = kir_push_line(nc, ("    " + ev + ":val = call __kz_try_error @" + kir_num_text(ln)))
+            nc = kir_emit_store(nc, ((es)[1] otherwise "%v0"), ev, ln)
+        nc = kir_lower_stmts(nc, kids_of(child_at(stmt, 1)), items)
+        if (nc).cur_terminated == 0:
+            nc = kir_emit_term(nc, ("    br " + b_join + " @" + kir_num_text(ln)))
+        return kir_start_block(nc, b_join)
+    if k == "SPAWN":
+        let lr = kir_lower_expr_list(c, (stmt).children, items)
+        let nc = ((lr)[0] otherwise c)
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let tv = ((fv)[1] otherwise "%v0")
+        let tail = kir_join_space(((lr)[1] otherwise []))
+        if tail != "":
+            tail = (" " + tail)
+        nc = kir_push_line(nc, ("    " + tv + ":val = call __kz_fiber_spawn " + kir_escape_str((stmt).name) + tail + " @" + kir_num_text(ln)))
+        let es = kir_ensure_slot(nc, (stmt).val_str, "val", 0, ln)
+        nc = ((es)[0] otherwise nc)
+        return kir_emit_store(nc, ((es)[1] otherwise "%v0"), tv, ln)
+    if k == "YIELD":
+        # Lower yield inside a fiber state machine: return Yield token and start
+        # the next resume block (dispatched by entry state switch).
+        let br_r = kir_fresh_blk(c)
+        let nc = ((br_r)[0] otherwise c)
+        let b_resume = ((br_r)[1] otherwise "b1")
+        let ybs = (nc).yield_blks
+        ybs += [b_resume]
+        nc = kir_ctx_with(nc, (nc).next_val, (nc).next_blk, (nc).cur_blk, (nc).cur_terminated, (nc).slots, (nc).secret_slots, (nc).loops, ybs, (nc).errors, (nc).blocks_seen, (nc).entry_header, (nc).in_entry, (nc).active_try_err)
+        let state_id = len(ybs)
+        let sv = kir_emit_i64(nc, kir_num_text(state_id), ln)
+        nc = ((sv)[0] otherwise nc)
+        let fy = kir_fresh_val(nc)
+        nc = ((fy)[0] otherwise nc)
+        let yv = ((fy)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + yv + ":val = call __kz_fiber_yield " + ((sv)[1] otherwise "%v0") + " @" + kir_num_text(ln)))
+        nc = kir_emit_ret(nc, yv, ln)
+        return kir_start_block(nc, b_resume)
+    if k == "JOIN":
+        let r = kir_lower_expr(c, child_at(stmt, 0), items)
+        let nc = ((r)[0] otherwise c)
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        nc = kir_push_line(nc, ("    " + ((fv)[1] otherwise "%v0") + ":val = call __kz_fiber_join " + ((r)[1] otherwise "%v0") + " @" + kir_num_text(ln)))
+        return nc
+    if k == "CANCEL":
+        let r = kir_lower_expr(c, child_at(stmt, 0), items)
+        let nc = ((r)[0] otherwise c)
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        nc = kir_push_line(nc, ("    " + ((fv)[1] otherwise "%v0") + ":void = call __kz_fiber_cancel " + ((r)[1] otherwise "%v0") + " @" + kir_num_text(ln)))
+        return nc
+    if k == "SEND":
+        let r0 = kir_lower_expr(c, child_at(stmt, 0), items)
+        let nc = ((r0)[0] otherwise c)
+        let r1 = kir_lower_expr(nc, child_at(stmt, 1), items)
+        nc = ((r1)[0] otherwise nc)
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        nc = kir_push_line(nc, ("    " + ((fv)[1] otherwise "%v0") + ":void = call __kz_chan_send " + ((r1)[1] otherwise "%v0") + " " + ((r0)[1] otherwise "%v0") + " @" + kir_num_text(ln)))
+        return nc
+    return c
+
+# ── item & program lowering ─────────────────────────────────────────────
+
+action kir_routine_needs(item: AstNode, mod_needs: list) -> list:
+    let out = []
+    for m in mod_needs:
+        if kir_list_contains(out, m) == 0:
+            out += [m]
+    let contracts = child_at(item, 1)
+    for cn in (contracts).children:
+        if (cn).kind == "ROUTINE_NEED":
+            let h = kir_head_word((cn).name)
+            if (h != "") and (kir_list_contains(out, h) == 0):
+                out += [h]
+    return out
+
+action kir_item_bound(item: AstNode) -> num:
+    let contracts = child_at(item, 1)
+    for cn in (contracts).children:
+        if (cn).kind == "RECURSION_BOUND":
+            if (cn).val_num > 0:
+                return (cn).val_num
+            if (cn).val_str != "":
+                return text_to_num((cn).val_str)
+    return 0
+
+action kir_item_has_kind(k: text) -> num:
+    if (k == "ACTION") or (k == "CHECK") or (k == "FILTER") or (k == "WHEN") or (k == "EVERY") or (k == "TEST") or (k == "FIBER"):
+        return 1
+    return 0
+
+action kir_item_kind_word(k: text) -> text:
+    if k == "ACTION":
+        return "action"
+    if k == "CHECK":
+        return "check"
+    if k == "FILTER":
+        return "filter"
+    if k == "WHEN":
+        return "when"
+    if k == "EVERY":
+        return "every"
+    if k == "TEST":
+        return "test"
+    if k == "FIBER":
+        return "fiber"
+    return "action"
+
+action kir_item_name(item: AstNode, idx: num) -> text:
+    if (item).name != "":
+        return kir_sanitize_sym((item).name)
+    return (kir_item_kind_word((item).kind) + "_" + kir_num_text(idx))
+
+action kir_collect_calls(stmts: list, acc: list) -> list:
+    recursion bounded 256
+    let out = acc
+    for s in stmts:
+        out = kir_collect_calls_node(s, out)
+    return out
+
+action kir_collect_calls_node(n: AstNode, acc: list) -> list:
+    recursion bounded 256
+    let out = acc
+    if ((n).kind == "CALL") and ((n).name != ""):
+        let nm = kir_sanitize_sym((n).name)
+        if kir_list_contains(out, nm) == 0:
+            out += [nm]
+    for ch in (n).children:
+        out = kir_collect_calls_node(ch, out)
+    return out
+
+action kir_calls_reach(graph: list, names: list, start: text, target: text, visited: list) -> num:
+    let seen = vbuf_new()
+    let seen_n = 0
+    for sv in visited:
+        vbuf_add(seen, sv)
+        seen_n += 1
+    let q = vbuf_new()
+    let q_len = 1
+    vbuf_add(q, start)
+    let qi = 0
+    let n_names = len(names)
+    while qi < q_len bounded 4096:
+        let cur = (vbuf_at(q, qi) otherwise "")
+        qi += 1
+        let already = 0
+        let si = 0
+        while si < seen_n bounded 4096:
+            if (vbuf_at(seen, si) otherwise "") == cur:
+                already = 1
+                break
+            si += 1
+        if already == 1:
+            continue
+        vbuf_add(seen, cur)
+        seen_n += 1
+        let i = 0
+        while i < n_names bounded 2048:
+            if ((names)[i] otherwise "") == cur:
+                let edges = ((graph)[i] otherwise [])
+                for e in edges:
+                    if e == target:
+                        return 1
+                    vbuf_add(q, e)
+                    q_len += 1
+                break
+            i += 1
+    return 0
+
+action kir_emit_func(item: AstNode, idx: num, mod_needs: list, user_funcs: list, items: list, is_rec: num) -> text:
+    let fname = kir_item_name(item, idx)
+    let fkind = kir_item_kind_word((item).kind)
+    let ret_ty = "val"
+    if (item).val_str != "":
+        ret_ty = kir_type_from_ann((item).val_str)
+    let bound = kir_item_bound(item)
+    let needs = kir_routine_needs(item, mod_needs)
+    let has_frame = 0
+    if (is_rec == 1) or (bound > 0):
+        has_frame = 1
+    let c = kir_ctx_new(fname, fkind, ret_ty, bound, needs, user_funcs, has_frame)
+    let ln0 = kir_safe_line((item).line)
+    # Build entry header with explicit typed params
+    let params_node = child_at(item, 0)
+    let p_decls = []
+    let p_names = []
+    for p in (params_node).children:
+        let pn = (p).name
+        let pty = kir_type_from_ann((p).val_str)
+        let fv = kir_fresh_val(c)
+        c = ((fv)[0] otherwise c)
+        let pv = ((fv)[1] otherwise "%v0")
+        let is_sec = kir_is_secret_name(pn)
+        p_decls += [(pv + ":" + pty + ":r0")]
+        p_names += [[pn, pv, pty, is_sec]]
+    # For fibers, add explicit state:i64 parameter so yield resumes via switch in b0
+    let state_pv = ""
+    if fkind == "fiber":
+        let fs = kir_fresh_val(c)
+        c = ((fs)[0] otherwise c)
+        state_pv = ((fs)[1] otherwise "%v0")
+        p_decls += [(state_pv + ":i64:r0")]
+    let hdr_args = ""
+    for pd in p_decls:
+        if hdr_args == "":
+            hdr_args = pd
+        else:
+            hdr_args = (hdr_args + ", " + pd)
+    # Always emit frame_enter in b0 when recursive/bounded
+    if has_frame == 1:
+        c = kir_push_line(c, ("    frame_enter " + kir_num_text(bound) + " @" + kir_num_text(ln0)))
+    c = kir_push_line(c, ("    fuel_tick @" + kir_num_text(ln0)))
+    # Copy parameters into entry-block arena_alloc slots so rebinding stays pure SSA
+    for pro in p_names:
+        let pn = ((pro)[0] otherwise "")
+        let pv = ((pro)[1] otherwise "")
+        let pty = ((pro)[2] otherwise "val")
+        let psec = ((pro)[3] otherwise 0)
+        let es = kir_ensure_slot(c, pn, pty, psec, ln0)
+        c = ((es)[0] otherwise c)
+        c = kir_emit_store(c, ((es)[1] otherwise "%v0"), pv, ln0)
+    # For fibers, lower body into a separate start block so b0 can switch to any yield resume block
+    let fiber_start_blk = ""
+    if fkind == "fiber":
+        let bsb = kir_fresh_blk(c)
+        c = ((bsb)[0] otherwise c)
+        fiber_start_blk = ((bsb)[1] otherwise "b1")
+        c = kir_start_block(c, fiber_start_blk)
+    # Lower routine body
+    let body_node = child_at(item, 2)
+    c = kir_lower_stmts(c, (body_node).children, items)
+    if (c).cur_terminated == 0:
+        let u = kir_emit_unit(c, ln0)
+        c = kir_emit_ret(((u)[0] otherwise c), ((u)[1] otherwise "%v0"), ln0)
+    c = kir_flush_cur_block(c)
+    # Assemble canonical KIR1 function text (with optional params= metadata for entry CLI binding)
+    let pmeta = ""
+    for pro in p_names:
+        let pn = ((pro)[0] otherwise "")
+        let pty = ((pro)[2] otherwise "val")
+        if pmeta != "":
+            pmeta += ","
+        pmeta += (kir_sanitize_sym(pn) + ":" + pty)
+    let pmeta_tok = ""
+    if pmeta != "":
+        pmeta_tok = (" params=" + pmeta)
+    let out = ("func " + fname + " kind=" + fkind + " ret=" + ret_ty + " bound=" + kir_num_text(bound) + " region=0" + pmeta_tok + "\n")
+    out += ("  block b0(" + hdr_args + "):\n")
+    for el in vbuf_list((c).entry_lines):
+        out += (el + "\n")
+    for bl in vbuf_list((c).body_lines):
+        out += (bl + "\n")
+    if fkind == "fiber":
+        if len((c).yield_blks) > 0:
+            let cases = ("0:" + fiber_start_blk)
+            let yi = 1
+            for yb in (c).yield_blks:
+                cases += (" " + kir_num_text(yi) + ":" + yb)
+                yi += 1
+            out += ("    switch " + state_pv + " " + cases + " @" + kir_num_text(ln0) + "\n")
+        else:
+            out += ("    br " + fiber_start_blk + " @" + kir_num_text(ln0) + "\n")
+    for dl in vbuf_list((c).done_blocks):
+        out += (dl + "\n")
+    out += "endfunc\n"
+    return out
+
+action kir_render_phase(prog: AstNode) -> text:
+    let mod_needs = []
+    let items = []
+    let user_funcs = []
+    let call_graph = []
+    for n in (program_needs(prog)).children:
+        let h = kir_head_word((n).name)
+        if (h != "") and (kir_list_contains(mod_needs, h) == 0):
+            mod_needs += [h]
+    for ch in program_items(prog):
+        if (ch).kind == "NEED":
+            let h = kir_head_word((ch).name)
+            if (h != "") and (kir_list_contains(mod_needs, h) == 0):
+                mod_needs += [h]
+        elif (ch).kind == "ROUTINE_NEED":
+            let h = kir_head_word((ch).name)
+            if (h != "") and (kir_list_contains(mod_needs, h) == 0):
+                mod_needs += [h]
+        elif kir_item_has_kind((ch).kind) == 1:
+            items += [ch]
+        elif (ch).kind == "RECORD":
+            items += [ch]
+    let fn_items = []
+    let idx = 0
+    for it in items:
+        if kir_item_has_kind((it).kind) == 1:
+            let nm = kir_item_name(it, idx)
+            fn_items += [it]
+            user_funcs += [nm]
+            let body = child_at(it, 2)
+            call_graph += [kir_collect_calls((body).children, [])]
+            # Collect routine-level needs into module header so the verifier sees all declared families
+            let contracts = child_at(it, 1)
+            for cn in (contracts).children:
+                if (cn).kind == "ROUTINE_NEED":
+                    let rh = kir_head_word((cn).name)
+                    if (rh != "") and (kir_list_contains(mod_needs, rh) == 0):
+                        mod_needs += [rh]
+            idx += 1
+    let out = "kir 1\n"
+    for nd in mod_needs:
+        out += ("need " + kir_sanitize_sym(nd) + "\n")
+    for it in items:
+        if (it).kind == "RECORD":
+            let rline = ("record " + kir_sanitize_sym((it).name))
+            for rf in (it).children:
+                rline += (" " + kir_sanitize_sym((rf).name))
+            out += (rline + "\n")
+    let i = 0
+    for fit in fn_items:
+        let fnm = ((user_funcs)[i] otherwise "")
+        let is_rec = kir_calls_reach(call_graph, user_funcs, fnm, fnm, [])
+        out += kir_emit_func(fit, i, mod_needs, user_funcs, items, is_rec)
+        i += 1
+    return out

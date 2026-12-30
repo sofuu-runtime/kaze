@@ -62,6 +62,8 @@ char *mkdtemp(char *);
 extern int kaze_compiler_main(int argc, char **argv);
 #include "kaze_embed.h"
 #include "kaze_bc_verify.h"
+#include "kaze_kir_verify.h"
+#include "kaze_kir_bc.h"
 #include "kaze_ed25519.h"
 #if KAZE_HAVE_VERIFIER
 extern int kaze_verify_main(int argc, char **argv);
@@ -4071,6 +4073,177 @@ static kz_cap_status_t bc_vm_cap(void *ctx, const char *family, const char *verb
 
 /* ── commands ─────────────────────────────────────────────────────────── */
 
+static int cmd_emit_kir_bc(int argc, char **argv)
+{
+    const char *src = NULL;
+    const char *out_path = NULL;
+    int i;
+    char *av[4];
+    Buf kir;
+    uint8_t *bc = NULL;
+    size_t bc_len = 0;
+    char err[512];
+    FILE *fp;
+
+    for (i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
+            out_path = argv[++i];
+        } else if (argv[i][0] == '-') {
+            fprintf(stderr, "kaze emit-kir-bc: unknown option %s\n", argv[i]);
+            return 2;
+        } else if (src == NULL) {
+            src = argv[i];
+        } else {
+            fprintf(stderr, "kaze emit-kir-bc: unexpected argument %s\n", argv[i]);
+            return 2;
+        }
+    }
+    if (src == NULL) {
+        fputs("usage: kaze emit-kir-bc <file.kaze> [-o <out.kazebc2>]\n", stderr);
+        return 2;
+    }
+    av[0] = (char *)"kaze";
+    av[1] = (char *)"emit-kir";
+    av[2] = (char *)src;
+    av[3] = NULL;
+    buf_init(&kir);
+    if (run_compiler(av, &kir) != 0) {
+        if (kir.len > 0) fwrite(kir.data, 1, kir.len, stderr);
+        buf_free(&kir);
+        return 1;
+    }
+    err[0] = '\0';
+    if (!kz_bc2_encode_kir(kir.data, kir.len, &bc, &bc_len, err, sizeof err)) {
+        fprintf(stderr, "%s\n", err[0] ? err : "E_KAZE_BADCODE: encode failed");
+        buf_free(&kir);
+        return 1;
+    }
+    buf_free(&kir);
+    if (out_path != NULL) {
+        fp = fopen(out_path, "wb");
+        if (!fp) {
+            free(bc);
+            fprintf(stderr, "kaze emit-kir-bc: cannot write %s\n", out_path);
+            return 1;
+        }
+        if (fwrite(bc, 1, bc_len, fp) != bc_len) {
+            fclose(fp);
+            free(bc);
+            fprintf(stderr, "kaze emit-kir-bc: short write to %s\n", out_path);
+            return 1;
+        }
+        fclose(fp);
+    } else {
+        size_t k;
+        for (k = 0; k < bc_len; k++) printf("%02x", (unsigned)bc[k]);
+        fputc('\n', stdout);
+    }
+    free(bc);
+    return 0;
+}
+
+static int cmd_run_kir_bc(int argc, char **argv)
+{
+    const char *file = NULL;
+    uint64_t fuel = 0;
+    int i, rc = 0, p_argc = 1;
+    char *p_argv[128];
+    Buf raw;
+    char err[512];
+
+    p_argv[0] = (char *)"kaze-bc2";
+    for (i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--fuel") == 0 && i + 1 < argc) {
+            fuel = strtoull(argv[++i], NULL, 10);
+        } else if (strcmp(argv[i], "--arg") == 0 && i + 1 < argc) {
+            if (p_argc + 2 < 128) {
+                p_argv[p_argc++] = argv[i];
+                p_argv[p_argc++] = argv[++i];
+            } else {
+                i++;
+            }
+        } else if (file == NULL && argv[i][0] != '-') {
+            file = argv[i];
+        } else if (file == NULL && argv[i][0] == '-') {
+            fprintf(stderr, "kaze run-kir-bc: unknown option %s\n", argv[i]);
+            return 2;
+        } else if (p_argc + 1 < 128) {
+            p_argv[p_argc++] = argv[i];
+        }
+    }
+    if (file == NULL) {
+        fputs("usage: kaze run-kir-bc <file.kazebc2> [--fuel N] [--arg k=v ...] [args...]\n", stderr);
+        return 2;
+    }
+    buf_init(&raw);
+    if (read_file(file, &raw) != 0) {
+        buf_free(&raw);
+        fprintf(stderr, "kaze run-kir-bc: cannot read %s\n", file);
+        return 1;
+    }
+    err[0] = '\0';
+    if (!kz_bc2_run_args((const uint8_t *)raw.data, raw.len, fuel, p_argc, p_argv, &rc, err, sizeof err)) {
+        buf_free(&raw);
+        fprintf(stderr, "%s\n", err[0] ? err : "E_KAZE_BADCODE: execution failed");
+        return 1;
+    }
+    buf_free(&raw);
+    return rc;
+}
+
+static int cmd_verify_kir(int argc, char **argv)
+{
+    const char *file = NULL;
+    int json = 0;
+    int i;
+    Buf raw;
+    kz_kir_diag_t diag;
+    int ok;
+
+    for (i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--json") == 0) json = 1;
+        else if (argv[i][0] == '-') {
+            fprintf(stderr, "kaze verify-kir: unknown option %s\n", argv[i]);
+            return 2;
+        } else if (file == NULL) {
+            file = argv[i];
+        } else {
+            fprintf(stderr, "kaze verify-kir: unexpected argument %s\n", argv[i]);
+            return 2;
+        }
+    }
+    if (file == NULL) {
+        fputs("usage: kaze verify-kir <file.kir> [--json]\n", stderr);
+        return 2;
+    }
+    buf_init(&raw);
+    if (read_file(file, &raw) != 0) {
+        buf_free(&raw);
+        fprintf(stderr, "kaze verify-kir: cannot read %s\n", file);
+        return 1;
+    }
+    memset(&diag, 0, sizeof diag);
+    ok = kz_kir_verify(raw.data, raw.len, &diag);
+    buf_free(&raw);
+    if (json) {
+        if (ok) {
+            printf("{\"ok\":true}\n");
+        } else {
+            printf("{\"ok\":false,\"code\":\"%s\",\"rule\":%u,\"line\":%u,\"func\":\"%s\",\"message\":",
+                   diag.code, (unsigned)diag.rule, (unsigned)diag.line, diag.func);
+            json_escape_fp(stdout, diag.message);
+            printf("}\n");
+        }
+    } else if (ok) {
+        printf("verify-kir: ok\n");
+    } else {
+        fprintf(stderr, "%s (rule %u, line %u%s%s): %s\n",
+                diag.code, (unsigned)diag.rule, (unsigned)diag.line,
+                diag.func[0] ? ", func " : "", diag.func, diag.message);
+    }
+    return ok ? 0 : 1;
+}
+
 static int cmd_verify_bc(int argc, char **argv)
 {
     const char *file = NULL;
@@ -4869,7 +5042,7 @@ static void usage(FILE *fp) {
         "  build <file.kaze>        Build an executable artifact\n"
         "    -o <path>                Output binary path (default: stripped file stem)\n"
         "    --release                Optimise (-O3)\n"
-        "    --backend=<c99|native>   Select the emitter (c99 is the portable backend)\n"
+        "    --backend=<c99|native|kir> Select the emitter (kir uses unified KIR1 -> C99)\n"
         "    --target=<triple>        Cross-target (native, wasm32 for Emscripten)\n"
         "    --asan                   Build with AddressSanitizer + UBSan\n"
         "    --debug, -g              Debug symbols, -O0\n"
@@ -4888,6 +5061,12 @@ static void usage(FILE *fp) {
         "TOOLCHAIN & INTEROP:\n"
         "  emit-c <file.kaze>       Print generated ANSI C99 source\n"
         "  emit-ir <file.kaze>      Print the shared unboxed scalar IR\n"
+        "  emit-kir <file.kaze>     Print unified Typed SSA + Effects KIR1 (Plan 35)\n"
+        "  emit-kir-c <file.kaze>   Encode KIR1 -> ANSI C99 against dist/kaze_kir_rt.c\n"
+        "  emit-kir-qbe <file.kaze> Encode KIR1 -> QBE SSA against dist/kaze_kir_rt.c\n"
+        "  emit-kir-bc <file.kaze>  Encode KIR1 -> binary KAZEBC2 format 6 (-o <out>)\n"
+        "  run-kir-bc <file>        Verify and run a KAZEBC2 format-6 module\n"
+        "  verify-kir <file.kir>    Verify KIR1 invariants statically (--json)\n"
         "  emit-qbe <file.kaze>     Print QBE SSA for --backend=native\n"
         "  compile <file.kaze>      Emit a compact Kaze bytecode module (hex)\n"
         "  verify-bc <file.kazebc>  Verify bytecode statically before execution (no opcode runs)\n"
@@ -4924,7 +5103,7 @@ static void usage(FILE *fp) {
 static int is_known_command(const char *s) {
     static const char *cmds[] = {
         "init", "run", "build", "test", "check", "verify", "fmt",
-        "emit-c", "emit-ir", "emit-qbe", "compile", "to-machine", "to-human",
+        "emit-c", "emit-ir", "emit-kir", "emit-kir-c", "emit-kir-qbe", "emit-kir-bc", "emit-kir-bc-text", "run-kir-bc", "verify-kir", "emit-qbe", "compile", "to-machine", "to-human",
         "verify-bc", "asm", "disasm", "run-bc", "sign-bc", "run-wasm",
         "patch", "ast-hash",
         "module-manifest", "emit-c-unit", "emit-ir-c",
@@ -6071,9 +6250,220 @@ static int parse_build_opts(int argc, char **argv, BuildOpts *opts, const char *
 
 static int validate_backend(const char *backend) {
     if (backend == NULL || backend[0] == 0 || strcmp(backend, "c99") == 0 ||
-        strcmp(backend, "native") == 0) return 1;
-    fprintf(stderr, "kaze: unknown backend '%s' (expected c99 or native)\n", backend);
+        strcmp(backend, "native") == 0 || strcmp(backend, "kir") == 0) return 1;
+    fprintf(stderr, "kaze: unknown backend '%s' (expected c99, native, or kir)\n", backend);
     return 0;
+}
+
+static int build_source_kir(const char *source, const BuildOpts *opts,
+                            const char *tmpdir, const char *output) {
+    Buf diag, kir_c;
+    char *c_path, *rt_dir;
+    const char *cc;
+    int need_ext = 0, need_ml = 0, need_http = 0, rc = 0;
+    StrVec cmd;
+    buf_init(&diag);
+    rc = compiler_check(source, &diag);
+    if (rc != 0 || (diag.data != NULL && strstr(diag.data, "E_KAZE_") != NULL)) {
+        if (diag.data != NULL && diag.len > 0) fwrite(diag.data, 1, diag.len, stderr);
+        buf_free(&diag);
+        return rc != 0 ? rc : KAZE_EXIT_DIAG;
+    }
+    buf_free(&diag);
+
+    {
+        char *argv[5];
+        argv[0] = (char *)"kaze";
+        argv[1] = (char *)"emit-kir-c";
+        argv[2] = (char *)source;
+        argv[3] = NULL;
+        buf_init(&kir_c);
+        rc = run_compiler(argv, &kir_c);
+    }
+    if (rc != 0 || kir_c.data == NULL || kir_c.len == 0 ||
+        strncmp(kir_c.data, "E_KAZE_", 7) == 0) {
+        if (kir_c.data != NULL && kir_c.len > 0) fwrite(kir_c.data, 1, kir_c.len, stderr);
+        buf_free(&kir_c);
+        return rc != 0 ? rc : KAZE_EXIT_DIAG;
+    }
+    if (strstr(kir_c.data, "\"bin_") != NULL ||
+        strstr(kir_c.data, "\"bitplane_") != NULL ||
+        strstr(kir_c.data, "\"ioq_") != NULL) {
+        need_ext = 1;
+    }
+    if (strstr(kir_c.data, "\"model_") != NULL ||
+        strstr(kir_c.data, "\"tensor_") != NULL ||
+        strstr(kir_c.data, "\"tape_") != NULL ||
+        strstr(kir_c.data, "\"dataset_") != NULL ||
+        strstr(kir_c.data, "\"opt_") != NULL ||
+        strstr(kir_c.data, "\"grad_") != NULL ||
+        strstr(kir_c.data, "\"param_") != NULL ||
+        strstr(kir_c.data, "\"safetensors") != NULL ||
+        strstr(kir_c.data, "\"save_safetensors\"") != NULL ||
+        strstr(kir_c.data, "\"load_safetensors\"") != NULL ||
+        strstr(kir_c.data, "\"save_gguf\"") != NULL ||
+        strstr(kir_c.data, "\"gguf_") != NULL ||
+        strstr(kir_c.data, "\"matmul") != NULL ||
+        strstr(kir_c.data, "\"add_bias\"") != NULL ||
+        strstr(kir_c.data, "\"softmax\"") != NULL ||
+        strstr(kir_c.data, "\"gelu\"") != NULL ||
+        strstr(kir_c.data, "\"silu\"") != NULL ||
+        strstr(kir_c.data, "\"relu\"") != NULL ||
+        strstr(kir_c.data, "\"rms_norm\"") != NULL ||
+        strstr(kir_c.data, "\"layer_norm\"") != NULL ||
+        strstr(kir_c.data, "\"transpose\"") != NULL ||
+        strstr(kir_c.data, "\"zeros") != NULL ||
+        strstr(kir_c.data, "\"ones_like\"") != NULL ||
+        strstr(kir_c.data, "\"reshape") != NULL ||
+        strstr(kir_c.data, "\"sum_rows\"") != NULL ||
+        strstr(kir_c.data, "\"step_mask\"") != NULL ||
+        strstr(kir_c.data, "\"im2col\"") != NULL ||
+        strstr(kir_c.data, "\"col2im\"") != NULL ||
+        strstr(kir_c.data, "\"argmax\"") != NULL) {
+        need_ml = 1;
+    }
+    if (strstr(kir_c.data, "\"http_fetch\"") != NULL) {
+        need_http = 1;
+    }
+
+    c_path = path_join(tmpdir, "program.c");
+    if (write_tracked(c_path, kir_c.data, kir_c.len, 0644) != 0) {
+        fprintf(stderr, "kaze: cannot write %s: %s\n", c_path, strerror(errno));
+        free(c_path);
+        buf_free(&kir_c);
+        return KAZE_EXIT_TRAP;
+    }
+    buf_free(&kir_c);
+
+    rt_dir = path_join(tmpdir, "rt");
+    if (mkdir_p(rt_dir) != 0 ||
+        embedded_write_suffix(rt_dir, ".h") != 0 ||
+        embedded_write(rt_dir, "kaze_rt.c") != 0 ||
+        embedded_write(rt_dir, "kaze_kir_rt.c") != 0) {
+        fprintf(stderr, "kaze: cannot materialize KIR runtime headers/sources\n");
+        free(rt_dir);
+        free(c_path);
+        return KAZE_EXIT_TRAP;
+    }
+    if (need_ext) {
+        if (embedded_write(rt_dir, "kaze_kir_ext.c") != 0 ||
+            embedded_write(rt_dir, "kaze_fs.c") != 0 ||
+            embedded_write(rt_dir, "kaze_bitfield.c") != 0 ||
+            embedded_write(rt_dir, "kaze_ioq.c") != 0) {
+            fprintf(stderr, "kaze: cannot materialize KIR extension sources\n");
+            free(rt_dir);
+            free(c_path);
+            return KAZE_EXIT_TRAP;
+        }
+    }
+    if (need_ml) {
+        if (embedded_write(rt_dir, "kaze_kir_ml.c") != 0 ||
+            (!need_ext && embedded_write(rt_dir, "kaze_fs.c") != 0)) {
+            fprintf(stderr, "kaze: cannot materialize KIR ML bridge\n");
+            free(rt_dir);
+            free(c_path);
+            return KAZE_EXIT_TRAP;
+        }
+    }
+    if (need_http) {
+        if (embedded_write(rt_dir, "kaze_kir_http.c") != 0) {
+            fprintf(stderr, "kaze: cannot materialize KIR HTTP bridge\n");
+            free(rt_dir);
+            free(c_path);
+            return KAZE_EXIT_TRAP;
+        }
+    }
+
+    cc = (opts->cc != NULL && opts->cc[0] != 0) ? opts->cc : getenv("KAZE_CC");
+    if (cc == NULL || cc[0] == 0) cc = getenv("CC");
+    if (cc == NULL || cc[0] == 0) cc = "cc";
+
+    vec_init(&cmd);
+    svec_push(&cmd, cc);
+    svec_push(&cmd, "-std=c99");
+    if (opts->release) svec_push(&cmd, "-O3");
+    else if (opts->debug) svec_push(&cmd, "-O0");
+    else svec_push(&cmd, "-O2");
+    if (opts->debug) svec_push(&cmd, "-g");
+    if (opts->asan) {
+        svec_push(&cmd, "-fsanitize=address,undefined");
+        svec_push(&cmd, "-fno-omit-frame-pointer");
+    }
+    svec_push(&cmd, "-w");
+    svec_push(&cmd, "-I");
+    svec_push(&cmd, rt_dir);
+    if (need_ext) svec_push(&cmd, "-DKAZE_KIR_HAVE_EXT");
+    if (need_ml) svec_push(&cmd, "-DKAZE_KIR_HAVE_ML");
+    if (need_http) svec_push(&cmd, "-DKAZE_KIR_HAVE_HTTP");
+    svec_push(&cmd, c_path);
+    {
+        char *p = path_join(rt_dir, "kaze_kir_rt.c");
+        vec_push_owned(&cmd, p);
+        p = path_join(rt_dir, "kaze_rt.c");
+        vec_push_owned(&cmd, p);
+        if (need_ext) {
+            vec_push_owned(&cmd, path_join(rt_dir, "kaze_kir_ext.c"));
+            vec_push_owned(&cmd, path_join(rt_dir, "kaze_fs.c"));
+            vec_push_owned(&cmd, path_join(rt_dir, "kaze_bitfield.c"));
+            vec_push_owned(&cmd, path_join(rt_dir, "kaze_ioq.c"));
+        }
+        if (need_ml) {
+            vec_push_owned(&cmd, path_join(rt_dir, "kaze_kir_ml.c"));
+            if (!need_ext) vec_push_owned(&cmd, path_join(rt_dir, "kaze_fs.c"));
+        }
+        if (need_http) {
+            vec_push_owned(&cmd, path_join(rt_dir, "kaze_kir_http.c"));
+        }
+    }
+    if (need_ml) {
+        char *libdir = find_lib_dir();
+        char *tensor_a = libdir != NULL ? path_join(libdir, "libkaze_tensor.a") : NULL;
+        if (tensor_a != NULL && is_regular(tensor_a)) {
+            vec_push_owned(&cmd, tensor_a);
+        } else {
+            free(tensor_a);
+            if (embedded_write(rt_dir, "kaze_tensor.c") == 0 &&
+                embedded_write(rt_dir, "kaze_quant.c") == 0 &&
+                embedded_write(rt_dir, "kaze_gguf.c") == 0 &&
+                embedded_write(rt_dir, "kaze_llama.c") == 0 &&
+                embedded_write(rt_dir, "kaze_tokenizer.c") == 0 &&
+                embedded_write(rt_dir, "kaze_autograd.c") == 0 &&
+                embedded_write(rt_dir, "kaze_gemm_avx2.c") == 0 &&
+                embedded_write(rt_dir, "kaze_gpu.c") == 0 &&
+                embedded_write(rt_dir, "kaze_wgpu.c") == 0 &&
+                embedded_write(rt_dir, "kaze_vulkan.c") == 0 &&
+                embedded_write(rt_dir, "kaze_image.c") == 0 &&
+                embedded_write(rt_dir, "kaze_dataset.c") == 0 &&
+                embedded_write(rt_dir, "kaze_safetensors.c") == 0) {
+                vec_push_owned(&cmd, path_join(rt_dir, "kaze_tensor.c"));
+                vec_push_owned(&cmd, path_join(rt_dir, "kaze_quant.c"));
+                vec_push_owned(&cmd, path_join(rt_dir, "kaze_gguf.c"));
+                vec_push_owned(&cmd, path_join(rt_dir, "kaze_llama.c"));
+                vec_push_owned(&cmd, path_join(rt_dir, "kaze_tokenizer.c"));
+                vec_push_owned(&cmd, path_join(rt_dir, "kaze_autograd.c"));
+                vec_push_owned(&cmd, path_join(rt_dir, "kaze_gemm_avx2.c"));
+                vec_push_owned(&cmd, path_join(rt_dir, "kaze_gpu.c"));
+                vec_push_owned(&cmd, path_join(rt_dir, "kaze_wgpu.c"));
+                vec_push_owned(&cmd, path_join(rt_dir, "kaze_vulkan.c"));
+                vec_push_owned(&cmd, path_join(rt_dir, "kaze_image.c"));
+                vec_push_owned(&cmd, path_join(rt_dir, "kaze_dataset.c"));
+                vec_push_owned(&cmd, path_join(rt_dir, "kaze_safetensors.c"));
+            }
+        }
+        free(libdir);
+        svec_push(&cmd, "-pthread");
+    }
+    if (need_http) svec_push(&cmd, "-lcurl");
+    if (need_ext && !need_ml) svec_push(&cmd, "-pthread");
+    svec_push(&cmd, "-lm");
+    svec_push(&cmd, "-o");
+    svec_push(&cmd, output);
+    vec_push_owned(&cmd, NULL);
+    rc = run_child(cmd.items);
+    vec_free(&cmd);
+    free(rt_dir);
+    free(c_path);
+    return rc;
 }
 
 static int validate_target(const BuildOpts *opts) {
@@ -6198,7 +6588,11 @@ static int cmd_run(int argc, char **argv) {
     }
     output = xasprintf("%s/program", tmpdir);
     track_path(output);
-    rc = build_source(source, &opts, tmpdir, output);
+    if (!is_wasm_target(&opts) && !opts.sitl && !opts.swarm && !opts.metal && !opts.blas) {
+        rc = build_source_kir(source, &opts, tmpdir, output);
+    } else {
+        rc = build_source(source, &opts, tmpdir, output);
+    }
     if (rc != 0) {
         free(output);
         vec_free(&rest);
@@ -6278,6 +6672,14 @@ static int cmd_build(int argc, char **argv) {
             return KAZE_EXIT_DIAG;
         }
         rc = run_native_tool("build", source, NULL, &opts, output);
+        if (rc == 0) printf("kaze: built %s\n", output);
+        if (g_keep_temps) fprintf(stderr, "kaze: temporary files: %s\n", tmpdir);
+        free(output);
+        vec_free(&rest);
+        return rc;
+    }
+    if (!is_wasm_target(&opts) && !opts.sitl && !opts.swarm && !opts.metal && !opts.blas) {
+        rc = build_source_kir(source, &opts, tmpdir, output);
         if (rc == 0) printf("kaze: built %s\n", output);
         if (g_keep_temps) fprintf(stderr, "kaze: temporary files: %s\n", tmpdir);
         free(output);
@@ -8354,6 +8756,15 @@ static int dap_build_binary(const char *source, const char *src_abs, const char 
     opts.debug = 1;
     vec_init(&inputs);
     argv_push(&inputs, tagged);
+    {
+        char *kir_rt_src = path_join(tmpdir, "kaze_kir_rt.c");
+        if (embedded_write_suffix(tmpdir, ".h") == 0 &&
+            embedded_write(tmpdir, "kaze_kir_rt.c") == 0) {
+            vec_push_owned(&inputs, kir_rt_src);
+        } else {
+            free(kir_rt_src);
+        }
+    }
     rc = link_program_inputs(&inputs, tmpdir, NULL, &opts, &features, bin);
     vec_free(&inputs);
     if (rc != 0) {
@@ -8939,6 +9350,13 @@ int main(int argc, char **argv) {
     else if (strcmp(cmd, "ast-hash") == 0) rc = cmd_compile_like("ast-hash", rest_argc, rest_argv);
     else if (strcmp(cmd, "patch") == 0) rc = cmd_patch(rest_argc, rest_argv);
     else if (strcmp(cmd, "emit-ir") == 0) rc = cmd_compile_like("emit-ir", rest_argc, rest_argv);
+    else if (strcmp(cmd, "emit-kir") == 0) rc = cmd_compile_like("emit-kir", rest_argc, rest_argv);
+    else if (strcmp(cmd, "emit-kir-c") == 0) rc = cmd_compile_like("emit-kir-c", rest_argc, rest_argv);
+    else if (strcmp(cmd, "emit-kir-qbe") == 0) rc = cmd_compile_like("emit-kir-qbe", rest_argc, rest_argv);
+    else if (strcmp(cmd, "emit-kir-bc-text") == 0) rc = cmd_compile_like("emit-kir-bc-text", rest_argc, rest_argv);
+    else if (strcmp(cmd, "emit-kir-bc") == 0) rc = cmd_emit_kir_bc(rest_argc, rest_argv);
+    else if (strcmp(cmd, "run-kir-bc") == 0) rc = cmd_run_kir_bc(rest_argc, rest_argv);
+    else if (strcmp(cmd, "verify-kir") == 0) rc = cmd_verify_kir(rest_argc, rest_argv);
     else if (strcmp(cmd, "emit-qbe") == 0) rc = cmd_compile_like("emit-qbe", rest_argc, rest_argv);
     else if (strcmp(cmd, "module-manifest") == 0) rc = cmd_passthrough("module-manifest", rest_argc, rest_argv);
     else if (strcmp(cmd, "emit-c-unit") == 0) rc = cmd_passthrough("emit-c-unit", rest_argc, rest_argv);

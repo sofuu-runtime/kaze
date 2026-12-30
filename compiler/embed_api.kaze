@@ -15,9 +15,11 @@ use "./checker.kaze"
 use "./module.kaze"
 use "./isa.kaze"
 use "./machine.kaze"
-use "./codegen.kaze"
-use "./ir.kaze"
-use "./qbe_codegen.kaze"
+use "./kir_isa.kaze"
+use "./kir.kaze"
+use "./kir_to_c99.kaze"
+use "./kir_to_qbe.kaze"
+use "./kir_to_bc.kaze"
 use "./main.kaze"
 # Front end only: parse + check. Returns "check: ok" or the rendered
 # diagnostics, exactly as `kaze check` does.
@@ -41,8 +43,8 @@ action api_emit_c(src: text, standalone: bool) -> text:
         let prepared = mz_prepare(path)
         let mods = ((prepared)[0] otherwise [])
         if len(mods) > 0:
-            return emit_c_program_impl(mz_merged_program(mods), [], 0, 0)
-    return emit_c_program_impl(program, [], 0, 0)
+            return kir_to_c99_lib_text(kir_render_phase(mz_merged_program(mods)))
+    return kir_to_c99_lib_text(kir_render_phase(program))
 
 # Canonical machine S-expression form.
 action api_to_machine(src: text) -> text:

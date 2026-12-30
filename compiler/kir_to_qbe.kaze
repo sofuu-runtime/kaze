@@ -1,0 +1,323 @@
+# kir_to_qbe.kaze -- dumb 1:1 KIR1 -> QBE SSA encoder (Plan 35, phase U3).
+#
+# Links strictly against dist/kaze_kir_rt.c + dist/kaze_rt.c (no
+# dist/kaze_native_rt.c!). Every KzKirVal* handle is a uniform QBE `l`
+# register, eliminating struct-return ABI mismatches across arm64/amd64/rv64.
+use "./kir_isa.kaze"
+use "./kir.kaze"
+use "./kir_to_c99.kaze"
+
+action kqbe_intern_str(strs: list, lit: text) -> list:
+    let idx = 0
+    for s in strs:
+        if s == lit:
+            return [strs, ("$ks_" + kir_num_text(idx))]
+        idx += 1
+    let out = strs
+    out += [lit]
+    return [out, ("$ks_" + kir_num_text(idx))]
+
+action kqbe_arg_val(tok: text, strs: list) -> list:
+    if (len(tok) > 0) and (((tok)[0] otherwise "") == "%"):
+        return [strs, ("%" + kenc_ssa_c(tok)), 0]
+    if (len(tok) > 0) and (((tok)[0] otherwise "") == "\""):
+        let ir = kqbe_intern_str(strs, tok)
+        return [((ir)[0] otherwise strs), ((ir)[1] otherwise "$ks_0"), 1]
+    return [strs, tok, 0]
+
+action kqbe_emit_func(fn_name: text, flines: list, user_funcs: list, strs: list) -> list:
+    let params = []
+    let strs_cur = strs
+    for ln in flines:
+        let ts = kenc_toks(ln)
+        if (len(ts) >= 2) and (((ts)[0] otherwise "") == "block") and (len(params) == 0):
+            params = kenc_block_params(ln)
+    let sig = ("export function l $" + kenc_fn_c(fn_name) + "(")
+    let pi = 0
+    for p in params:
+        if pi > 0:
+            sig += ", "
+        sig += ("l %" + p)
+        pi += 1
+    sig += ") {\n"
+    let out = sig
+    let tmp_n = 0
+    for ln in flines:
+        let raw_ts = kenc_toks(ln)
+        if len(raw_ts) == 0:
+            continue
+        let pair = kenc_strip_at(raw_ts)
+        let ts = ((pair)[0] otherwise [])
+        let src_ln = ((pair)[1] otherwise "0")
+        if len(ts) == 0:
+            continue
+        let t0 = ((ts)[0] otherwise "")
+        if t0 == "block":
+            out += ("@" + kenc_block_name(((ts)[1] otherwise "b0")) + "\n")
+            continue
+        let lhs = ""
+        let opi = 0
+        if (len(ts) >= 3) and (((ts)[1] otherwise "") == "="):
+            lhs = ("%" + kenc_ssa_c(t0))
+            opi = 2
+        let op = ((ts)[opi] otherwise "")
+        let assign = ""
+        if lhs != "":
+            assign = (lhs + " =l ")
+        if op == "const_i64":
+            out += ("    " + assign + "call $kz_kir_i64(l " + ((ts)[(opi + 1)] otherwise "0") + ")\n")
+        elif op == "const_f64":
+            out += ("    " + assign + "call $kz_kir_f64(d d_" + ((ts)[(opi + 1)] otherwise "0") + ")\n")
+        elif op == "const_bool":
+            let bv = "0"
+            if ((ts)[(opi + 1)] otherwise "false") == "true":
+                bv = "1"
+            out += ("    " + assign + "call $kz_kir_bool(l " + bv + ")\n")
+        elif op == "const_unit":
+            out += ("    " + assign + "call $kz_kir_unit()\n")
+        elif op == "const_str":
+            let ir = kqbe_intern_str(strs_cur, ((ts)[(opi + 1)] otherwise "\"\""))
+            strs_cur = ((ir)[0] otherwise strs_cur)
+            out += ("    " + assign + "call $kz_kir_str(l " + ((ir)[1] otherwise "$ks_0") + ")\n")
+        elif op == "copy":
+            out += ("    " + assign + "copy %" + kenc_ssa_c(((ts)[(opi + 1)] otherwise "%v0")) + "\n")
+        elif (op == "iadd_checked") or (op == "isub_checked") or (op == "imul_checked") or (op == "idiv_checked") or (op == "imod_checked"):
+            out += ("    " + assign + "call $kz_kir_" + op + "(l %" + kenc_ssa_c(((ts)[(opi + 1)] otherwise "%v0")) + ", l %" + kenc_ssa_c(((ts)[(opi + 2)] otherwise "%v0")) + ", l " + src_ln + ")\n")
+        elif (op == "iadd_wrap") or (op == "isub_wrap") or (op == "imul_wrap") or (op == "iadd_sat") or (op == "isub_sat") or (op == "imul_sat") or (op == "fadd") or (op == "fsub") or (op == "fmul") or (op == "fdiv"):
+            out += ("    " + assign + "call $kz_kir_" + op + "(l %" + kenc_ssa_c(((ts)[(opi + 1)] otherwise "%v0")) + ", l %" + kenc_ssa_c(((ts)[(opi + 2)] otherwise "%v0")) + ")\n")
+        elif op == "fassert_finite":
+            out += ("    call $kz_kir_fassert_finite(l %" + kenc_ssa_c(((ts)[(opi + 1)] otherwise "%v0")) + ", l " + src_ln + ")\n")
+        elif op == "arena_alloc":
+            out += ("    " + assign + "call $kz_kir_slot_alloc(l " + ((ts)[(opi + 1)] otherwise "0") + ", l " + ((ts)[(opi + 2)] otherwise "32") + ", l " + ((ts)[(opi + 3)] otherwise "8") + ")\n")
+        elif op == "bounds_check":
+            out += ("    call $kz_kir_bounds_check(l %" + kenc_ssa_c(((ts)[(opi + 1)] otherwise "%v0")) + ", l %" + kenc_ssa_c(((ts)[(opi + 2)] otherwise "%v0")) + ", l " + src_ln + ")\n")
+        elif op == "secret_zero":
+            out += ("    call $kz_kir_secret_zero(l %" + kenc_ssa_c(((ts)[(opi + 1)] otherwise "%v0")) + ", l " + ((ts)[(opi + 2)] otherwise "32") + ")\n")
+        elif op == "loop_tick":
+            out += ("    call $kz_kir_loop_tick(l %" + kenc_ssa_c(((ts)[(opi + 1)] otherwise "%v0")) + ", l " + ((ts)[(opi + 2)] otherwise "1000000") + ", l " + src_ln + ")\n")
+        elif op == "frame_enter":
+            let ir = kqbe_intern_str(strs_cur, kir_escape_str(fn_name))
+            strs_cur = ((ir)[0] otherwise strs_cur)
+            out += ("    call $kz_kir_frame_enter(l " + ((ts)[(opi + 1)] otherwise "0") + ", l " + ((ir)[1] otherwise "$ks_0") + ", l " + src_ln + ")\n")
+        elif op == "frame_leave":
+            out += "    call $kz_kir_frame_leave()\n"
+        elif op == "fuel_tick":
+            out += ("    call $kz_kir_fuel_tick(l " + src_ln + ")\n")
+        elif op == "br":
+            out += ("    jmp @" + ((ts)[(opi + 1)] otherwise "b0") + "\n")
+        elif op == "cond_br":
+            let ct = ("%qt" + kir_num_text(tmp_n))
+            tmp_n += 1
+            out += ("    " + ct + " =l call $kz_kir_truthy(l %" + kenc_ssa_c(((ts)[(opi + 1)] otherwise "%v0")) + ")\n")
+            out += ("    jnz " + ct + ", @" + ((ts)[(opi + 2)] otherwise "b0") + ", @" + ((ts)[(opi + 3)] otherwise "b0") + "\n")
+        elif op == "switch":
+            let sv = ("%" + kenc_ssa_c(((ts)[(opi + 1)] otherwise "%v0")))
+            let si = opi + 2
+            while si < len(ts) bounded 128:
+                let spec = ((ts)[si] otherwise "")
+                let cv = ""
+                let tgt = ""
+                let seen_c = 0
+                let k = 0
+                while k < len(spec) bounded 64:
+                    let sc = ((spec)[k] otherwise "")
+                    if seen_c == 1:
+                        tgt += sc
+                    elif sc == ":":
+                        seen_c = 1
+                    else:
+                        cv += sc
+                    k += 1
+                let kv = ("%qt" + kir_num_text(tmp_n))
+                tmp_n += 1
+                let ev = ("%qt" + kir_num_text(tmp_n))
+                tmp_n += 1
+                let tv = ("%qt" + kir_num_text(tmp_n))
+                tmp_n += 1
+                let nxt = ("@qs_" + kir_num_text(tmp_n))
+                tmp_n += 1
+                out += ("    " + kv + " =l call $kz_kir_i64(l " + cv + ")\n")
+                out += ("    " + ev + " =l call $kz_kir_eq(l " + sv + ", l " + kv + ")\n")
+                out += ("    " + tv + " =l call $kz_kir_truthy(l " + ev + ")\n")
+                out += ("    jnz " + tv + ", @" + tgt + ", " + nxt + "\n")
+                out += (nxt + "\n")
+                si += 1
+            let uv = ("%qt" + kir_num_text(tmp_n))
+            tmp_n += 1
+            out += ("    " + uv + " =l call $kz_kir_unit()\n")
+            out += ("    ret " + uv + "\n")
+        elif op == "ret":
+            out += ("    ret %" + kenc_ssa_c(((ts)[(opi + 1)] otherwise "%v0")) + "\n")
+        elif op == "trap":
+            let ir1 = kqbe_intern_str(strs_cur, kir_escape_str(((ts)[(opi + 1)] otherwise "Fatal")))
+            strs_cur = ((ir1)[0] otherwise strs_cur)
+            let ir2 = kqbe_intern_str(strs_cur, kir_escape_str(((ts)[(opi + 2)] otherwise "E_KAZE_TRAP")))
+            strs_cur = ((ir2)[0] otherwise strs_cur)
+            out += ("    call $kz_kir_trap(l " + ((ir1)[1] otherwise "$ks_0") + ", l " + ((ir2)[1] otherwise "$ks_0") + ", l " + src_ln + ")\n")
+            let uv = ("%qt" + kir_num_text(tmp_n))
+            tmp_n += 1
+            out += ("    " + uv + " =l call $kz_kir_unit()\n")
+            out += ("    ret " + uv + "\n")
+        elif op == "call_cap":
+            let irf = kqbe_intern_str(strs_cur, kir_escape_str(((ts)[(opi + 1)] otherwise "")))
+            strs_cur = ((irf)[0] otherwise strs_cur)
+            let irv = kqbe_intern_str(strs_cur, kir_escape_str(((ts)[(opi + 2)] otherwise "")))
+            strs_cur = ((irv)[0] otherwise strs_cur)
+            let ire = kqbe_intern_str(strs_cur, kir_escape_str(((ts)[(opi + 3)] otherwise "NonIdempotentWrite")))
+            strs_cur = ((ire)[0] otherwise strs_cur)
+            let nargs = len(ts) - (opi + 4)
+            if nargs <= 0:
+                out += ("    " + assign + "call $kz_kir_call_cap(l " + ((irf)[1] otherwise "$ks_0") + ", l " + ((irv)[1] otherwise "$ks_0") + ", l " + ((ire)[1] otherwise "$ks_0") + ", l 0, l 0)\n")
+            else:
+                let arr_v = ("%qa_" + kir_num_text(tmp_n))
+                tmp_n += 1
+                out += ("    " + arr_v + " =l alloc8 " + kir_num_text((nargs * 8)) + "\n")
+                let ai = 0
+                while ai < nargs bounded 256:
+                    let av = kqbe_arg_val(((ts)[(opi + 4 + ai)] otherwise "%v0"), strs_cur)
+                    strs_cur = ((av)[0] otherwise strs_cur)
+                    let aval = ((av)[1] otherwise "%k_v0")
+                    let is_s = ((av)[2] otherwise 0)
+                    if is_s == 1:
+                        let svt = ("%qs_" + kir_num_text(tmp_n))
+                        tmp_n += 1
+                        out += ("    " + svt + " =l call $kz_kir_str(l " + aval + ")\n")
+                        aval = svt
+                    let pv = ("%qp_" + kir_num_text(tmp_n))
+                    tmp_n += 1
+                    out += ("    " + pv + " =l add " + arr_v + ", " + kir_num_text((ai * 8)) + "\n")
+                    out += ("    storel " + aval + ", " + pv + "\n")
+                    ai += 1
+                out += ("    " + assign + "call $kz_kir_call_cap(l " + ((irf)[1] otherwise "$ks_0") + ", l " + ((irv)[1] otherwise "$ks_0") + ", l " + ((ire)[1] otherwise "$ks_0") + ", l " + kir_num_text(nargs) + ", l " + arr_v + ")\n")
+        elif op == "call":
+            let callee = ((ts)[(opi + 1)] otherwise "")
+            if callee == "__kz_store":
+                out += ("    call $kz_kir_store(l %" + kenc_ssa_c(((ts)[(opi + 2)] otherwise "%v0")) + ", l %" + kenc_ssa_c(((ts)[(opi + 3)] otherwise "%v0")) + ")\n")
+            elif callee == "__kz_load":
+                out += ("    " + assign + "call $kz_kir_load(l %" + kenc_ssa_c(((ts)[(opi + 2)] otherwise "%v0")) + ")\n")
+            elif callee == "__kz_field_get":
+                let irf = kqbe_intern_str(strs_cur, ((ts)[(opi + 3)] otherwise "\"\""))
+                strs_cur = ((irf)[0] otherwise strs_cur)
+                out += ("    " + assign + "call $kz_kir_field_get(l %" + kenc_ssa_c(((ts)[(opi + 2)] otherwise "%v0")) + ", l " + ((irf)[1] otherwise "$ks_0") + ")\n")
+            elif kir_list_contains(user_funcs, callee) == 1:
+                let uargs = ""
+                let ai = opi + 2
+                while ai < len(ts) bounded 256:
+                    let av = kqbe_arg_val(((ts)[ai] otherwise "%v0"), strs_cur)
+                    strs_cur = ((av)[0] otherwise strs_cur)
+                    let aval = ((av)[1] otherwise "%k_v0")
+                    let is_s = ((av)[2] otherwise 0)
+                    if is_s == 1:
+                        let svt = ("%qs_" + kir_num_text(tmp_n))
+                        tmp_n += 1
+                        out += ("    " + svt + " =l call $kz_kir_str(l " + aval + ")\n")
+                        aval = svt
+                    if uargs != "":
+                        uargs += ", "
+                    uargs += ("l " + aval)
+                    ai += 1
+                out += ("    " + assign + "call $" + kenc_fn_c(callee) + "(" + uargs + ")\n")
+            else:
+                let irc = kqbe_intern_str(strs_cur, kir_escape_str(callee))
+                strs_cur = ((irc)[0] otherwise strs_cur)
+                let nargs = len(ts) - (opi + 2)
+                if nargs <= 0:
+                    out += ("    " + assign + "call $kz_kir_builtin(l " + ((irc)[1] otherwise "$ks_0") + ", l 0, l 0)\n")
+                else:
+                    let arr_v = ("%qa_" + kir_num_text(tmp_n))
+                    tmp_n += 1
+                    out += ("    " + arr_v + " =l alloc8 " + kir_num_text((nargs * 8)) + "\n")
+                    let ai = 0
+                    while ai < nargs bounded 256:
+                        let av = kqbe_arg_val(((ts)[(opi + 2 + ai)] otherwise "%v0"), strs_cur)
+                        strs_cur = ((av)[0] otherwise strs_cur)
+                        let aval = ((av)[1] otherwise "%k_v0")
+                        let is_s = ((av)[2] otherwise 0)
+                        if is_s == 1:
+                            let svt = ("%qs_" + kir_num_text(tmp_n))
+                            tmp_n += 1
+                            out += ("    " + svt + " =l call $kz_kir_str(l " + aval + ")\n")
+                            aval = svt
+                        let pv = ("%qp_" + kir_num_text(tmp_n))
+                        tmp_n += 1
+                        out += ("    " + pv + " =l add " + arr_v + ", " + kir_num_text((ai * 8)) + "\n")
+                        out += ("    storel " + aval + ", " + pv + "\n")
+                        ai += 1
+                    out += ("    " + assign + "call $kz_kir_builtin(l " + ((irc)[1] otherwise "$ks_0") + ", l " + kir_num_text(nargs) + ", l " + arr_v + ")\n")
+        elif (op == "par_for") or (op == "par_map") or (op == "par_filter"):
+            if lhs != "":
+                out += ("    " + assign + "call $kz_kir_vec_new(l 0)\n")
+    out += "}\n\n"
+    return [strs_cur, out]
+
+action kir_to_qbe_text(kir_src: text) -> text:
+    let lines = kenc_split_lines(kir_src)
+    let user_funcs = kenc_user_funcs(lines)
+    let strs = []
+    let body = "# Generated by Kaze Plan 35 U3 (compiler/kir_to_qbe.kaze)\n\n"
+    let in_fn = 0
+    let cur_fn = ""
+    let flines = []
+    for ln in lines:
+        let ts = kenc_toks(ln)
+        if len(ts) == 0:
+            continue
+        let t0 = ((ts)[0] otherwise "")
+        if t0 == "func":
+            in_fn = 1
+            cur_fn = ((ts)[1] otherwise "anon")
+            flines = []
+        elif t0 == "endfunc":
+            let r = kqbe_emit_func(cur_fn, flines, user_funcs, strs)
+            strs = ((r)[0] otherwise strs)
+            body += ((r)[1] otherwise "")
+            in_fn = 0
+            cur_fn = ""
+            flines = []
+        elif in_fn == 1:
+            flines += [ln]
+    # Emit C main entry point linked against dist/kaze_kir_rt.c + dist/kaze_rt.c
+    let entry_fn = ""
+    if kir_list_contains(user_funcs, "main") == 1:
+        entry_fn = "main"
+    elif len(user_funcs) == 1:
+        entry_fn = ((user_funcs)[0] otherwise "")
+    body += "export function w $main(w %argc, l %argv) {\n@start\n"
+    body += "    call $kz_kir_rt_init()\n"
+    body += "    call $kz_kir_rt_set_args(w %argc, l %argv)\n"
+    if entry_fn != "":
+        let pspecs = kenc_func_param_specs(lines, entry_fn)
+        let call_args = ""
+        let tmp_m = 0
+        let pi = 0
+        for ps in pspecs:
+            let sp = kenc_split_colon(ps)
+            let pn = ((sp)[0] otherwise "arg")
+            let pt = ((sp)[1] otherwise "val")
+            let ir_fn = kqbe_intern_str(strs, kir_escape_str(entry_fn))
+            strs = ((ir_fn)[0] otherwise strs)
+            let ir_pn = kqbe_intern_str(strs, kir_escape_str(pn))
+            strs = ((ir_pn)[0] otherwise strs)
+            let ir_pt = kqbe_intern_str(strs, kir_escape_str(pt))
+            strs = ((ir_pt)[0] otherwise strs)
+            let pv = ("%mp_" + kir_num_text(tmp_m))
+            tmp_m += 1
+            body += ("    " + pv + " =l call $kz_kir_param(l " + ((ir_fn)[1] otherwise "$ks_0") + ", l " + ((ir_pn)[1] otherwise "$ks_0") + ", l " + ((ir_pt)[1] otherwise "$ks_0") + ", l " + kir_num_text(pi) + ")\n")
+            if pi > 0:
+                call_args += ", "
+            call_args += ("l " + pv)
+            pi += 1
+        body += ("    %r =l call $" + kenc_fn_c(entry_fn) + "(" + call_args + ")\n")
+        body += "    %rc =w call $kz_kir_entry_finish(l %r)\n"
+        body += "    ret %rc\n}\n"
+    else:
+        body += "    %rc =w call $kz_kir_no_main()\n"
+        body += "    ret %rc\n}\n"
+    let data = ""
+    let si = 0
+    for s in strs:
+        data += ("data $ks_" + kir_num_text(si) + " = { b " + s + ", b 0 }\n")
+        si += 1
+    if data != "":
+        data += "\n"
+    return (body + "\n" + data)

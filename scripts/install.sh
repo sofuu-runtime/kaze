@@ -11,7 +11,8 @@
 #   ${PREFIX}/bin/kaze
 #   ${PREFIX}/bin/kaze-native
 #   ${PREFIX}/lib/kaze/libkaze_{rt,tensor,sitl}.a
-#   ${PREFIX}/lib/kaze/kaze_native_rt.o
+#   ${PREFIX}/lib/kaze/kaze_kir_rt.o
+#   ${PREFIX}/lib/kaze/kaze_rt.o
 #   ${PREFIX}/share/kaze/std/*.kaze
 #   ${PREFIX}/share/kaze/grammars/*
 #
@@ -84,8 +85,11 @@ install -m 0755 "$SOURCE_BIN" "$DEST/bin/kaze"
 if [ -x "$ROOT/bin/kaze-native" ]; then
     install -m 0755 "$ROOT/bin/kaze-native" "$DEST/bin/kaze-native"
 fi
-if [ -f "$ROOT/dist/kaze_native_rt.o" ]; then
-    install -m 0644 "$ROOT/dist/kaze_native_rt.o" "$DEST/lib/kaze/kaze_native_rt.o"
+if [ -f "$ROOT/dist/kaze_kir_rt.o" ]; then
+    install -m 0644 "$ROOT/dist/kaze_kir_rt.o" "$DEST/lib/kaze/kaze_kir_rt.o"
+fi
+if [ -f "$ROOT/dist/kaze_rt.o" ]; then
+    install -m 0644 "$ROOT/dist/kaze_rt.o" "$DEST/lib/kaze/kaze_rt.o"
 fi
 
 for archive in libkaze_rt.a libkaze_tensor.a libkaze_sitl.a libkaze_blas.a; do
