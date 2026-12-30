@@ -173,6 +173,9 @@ struct kz_buf {
 struct kz_vm_t {
     kaze_arena_t arena;
     bool arena_ready;
+    bool owns_arena;
+    bool has_limits;
+    kz_exec_limits_t limits;
 
     uint8_t *bc;
     size_t bc_len;
@@ -1331,25 +1334,85 @@ truncated:
 
 /* ── VM lifecycle ────────────────────────────────────────────────────── */
 
-kz_vm_t *kz_vm_create(const uint8_t *bc, size_t bc_len, size_t arena_bytes, uint64_t fuel_limit)
+kz_outcome_t kz_outcome_of_code(const char *code)
+{
+    if (code == NULL || code[0] == '\0') return KZ_OUTCOME_OK;
+    if (strncmp(code, "E_CAP_", 6) == 0 ||
+        strcmp(code, "E_ARMING_DENIED") == 0 ||
+        strcmp(code, "E_COMMAND_REJECTED") == 0 ||
+        strcmp(code, "E_HTTP_DENIED") == 0 ||
+        strcmp(code, "E_KAZE_CAP_DENIED") == 0 ||
+        strcmp(code, "E_KAZE_HOST") == 0 ||
+        strcmp(code, "E_KAZE_PKG_UNVERIFIED") == 0 ||
+        strcmp(code, "E_KAZE_SWARM_AUTH") == 0 ||
+        strcmp(code, "E_KAZE_TAINT_FLOW") == 0 ||
+        strcmp(code, "E_KAZE_MMIO_UNAVAILABLE") == 0) {
+        return KZ_OUTCOME_DENIED;
+    }
+    if (strcmp(code, "E_HTTP_UNKNOWN") == 0 ||
+        strcmp(code, "E_KAZE_LINK_UNKNOWN") == 0 ||
+        strstr(code, "UNKNOWN") != NULL) {
+        return KZ_OUTCOME_UNKNOWN;
+    }
+    if (strcmp(code, "E_KAZE_LINK") == 0 ||
+        strcmp(code, "E_KAZE_LINK_TIMEOUT") == 0 ||
+        strcmp(code, "E_HTTP_DNS") == 0 ||
+        strcmp(code, "E_KAZE_IO") == 0 ||
+        strcmp(code, "E_KAZE_SWARM_QUORUM_LOST") == 0) {
+        return KZ_OUTCOME_TRANSIENT;
+    }
+    if (strcmp(code, "E_TIMEOUT") == 0 ||
+        strcmp(code, "E_KAZE_DEADLINE_OVERRUN") == 0 ||
+        strcmp(code, "E_KAZE_FUEL_EXHAUSTED") == 0 ||
+        strcmp(code, "E_KAZE_CANCELLED") == 0) {
+        return KZ_OUTCOME_CANCELLED;
+    }
+    if (strcmp(code, "E_KAZE_OOM") == 0 ||
+        strcmp(code, "E_KAZE_OVERFLOW") == 0 ||
+        strcmp(code, "E_KAZE_DIV0") == 0 ||
+        strcmp(code, "E_KAZE_GUARD") == 0 ||
+        strcmp(code, "E_KAZE_CONTRACT") == 0 ||
+        strcmp(code, "E_KAZE_LOOP_BOUND") == 0 ||
+        strcmp(code, "E_KAZE_RECURSION_DEPTH") == 0 ||
+        strcmp(code, "E_KAZE_STACK") == 0 ||
+        strcmp(code, "E_KAZE_STATE") == 0 ||
+        strcmp(code, "E_KAZE_TRAP") == 0 ||
+        strcmp(code, "E_KAZE_IR_INVALID") == 0 ||
+        strcmp(code, "E_SAFETY_VIOLATION") == 0) {
+        return KZ_OUTCOME_FATAL;
+    }
+    return KZ_OUTCOME_INVALID;
+}
+
+size_t kz_vm_arena_need(size_t bc_len)
+{
+    size_t base = (size_t)sizeof(kz_vm_t) +
+                  (size_t)KZ_VM_MAX_FRAMES * KZ_VM_MAX_LOCALS * sizeof(kz_value) +
+                  (size_t)KZ_CAP_JSON_MAX + 1u + 4096u + 65536u;
+    if (bc_len > ((size_t)-1) - base) return (size_t)-1;
+    return base + bc_len;
+}
+
+static kz_vm_t *kz_vm_init_in_arena(const uint8_t *bc, size_t bc_len,
+                                    kaze_arena_t arena, bool owns_arena,
+                                    uint64_t fuel_limit)
 {
     kz_vm_t *vm;
-    kaze_arena_t arena;
-    size_t bytes = arena_bytes == 0 ? (size_t)64 * 1024 * 1024 : arena_bytes;
-
-    g_vm_last_error[0] = 0;
-    if (bc == NULL || bc_len == 0) {
-        kz_copy(g_vm_last_error, sizeof g_vm_last_error, "the module is empty");
+    const char *fi = getenv("KAZE_FAULT_INJECT");
+    if (fi != NULL && strcmp(fi, "vm.bad_bytecode") == 0) {
+        if (owns_arena) kaze_arena_free(&arena);
+        kz_copy(g_vm_last_error, sizeof g_vm_last_error, "E_KAZE_BADCODE: injected malformed bytecode");
         return NULL;
     }
-    if (!kaze_arena_init_heap(&arena, bytes)) {
-        kz_copy(g_vm_last_error, sizeof g_vm_last_error, "cannot reserve the VM arena");
+    if (fi != NULL && strcmp(fi, "arena.oom") == 0) {
+        if (owns_arena) kaze_arena_free(&arena);
+        kz_copy(g_vm_last_error, sizeof g_vm_last_error, "E_KAZE_OOM: injected arena OOM");
         return NULL;
     }
     {
         kz_verify_diag_t vdiag;
         if (!kz_vm_verify_arena(bc, bc_len, NULL, 0, &vdiag, &arena)) {
-            kaze_arena_free(&arena);
+            if (owns_arena) kaze_arena_free(&arena);
             snprintf(g_vm_last_error, sizeof g_vm_last_error, "%s: %s",
                      vdiag.code[0] != 0 ? vdiag.code : "E_KAZE_BADCODE",
                      vdiag.message);
@@ -1358,13 +1421,14 @@ kz_vm_t *kz_vm_create(const uint8_t *bc, size_t bc_len, size_t arena_bytes, uint
     }
     vm = (kz_vm_t *)kmalloc(&arena, sizeof *vm);
     if (vm == NULL) {
-        kaze_arena_free(&arena);
+        if (owns_arena) kaze_arena_free(&arena);
         kz_copy(g_vm_last_error, sizeof g_vm_last_error, "cannot allocate the VM header");
         return NULL;
     }
     memset(vm, 0, sizeof *vm);
     vm->arena = arena;
     vm->arena_ready = true;
+    vm->owns_arena = owns_arena;
     vm->fuel_limit = fuel_limit;
     vm->heap_limit = (size_t)4 * 1024u * 1024u;
     vm->state = KZ_STATE_NEW;
@@ -1397,16 +1461,89 @@ kz_vm_t *kz_vm_create(const uint8_t *bc, size_t bc_len, size_t arena_bytes, uint
     return vm;
 }
 
+kz_vm_t *kz_vm_create(const uint8_t *bc, size_t bc_len, size_t arena_bytes, uint64_t fuel_limit)
+{
+    kaze_arena_t arena;
+    size_t bytes = arena_bytes == 0 ? (size_t)64 * 1024 * 1024 : arena_bytes;
+    g_vm_last_error[0] = 0;
+    if (bc == NULL || bc_len == 0) {
+        kz_copy(g_vm_last_error, sizeof g_vm_last_error, "the module is empty");
+        return NULL;
+    }
+    if (!kaze_arena_init_heap(&arena, bytes)) {
+        kz_copy(g_vm_last_error, sizeof g_vm_last_error, "cannot reserve the VM arena");
+        return NULL;
+    }
+    return kz_vm_init_in_arena(bc, bc_len, arena, true, fuel_limit);
+}
+
+kz_vm_t *kz_vm_create_in_arena(const uint8_t *bc, size_t bc_len, kaze_arena_t *arena, uint64_t fuel_limit)
+{
+    g_vm_last_error[0] = 0;
+    if (bc == NULL || bc_len == 0 || arena == NULL) {
+        kz_copy(g_vm_last_error, sizeof g_vm_last_error, "invalid bytecode or arena");
+        return NULL;
+    }
+    return kz_vm_init_in_arena(bc, bc_len, *arena, false, fuel_limit);
+}
+
+int kz_vm_set_limits(kz_vm_t *vm, const kz_exec_limits_t *limits)
+{
+    if (vm == NULL) return 0;
+    if (limits == NULL) {
+        vm->has_limits = false;
+        memset(&vm->limits, 0, sizeof vm->limits);
+        return 1;
+    }
+    if (limits->version != KAZE_BOUNDARY_VERSION) return 0;
+    vm->limits = *limits;
+    vm->has_limits = true;
+    if (limits->max_fuel > 0) vm->fuel_limit = limits->max_fuel;
+    return 1;
+}
+
+kz_boundary_result_t kz_vm_boundary_result(const kz_vm_t *vm)
+{
+    kz_boundary_result_t r;
+    memset(&r, 0, sizeof r);
+    r.version = KAZE_BOUNDARY_VERSION;
+    if (vm == NULL) {
+        r.outcome = (uint8_t)KZ_OUTCOME_FATAL;
+        r.side_effect = (uint8_t)KZ_EFFECT_PURE;
+        r.code = "E_KAZE_STATE";
+        r.message = g_vm_last_error;
+        return r;
+    }
+    r.line = (uint32_t)(vm->err_line > 0 ? vm->err_line : kz_vm_current_line(vm));
+    r.pc = (uint32_t)kz_vm_current_pc(vm);
+    if (vm->state == KZ_STATE_ERR || vm->err_code[0] != '\0') {
+        r.outcome = (uint8_t)kz_outcome_of_code(vm->err_code);
+        r.side_effect = (r.outcome == KZ_OUTCOME_UNKNOWN || r.outcome == KZ_OUTCOME_DENIED)
+                            ? (uint8_t)KZ_EFFECT_IRREVERSIBLE
+                            : (uint8_t)KZ_EFFECT_PURE;
+        r.retryable = (r.outcome == KZ_OUTCOME_TRANSIENT && r.side_effect <= KZ_EFFECT_IDEMPOTENT_WRITE) ? 1u : 0u;
+        r.code = vm->err_code;
+        r.message = vm->err_msg;
+        return r;
+    }
+    r.outcome = (uint8_t)KZ_OUTCOME_OK;
+    r.side_effect = (uint8_t)KZ_EFFECT_PURE;
+    r.code = "";
+    r.message = "";
+    return r;
+}
+
 void kz_vm_destroy(kz_vm_t *vm)
 {
     kaze_arena_t arena;
+    bool owns;
     if (vm == NULL) return;
     if (!vm->arena_ready) return;
+    owns = vm->owns_arena;
     /* The VM header itself lives inside the arena's first block, so the
-     * header must be copied out before the blocks are released. Freeing
-     * through &vm->arena and then touching it would be a use-after-free. */
+     * header must be copied out before the blocks are released. */
     arena = vm->arena;
-    kaze_arena_free(&arena);
+    if (owns) kaze_arena_free(&arena);
 }
 
 int kz_vm_set_heap_limit(kz_vm_t *vm, size_t heap_bytes)

@@ -153,6 +153,7 @@ void kz_kir_rt_set_source_path(const char *path);
 void kz_kir_rt_init(void);
 void kz_kir_rt_set_args(int argc, char **argv);
 void kz_kir_rt_shutdown(void);
+void kz_kir_rt_add_shutdown(void (*fn)(void));
 kaze_arena_t *kz_kir_rt_arena(void);
 void kz_kir_rt_set_fuel(uint64_t limit);
 KzKirVal kz_kir_param(const char *fn_name, const char *name,
@@ -265,6 +266,12 @@ void kz_kir_trap(const char *outcome, const char *code, int64_t line);
 KzKirVal kz_kir_call_cap(const char *family, const char *verb,
                          const char *effect, int64_t nargs, KzKirVal *args);
 KzKirVal kz_kir_builtin(const char *name, int64_t nargs, KzKirVal *args);
+
+/* Test-only declarative capability mock registry (zero cost when empty) */
+void    kz_kir_mock_clear(void);
+void    kz_kir_mock_set(const char *family, const char *verb, KzKirVal val);
+void    kz_kir_mock_fail(const char *family, const char *verb, const char *code);
+int64_t kz_kir_mock_calls(const char *family, const char *verb);
 
 /* Small helpers for entry printing / formatting / extension bridges */
 void        kz_kir_print_val(KzKirVal v);

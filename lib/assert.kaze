@@ -1,0 +1,53 @@
+# lib/assert.kaze -- Tally helpers so stdlib tests stop repeating expect/check.
+
+needs log
+
+record Tally:
+    failures: num
+    checks: num
+
+action tally_new() -> Tally:
+    ensure (result).failures == 0
+    return Tally(failures: 0, checks: 0)
+
+action tally_fail(t: Tally, label: text) -> Tally:
+    ensure (result).checks == ((t).checks + 1)
+    log.info(("FAIL " + label))
+    return Tally(failures: ((t).failures + 1), checks: ((t).checks + 1))
+
+action tally_pass(t: Tally) -> Tally:
+    ensure (result).checks == ((t).checks + 1)
+    return Tally(failures: (t).failures, checks: ((t).checks + 1))
+
+action assert_true(t: Tally, label: text, ok: bool) -> Tally:
+    if ok:
+        return tally_pass(t)
+    return tally_fail(t, label)
+
+action assert_false(t: Tally, label: text, ok: bool) -> Tally:
+    if ok:
+        return tally_fail(t, label)
+    return tally_pass(t)
+
+action assert_eq(t: Tally, label: text, got: text, want: text) -> Tally:
+    if got == want:
+        return tally_pass(t)
+    return tally_fail(t, label)
+
+action assert_eq_num(t: Tally, label: text, got: num, want: num) -> Tally:
+    if got == want:
+        return tally_pass(t)
+    return tally_fail(t, label)
+
+action assert_near(t: Tally, label: text, got: num, want: num, eps: num) -> Tally:
+    let d = (got - want)
+    if d < 0:
+        d = (0 - d)
+    if d <= eps:
+        return tally_pass(t)
+    return tally_fail(t, label)
+
+action tally_done(t: Tally, name: text) -> num:
+    if (t).failures == 0:
+        log.info((("OK " + name) + ": ") + (t).checks + " checks")
+    return (t).failures

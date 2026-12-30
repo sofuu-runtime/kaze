@@ -1,0 +1,20 @@
+use "./echo.kaze"
+# ext/echo_demo/main.kaze -- Plan 36 E0 acceptance program.
+needs log
+
+action main() -> num:
+    let got = echo_say("hello-ext")
+    if got != "hello-ext":
+        log.info("FAIL echo_say")
+        return 1
+    let caught = 0
+    try:
+        let ignored = echo_boom()
+        log.info(("unexpected " + ignored))
+    otherwise:
+        caught = 1
+    if caught == 0:
+        log.info("FAIL echo_fail was not recoverable")
+        return 1
+    log.info("OK echo_demo")
+    return 0

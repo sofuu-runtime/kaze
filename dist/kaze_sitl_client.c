@@ -224,6 +224,13 @@ KZ_MAYBE_UNUSED static void kz_sitl_connect(void) {
     size_t i;
     int flags;
     if (kz_sitl_up) return;
+    {
+        const char* fi = getenv("KAZE_FAULT_INJECT");
+        if (fi != NULL && strcmp(fi, "link.loss") == 0) {
+            kz_sitl_fail("E_KAZE_LINK", "injected link loss before transmit (Transient)");
+            return;
+        }
+    }
     spec = getenv("KAZE_SITL");
     if (spec == NULL || spec[0] == '\0') {
         kz_sitl_fail("E_KAZE_LINK", "KAZE_SITL is not set; a drone call needs an explicitly selected vehicle");
@@ -297,14 +304,16 @@ KZ_MAYBE_UNUSED static int kz_sitl_wait(kz_sitl_cond cond, const char* what,
         if (cond != NULL && cond() == 1) return 1;
         if (kz_now_s() - start > limit) {
             char msg[256];
-            snprintf(msg, sizeof msg, "the vehicle did not finish %s inside %.1f s", what, limit);
+            snprintf(msg, sizeof msg, "the vehicle did not finish %s inside %.1f s (OutcomeUnknown; do not auto-retry)", what, limit);
             kz_sitl_fail("E_KAZE_LINK_TIMEOUT", msg);
+            return 0;
         }
         if (kz_now_s() - kz_sitl_last_rx > link_limit) {
             char msg[256];
-            snprintf(msg, sizeof msg, "no telemetry from the vehicle for %.1f s while waiting for %s",
+            snprintf(msg, sizeof msg, "no telemetry from the vehicle for %.1f s while waiting for %s (OutcomeUnknown; do not auto-retry)",
                      link_limit, what);
             kz_sitl_fail("E_KAZE_LINK_TIMEOUT", msg);
+            return 0;
         }
         usleep(1000);
     }

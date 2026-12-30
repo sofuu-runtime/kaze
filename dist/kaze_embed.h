@@ -132,7 +132,58 @@ typedef struct kz_host_cbs_t {
     int (*link_silent_ms)(void *ctx, uint64_t *out_ms);
 } kz_host_cbs_t;
 
+/* ── Universal Boundary Contract (kaze-boundary-v1, Plan 31 KP4) ────── */
+
+#define KAZE_BOUNDARY_VERSION 1u
+
+typedef enum {
+    KZ_OUTCOME_OK              = 0,
+    KZ_OUTCOME_DENIED          = 1,
+    KZ_OUTCOME_INVALID         = 2,
+    KZ_OUTCOME_TRANSIENT       = 3,
+    KZ_OUTCOME_UNKNOWN         = 4,
+    KZ_OUTCOME_CANCELLED       = 5,
+    KZ_OUTCOME_FATAL           = 6
+} kz_outcome_t;
+
+typedef enum {
+    KZ_EFFECT_PURE             = 0,
+    KZ_EFFECT_READ_ONLY        = 1,
+    KZ_EFFECT_IDEMPOTENT_WRITE = 2,
+    KZ_EFFECT_NON_IDEMPOTENT   = 3,
+    KZ_EFFECT_IRREVERSIBLE     = 4
+} kz_side_effect_t;
+
+typedef struct kz_boundary_result_t {
+    uint32_t    version;      /* KAZE_BOUNDARY_VERSION (1) */
+    uint8_t     outcome;      /* kz_outcome_t */
+    uint8_t     side_effect;  /* kz_side_effect_t */
+    uint8_t     retryable;    /* 0 or 1 */
+    uint8_t     reserved;
+    uint32_t    line;         /* source line if known, else 0 */
+    uint32_t    pc;           /* VM pc if known, else 0 */
+    const char *code;         /* stable E_KAZE_* / E_CAP_* code (or "" on Ok) */
+    const char *message;      /* bounded UTF-8 diagnostic */
+} kz_boundary_result_t;
+
+typedef struct kz_exec_limits_t {
+    uint32_t    version;         /* KAZE_BOUNDARY_VERSION (1) */
+    uint64_t    deadline_ms;     /* 0 = unbounded */
+    uint64_t    max_arena_bytes; /* 0 = runtime default */
+    uint64_t    max_fuel;        /* 0 = runtime default */
+    const char *run_id;          /* optional correlation id */
+} kz_exec_limits_t;
+
+/* Map any E_* diagnostic code to its canonical kaze-boundary-v1 outcome class. */
+kz_outcome_t kz_outcome_of_code(const char *code);
+
 kz_vm_t *kz_vm_create(const uint8_t *bc, size_t bc_len, size_t arena_bytes, uint64_t fuel_limit);
+/* Caller-owned arena creation (zero heap allocation inside VM when caller
+ * supplies backing storage sized by kz_vm_arena_need). */
+size_t   kz_vm_arena_need(size_t bc_len);
+kz_vm_t *kz_vm_create_in_arena(const uint8_t *bc, size_t bc_len, kaze_arena_t *arena, uint64_t fuel_limit);
+int      kz_vm_set_limits(kz_vm_t *vm, const kz_exec_limits_t *limits);
+kz_boundary_result_t kz_vm_boundary_result(const kz_vm_t *vm);
 void     kz_vm_destroy(kz_vm_t *vm);
 int      kz_vm_set_host(kz_vm_t *vm, const kz_host_cbs_t *cbs);
 /* The collection budget (arrays, maps, points), separate from the arena. */

@@ -508,6 +508,8 @@ action lower_contracts(form: AstNode):
             out += [make_deadline(m_text(m_arg(c, 0)), m_text(m_arg(c, 1)), (c).line)]
         elif h == "wcet":
             out += [make_wcet(m_text(m_arg(c, 0)), (c).line)]
+        elif h == "fails":
+            out += [make_fail_decl(m_text(m_arg(c, 0)), (c).line)]
     return out
 
 action lower_item(form: AstNode):
@@ -1052,6 +1054,18 @@ action emit_stmt_m2(s: AstNode, depth):
         return (ind + "(cancel " + emit_expr_m2(child_at(s, 0)) + ")\n")
     if k == "SEND":
         return (ind + "(send " + emit_expr_m2(child_at(s, 0)) + " " + emit_expr_m2(child_at(s, 1)) + ")\n")
+    if k == "MOCK":
+        let rules = ""
+        for mr in (s).children:
+            if (mr).val_str == "fail":
+                rules = (rules + m2_pad(depth + 1) + "(rule " + m2_atom((mr).name) + " fail " + m2_atom((child_at(mr, 0)).val_str) + ")\n")
+            elif (mr).val_str == "ok":
+                rules = (rules + m2_pad(depth + 1) + "(rule " + m2_atom((mr).name) + " ok)\n")
+            else:
+                rules = (rules + m2_pad(depth + 1) + "(rule " + m2_atom((mr).name) + " val " + emit_expr_m2(child_at(mr, 0)) + ")\n")
+        if rules == "":
+            return (ind + "(mock " + m2_atom((s).name) + ")\n")
+        return (ind + "(mock " + m2_atom((s).name) + "\n" + m2_close_last(rules, ")"))
     if k == "UNKNOWN":
         return (ind + "(unknown)\n")
     return (ind + "(unknown)\n")
@@ -1090,6 +1104,8 @@ action emit_contracts_m2(item: AstNode):
             out = (out + m2_pad(2) + "(deadline " + (c).val_str + " " + m2_atom((c).name) + ")\n")
         elif (c).kind == "WCET":
             out = (out + m2_pad(2) + "(wcet " + (c).val_str + ")\n")
+        elif (c).kind == "FAIL_DECL":
+            out = (out + m2_pad(2) + "(fails " + m2_atom((c).name) + ")\n")
     return out
 
 action emit_item_core_m2(item: AstNode):
@@ -1601,6 +1617,8 @@ action lower_contract2(form: AstNode):
         return [make_deadline(m_text(m2_arg(form, 0)), m_text(m2_arg(form, 1)), (form).line)]
     if h == "wcet":
         return [make_wcet(m_text(m2_arg(form, 0)), (form).line)]
+    if h == "fails":
+        return [make_fail_decl(m_text(m2_arg(form, 0)), (form).line)]
     return []
 
 action lower_block_forms2(form: AstNode, skip_head: num):
@@ -1763,6 +1781,24 @@ action lower_stmt2(form: AstNode):
         return make_cancel(lower_expr2(m2_arg(form, 0)), (form).line)
     if h == "send":
         return make_send(lower_expr2(m2_arg(form, 0)), lower_expr2(m2_arg(form, 1)), (form).line)
+    if h == "mock":
+        let fam = m_text(m2_arg(form, 0))
+        let rules = []
+        let i = 1
+        let n = (len((form).children) - 1)
+        while i < n bounded 1000:
+            let rf = m2_arg(form, i)
+            if m2_head(rf) == "rule":
+                let verb = m_text(m2_arg(rf, 0))
+                let rk = m_text(m2_arg(rf, 1))
+                if rk == "fail":
+                    rules += [make_mock_rule(verb, "fail", make_str(m_text(m2_arg(rf, 2)), (rf).line), (rf).line)]
+                elif rk == "ok":
+                    rules += [make_mock_rule(verb, "ok", make_bool(1, (rf).line), (rf).line)]
+                else:
+                    rules += [make_mock_rule(verb, "val", lower_expr2(m2_arg(rf, 2)), (rf).line)]
+            i += 1
+        return make_mock_block(fam, rules, (form).line)
     return make_stmt("EXPR", "", [lower_expr2(form)], (form).line)
 
 action lower_item2(form: AstNode):
@@ -1799,7 +1835,7 @@ action lower_item2(form: AstNode):
         while i < n bounded 100000:
             let part = m2_arg(form, i)
             let ph = m2_head(part)
-            if (ph == "require") or (ph == "ensure") or (ph == "recursion") or (ph == "fuel") or (ph == "needs") or (ph == "deadline") or (ph == "wcet"):
+            if (ph == "require") or (ph == "ensure") or (ph == "recursion") or (ph == "fuel") or (ph == "needs") or (ph == "deadline") or (ph == "wcet") or (ph == "fails"):
                 contracts += lower_contract2(part)
             elif ph == "contracts":
                 for c in drop_first((part).children):
@@ -1824,7 +1860,7 @@ action lower_item2(form: AstNode):
             if ((part).kind == "A") and (m_text(part) == "->"):
                 i += 1
                 result = m_text(m2_arg(form, i))
-            elif (ph == "require") or (ph == "ensure") or (ph == "recursion") or (ph == "fuel") or (ph == "needs") or (ph == "deadline") or (ph == "wcet"):
+            elif (ph == "require") or (ph == "ensure") or (ph == "recursion") or (ph == "fuel") or (ph == "needs") or (ph == "deadline") or (ph == "wcet") or (ph == "fails"):
                 contracts += lower_contract2(part)
             elif ph == "contracts":
                 for c in drop_first((part).children):

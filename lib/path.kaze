@@ -1,0 +1,136 @@
+# lib/path.kaze -- pure path-string math. No filesystem syscalls.
+#
+# Separators are `/`. Backslash is treated as an ordinary character so a
+# Windows-looking name is not silently rewritten. NUL bytes cannot appear in
+# Kaze text; a caller that somehow produced one still gets a rejected empty
+# result from path_normalize. `..` is collapsed lexically and never claims to
+# resolve a symlink.
+
+action path_has_nul(t: text) -> num:
+    let i = 0
+    let n = len(t)
+    while i < n bounded 1000000:
+        if byte_at(t, i) == 0:
+            return 1
+        i += 1
+    return 0
+
+action path_is_abs(p: text) -> bool:
+    if path_has_nul(p) == 1:
+        return false
+    if len(p) == 0:
+        return false
+    return ((p)[0] otherwise "") == "/"
+
+action path_join(a: text, b: text) -> text:
+    if (path_has_nul(a) == 1) or (path_has_nul(b) == 1):
+        return ""
+    if len(b) == 0:
+        return a
+    if path_is_abs(b):
+        return b
+    if len(a) == 0:
+        return b
+    if ((a)[(len(a) - 1)] otherwise "") == "/":
+        return (a + b)
+    return ((a + "/") + b)
+
+action path_dirname(p: text) -> text:
+    if path_has_nul(p) == 1:
+        return ""
+    let n = len(p)
+    if n == 0:
+        return "."
+    let i = (n - 1)
+    while (i >= 0) and (((p)[i] otherwise "") == "/") bounded 1000000:
+        if i == 0:
+            return "/"
+        i -= 1
+    while (i >= 0) and (((p)[i] otherwise "") != "/") bounded 1000000:
+        i -= 1
+    if i < 0:
+        return "."
+    if i == 0:
+        return "/"
+    return slice(p, 0, i)
+
+action path_basename(p: text) -> text:
+    if path_has_nul(p) == 1:
+        return ""
+    let n = len(p)
+    if n == 0:
+        return ""
+    let end = n
+    while (end > 1) and (((p)[(end - 1)] otherwise "") == "/") bounded 1000000:
+        end -= 1
+    let i = (end - 1)
+    while (i >= 0) and (((p)[i] otherwise "") != "/") bounded 1000000:
+        i -= 1
+    return slice(p, (i + 1), end)
+
+action path_ext(p: text) -> text:
+    let base = path_basename(p)
+    let n = len(base)
+    let i = (n - 1)
+    while i > 0 bounded 1000000:
+        if ((base)[i] otherwise "") == ".":
+            return slice(base, i, n)
+        i -= 1
+    return ""
+
+action path_stem(p: text) -> text:
+    let base = path_basename(p)
+    let ext = path_ext(p)
+    if len(ext) == 0:
+        return base
+    return slice(base, 0, (len(base) - len(ext)))
+
+action path_normalize(p: text) -> text:
+    ensure len(result) >= 0
+    if path_has_nul(p) == 1:
+        return ""
+    let abs = path_is_abs(p)
+    let parts = []
+    let cur = ""
+    let i = 0
+    let n = len(p)
+    while i <= n bounded 1000000:
+        let c = ""
+        if i < n:
+            c = ((p)[i] otherwise "")
+        if (i == n) or (c == "/"):
+            if cur == "..":
+                if len(parts) > 0:
+                    let last = ((parts)[(len(parts) - 1)] otherwise "")
+                    if last != "..":
+                        let next = []
+                        let k = 0
+                        while k < (len(parts) - 1) bounded 1000000:
+                            next += [((parts)[k] otherwise "")]
+                            k += 1
+                        parts = next
+                    elif abs == false:
+                        parts += [cur]
+                elif abs == false:
+                    parts += [cur]
+            elif (cur != "") and (cur != "."):
+                parts += [cur]
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    let out = ""
+    if abs:
+        out = "/"
+    let j = 0
+    while j < len(parts) bounded 1000000:
+        if (j > 0) or abs:
+            if (len(out) > 0) and (((out)[(len(out) - 1)] otherwise "") != "/"):
+                out += "/"
+        out += ((parts)[j] otherwise "")
+        j += 1
+    if out == "":
+        if abs:
+            return "/"
+        return "."
+    return out

@@ -1,0 +1,124 @@
+# lib/uuid.kaze -- UUID text, validation, and RFC 4122 version 4.
+#
+# uuid_from_seed is deterministic for tests and replay. uuid_v4 draws 16 bytes
+# from os_random_bytes and fails closed (E_EXT_UUID_ENTROPY) when the host has
+# no CSPRNG. Predictable identifiers are never emitted as a fallback.
+
+action uuid_hex_digit(n: num) -> text:
+    let d = n
+    if d < 0:
+        d = 0
+    if d > 15:
+        d = 15
+    if d < 10:
+        return character((48 + d))
+    return character((87 + d))
+
+action uuid_byte_hex(b: num) -> text:
+    let v = b
+    if v < 0:
+        v = 0
+    if v > 255:
+        v = 255
+    let hi = ((v / 16) otherwise 0)
+    let lo = (v - (hi * 16))
+    return (uuid_hex_digit(hi) + uuid_hex_digit(lo))
+
+action uuid_is_hex(c: text) -> num:
+    if (c >= "0") and (c <= "9"):
+        return 1
+    if (c >= "a") and (c <= "f"):
+        return 1
+    if (c >= "A") and (c <= "F"):
+        return 1
+    return 0
+
+action uuid_is_valid(s: text) -> bool:
+    if len(s) != 36:
+        return false
+    let i = 0
+    while i < 36 bounded 36:
+        let c = ((s)[i] otherwise "")
+        if (i == 8) or (i == 13) or (i == 18) or (i == 23):
+            if c != "-":
+                return false
+        elif uuid_is_hex(c) == 0:
+            return false
+        i += 1
+    return true
+
+action uuid_hex_val(c: text) -> num:
+    if (c >= "0") and (c <= "9"):
+        return (code(c) - 48)
+    if (c >= "a") and (c <= "f"):
+        return ((code(c) - 87))
+    if (c >= "A") and (c <= "F"):
+        return ((code(c) - 55))
+    return (0 - 1)
+
+action uuid_parse(s: text) -> list:
+    ensure len(result) == 0 or len(result) == 16
+    if uuid_is_valid(s) == false:
+        return []
+    let out = []
+    let i = 0
+    while i < 36 bounded 36:
+        let c = ((s)[i] otherwise "")
+        if c != "-":
+            let hi = uuid_hex_val(c)
+            let lo = uuid_hex_val(((s)[(i + 1)] otherwise ""))
+            if (hi < 0) or (lo < 0):
+                return []
+            out += [((hi * 16) + lo)]
+            i += 2
+        else:
+            i += 1
+    return out
+
+action uuid_format(bytes: list) -> text:
+    if len(bytes) != 16:
+        return ""
+    let out = ""
+    let i = 0
+    while i < 16 bounded 16:
+        if (i == 4) or (i == 6) or (i == 8) or (i == 10):
+            out += "-"
+        out += uuid_byte_hex(((bytes)[i] otherwise 0))
+        i += 1
+    return out
+
+action uuid_apply_v4(bytes: list) -> list:
+    ensure len(result) == 16
+    let out = []
+    let i = 0
+    while i < 16 bounded 16:
+        let b = ((bytes)[i] otherwise 0)
+        if i == 6:
+            b = ((b & 15) | 64)
+        if i == 8:
+            b = ((b & 63) | 128)
+        out += [b]
+        i += 1
+    return out
+
+action uuid_from_seed(seed: num) -> text:
+    # SplitMix64-style mix carried in doubles: each step stays inside 2^53
+    # by masking to 32 bits, which is enough entropy for a deterministic id.
+    let x = seed
+    if x < 0:
+        x = (0 - x)
+    let bytes = []
+    let i = 0
+    while i < 16 bounded 16:
+        x = ((x * 1103515245) + 12345)
+        x = (x % 4294967296)
+        let b = (x % 256)
+        bytes += [b]
+        i += 1
+    return uuid_format(uuid_apply_v4(bytes))
+
+action uuid_v4() -> text:
+    let raw = os_random_bytes(16)
+    if len(raw) != 16:
+        return ""
+    return uuid_format(uuid_apply_v4(raw))

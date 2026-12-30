@@ -852,6 +852,31 @@ action lsp_record_fields(lines, from, base_indent):
             j += 1
     return out
 
+action lsp_routine_contracts(lines, from, base_indent):
+    let n = len(lines)
+    let j = from
+    let out = ""
+    let going = 1
+    while (j < n) and (going == 1) bounded 64:
+        let clean = lsp_strip_comment(((lines)[j] otherwise ""))
+        let tt = lsp_ltrim(clean)
+        let t = lsp_rtrim(((tt)[0] otherwise ""))
+        let indent = ((tt)[1] otherwise 0)
+        if len(t) == 0:
+            j += 1
+        elif indent <= base_indent:
+            going = 0
+        else:
+            let fw = lsp_first_word(t)
+            if (fw == "needs") or (fw == "fails"):
+                out = (out + "\n    " + t)
+                j += 1
+            elif (fw == "requires") or (fw == "ensures") or (fw == "require") or (fw == "ensure") or (fw == "recursion") or (fw == "fuel"):
+                j += 1
+            else:
+                going = 0
+    return out
+
 action lsp_scan_decls(text) -> list:
     let lines = lsp_split_lines(text)
     let n = len(lines)
@@ -873,7 +898,8 @@ action lsp_scan_decls(text) -> list:
             let name = lsp_leading_ident(rest)
             if len(name) > 0:
                 let params = lsp_params_of(rest)
-                let signature = (word + " " + name + "(" + params + ")")
+                let contracts = lsp_routine_contracts(lines, (i + 1), indent)
+                let signature = (word + " " + name + "(" + params + ")" + contracts)
                 decls += [LspDecl(kind: word, name: name, params: params, signature: signature, line: (i + 1), col: (indent + len(word) + 1))]
         elif word == "record":
             let rest = lsp_after_first_word(t)

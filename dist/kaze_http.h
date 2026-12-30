@@ -530,6 +530,23 @@ KZ_MAYBE_UNUSED static inline KzValue kz_http_request(KzValue method_v, KzValue 
             return kz_http_result(0, 0, "", "", "E_HTTP_DENIED: set KAZE_HTTP=1 to grant network access");
         }
     }
+    {
+        const char* fi = getenv("KAZE_FAULT_INJECT");
+        if (fi != NULL) {
+            if (strcmp(fi, "http.dns_fail") == 0) {
+                return kz_http_result(0, 0, "", "", "E_HTTP_DNS: injected DNS failure (Transient)");
+            }
+            if (strcmp(fi, "http.ssrf_redirect") == 0) {
+                return kz_http_result(0, 302, "", "", "E_HTTP_DENIED: injected SSRF redirect block (Denied)");
+            }
+            if (strcmp(fi, "http.drop_mid_body") == 0) {
+                if (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0) {
+                    return kz_http_result(0, 0, "", "", "E_HTTP_UNKNOWN: injected mid-body drop after send (OutcomeUnknown; do not auto-retry)");
+                }
+                return kz_http_result(0, 0, "", "", "E_HTTP_DNS: injected mid-body drop on read-only request (Transient)");
+            }
+        }
+    }
     if (!kz_http_host_of(url, host, sizeof host)) {
         return kz_http_result(0, 0, "", "", "E_HTTP_URL: expected an absolute http(s) URL");
     }
@@ -686,7 +703,18 @@ KZ_MAYBE_UNUSED static inline KzValue kz_http_request(KzValue method_v, KzValue 
         return result;
     }
     if (rc != CURLE_OK || too_large) {
-        snprintf(error, sizeof error, "%s", kz_http_error(rc, too_large));
+        long req_size = 0;
+        int is_write = (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0);
+        curl_easy_getinfo(curl, CURLINFO_REQUEST_SIZE, &req_size);
+        if (is_write && req_size > 0 &&
+            (rc == CURLE_OPERATION_TIMEDOUT || rc == CURLE_RECV_ERROR ||
+             rc == CURLE_GOT_NOTHING || rc == CURLE_PARTIAL_FILE)) {
+            snprintf(error, sizeof error,
+                     "E_HTTP_UNKNOWN: OutcomeUnknown after transmitting %ld bytes (%s); do not auto-retry",
+                     req_size, curl_easy_strerror(rc));
+        } else {
+            snprintf(error, sizeof error, "%s", kz_http_error(rc, too_large));
+        }
         result = kz_http_result(0, status, response_headers.data ? response_headers.data : "",
                                 response.data ? response.data : "", error);
     } else {

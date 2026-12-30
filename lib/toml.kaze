@@ -1,0 +1,454 @@
+# lib/toml.kaze -- practical TOML subset: tables, inline tables, strings,
+# numbers, bools, arrays, and # comments. Enough for kaze.toml-shaped files
+# and ordinary config, without datetime or multiline strings.
+
+record TomlVal:
+    kind: text
+    str: text
+    num: num
+    b: bool
+    items: list
+    keys: list
+    vals: list
+
+record TomlDoc:
+    ok: bool
+    code: text
+    root: TomlVal
+
+record TomlSt:
+    src: text
+    pos: num
+    err: text
+
+action toml_nil() -> TomlVal:
+    ensure (result).kind == "nil"
+    return TomlVal(kind: "nil", str: "", num: 0, b: false, items: [], keys: [], vals: [])
+
+action toml_str(s: text) -> TomlVal:
+    ensure (result).kind == "str"
+    return TomlVal(kind: "str", str: s, num: 0, b: false, items: [], keys: [], vals: [])
+
+action toml_num(n: num) -> TomlVal:
+    ensure (result).kind == "num"
+    return TomlVal(kind: "num", str: "", num: n, b: false, items: [], keys: [], vals: [])
+
+action toml_bool(v: bool) -> TomlVal:
+    ensure (result).kind == "bool"
+    return TomlVal(kind: "bool", str: "", num: 0, b: v, items: [], keys: [], vals: [])
+
+action toml_arr(items: list) -> TomlVal:
+    ensure (result).kind == "arr"
+    return TomlVal(kind: "arr", str: "", num: 0, b: false, items: items, keys: [], vals: [])
+
+action toml_tbl(keys: list, vals: list) -> TomlVal:
+    ensure (result).kind == "tbl"
+    return TomlVal(kind: "tbl", str: "", num: 0, b: false, items: [], keys: keys, vals: vals)
+
+action toml_st(src: text, pos: num, err: text) -> TomlSt:
+    ensure (result).pos >= 0
+    return TomlSt(src: src, pos: pos, err: err)
+
+action toml_skip(st: TomlSt) -> TomlSt:
+    recursion bounded 100000
+    let s = (st).src
+    let i = (st).pos
+    let n = len(s)
+    let going = 1
+    while (i < n) and (going == 1) and ((st).err == "") bounded 1000000:
+        let c = ((s)[i] otherwise "")
+        if (c == " ") or (c == "\t") or (c == "\n") or (c == character(13)):
+            i += 1
+        elif c == "#":
+            while (i < n) and (((s)[i] otherwise "") != "\n") bounded 1000000:
+                i += 1
+        else:
+            going = 0
+    return toml_st(s, i, (st).err)
+
+action toml_peek(st: TomlSt) -> text:
+    let s = (st).src
+    if (st).pos >= len(s):
+        return ""
+    return ((s)[(st).pos] otherwise "")
+
+action toml_parse_string(st: TomlSt) -> list:
+    ensure len(result) == 2
+    let s = (st).src
+    let i = (st).pos
+    let n = len(s)
+    if (i >= n) or (((s)[i] otherwise "") != "\""):
+        return [toml_nil(), toml_st(s, i, "E_TOML_STRING")]
+    i += 1
+    let out = ""
+    while i < n bounded 1000000:
+        let c = ((s)[i] otherwise "")
+        if c == "\"":
+            return [toml_str(out), toml_st(s, (i + 1), "")]
+        if c == "\\":
+            if (i + 1) >= n:
+                return [toml_nil(), toml_st(s, i, "E_TOML_STRING")]
+            let e = ((s)[(i + 1)] otherwise "")
+            if e == "n":
+                out += "\n"
+            elif e == "t":
+                out += "\t"
+            elif e == "r":
+                out += character(13)
+            elif e == "\\":
+                out += "\\"
+            elif e == "\"":
+                out += "\""
+            else:
+                return [toml_nil(), toml_st(s, i, "E_TOML_ESCAPE")]
+            i += 2
+        else:
+            out += c
+            i += 1
+    return [toml_nil(), toml_st(s, i, "E_TOML_STRING")]
+
+action toml_parse_bare(st: TomlSt) -> list:
+    ensure len(result) == 2
+    let s = (st).src
+    let i = (st).pos
+    let n = len(s)
+    let out = ""
+    while i < n bounded 1000000:
+        let c = ((s)[i] otherwise "")
+        let ok = 0
+        if (c >= "a") and (c <= "z"):
+            ok = 1
+        if (c >= "A") and (c <= "Z"):
+            ok = 1
+        if (c >= "0") and (c <= "9"):
+            ok = 1
+        if (c == "_") or (c == "-") or (c == "."):
+            ok = 1
+        if ok == 0:
+            break
+        out += c
+        i += 1
+    if out == "":
+        return [toml_nil(), toml_st(s, i, "E_TOML_KEY")]
+    return [toml_str(out), toml_st(s, i, "")]
+
+action toml_parse_number(st: TomlSt) -> list:
+    ensure len(result) == 2
+    let s = (st).src
+    let i = (st).pos
+    let n = len(s)
+    let raw = ""
+    if (i < n) and ((((s)[i] otherwise "") == "-") or (((s)[i] otherwise "") == "+")):
+        raw += ((s)[i] otherwise "")
+        i += 1
+    let digits = 0
+    while i < n bounded 64:
+        let c = ((s)[i] otherwise "")
+        if (c >= "0") and (c <= "9"):
+            raw += c
+            digits += 1
+            i += 1
+        elif (c == ".") or (c == "e") or (c == "E") or (c == "+") or (c == "-"):
+            raw += c
+            i += 1
+        else:
+            break
+    if digits == 0:
+        return [toml_nil(), toml_st(s, i, "E_TOML_NUMBER")]
+    return [toml_num(toml_num_of(raw)), toml_st(s, i, "")]
+
+action toml_num_of(raw: text) -> num:
+    let n = len(raw)
+    let i = 0
+    let sign = 1
+    if n == 0:
+        return 0
+    if ((raw)[0] otherwise "") == "-":
+        sign = (0 - 1)
+        i = 1
+    elif ((raw)[0] otherwise "") == "+":
+        i = 1
+    let acc = 0
+    let frac = 0
+    let div = 1
+    while i < n bounded 64:
+        let c = ((raw)[i] otherwise "")
+        if c == ".":
+            frac = 1
+        elif (c >= "0") and (c <= "9"):
+            acc = ((acc * 10) + (code(c) - 48))
+            if frac == 1:
+                div = (div * 10)
+        else:
+            i = n
+        i += 1
+    return ((sign * acc) / div)
+
+action toml_parse_value(st: TomlSt) -> list:
+    ensure len(result) == 2
+    recursion bounded 64
+    let cur = toml_skip(st)
+    if (cur).err != "":
+        return [toml_nil(), cur]
+    let c = toml_peek(cur)
+    if c == "\"":
+        return toml_parse_string(cur)
+    if c == "[":
+        return toml_parse_array(cur)
+    if c == "{":
+        return toml_parse_inline(cur)
+    if (c == "t") or (c == "f"):
+        let bare = toml_parse_bare(cur)
+        let w = (((bare)[0] otherwise toml_nil())).str
+        let nxt = ((bare)[1] otherwise cur)
+        if w == "true":
+            return [toml_bool(true), nxt]
+        if w == "false":
+            return [toml_bool(false), nxt]
+        return [toml_nil(), toml_st((cur).src, (cur).pos, "E_TOML_VALUE")]
+    if (c == "-") or (c == "+") or ((c >= "0") and (c <= "9")):
+        return toml_parse_number(cur)
+    return [toml_nil(), toml_st((cur).src, (cur).pos, "E_TOML_VALUE")]
+
+action toml_parse_array(st: TomlSt) -> list:
+    ensure len(result) == 2
+    recursion bounded 64
+    let s = (st).src
+    let i = ((st).pos + 1)
+    let items = []
+    let cur = toml_skip(toml_st(s, i, ""))
+    if toml_peek(cur) == "]":
+        return [toml_arr(items), toml_st(s, ((cur).pos + 1), "")]
+    let going = 1
+    while (going == 1) and ((cur).err == "") bounded 100000:
+        let pv = toml_parse_value(cur)
+        let v = ((pv)[0] otherwise toml_nil())
+        cur = toml_skip(((pv)[1] otherwise cur))
+        if (v).kind == "nil":
+            return [toml_nil(), toml_st(s, (cur).pos, "E_TOML_VALUE")]
+        items += [v]
+        if toml_peek(cur) == ",":
+            cur = toml_skip(toml_st(s, ((cur).pos + 1), ""))
+            if toml_peek(cur) == "]":
+                going = 0
+        elif toml_peek(cur) == "]":
+            going = 0
+        else:
+            return [toml_nil(), toml_st(s, (cur).pos, "E_TOML_ARRAY")]
+    if toml_peek(cur) != "]":
+        return [toml_nil(), toml_st(s, (cur).pos, "E_TOML_ARRAY")]
+    return [toml_arr(items), toml_st(s, ((cur).pos + 1), "")]
+
+action toml_tbl_set(tbl: TomlVal, key: text, val: TomlVal) -> TomlVal:
+    ensure (result).kind == "tbl"
+    let keys = (tbl).keys
+    let vals = (tbl).vals
+    let i = 0
+    let found = 0
+    while i < len(keys) bounded 100000:
+        if ((keys)[i] otherwise "") == key:
+            let nv = []
+            let j = 0
+            while j < len(vals) bounded 100000:
+                if j == i:
+                    nv += [val]
+                else:
+                    nv += [((vals)[j] otherwise toml_nil())]
+                j += 1
+            return toml_tbl(keys, nv)
+        i += 1
+    keys += [key]
+    vals += [val]
+    return toml_tbl(keys, vals)
+
+action toml_parse_inline(st: TomlSt) -> list:
+    ensure len(result) == 2
+    recursion bounded 64
+    let s = (st).src
+    let cur = toml_skip(toml_st(s, ((st).pos + 1), ""))
+    let tbl = toml_tbl([], [])
+    if toml_peek(cur) == "}":
+        return [tbl, toml_st(s, ((cur).pos + 1), "")]
+    let going = 1
+    while (going == 1) bounded 100000:
+        let keyp = toml_parse_key(cur)
+        let key = ((keyp)[0] otherwise "")
+        cur = toml_skip(((keyp)[1] otherwise cur))
+        if (key == "") or (toml_peek(cur) != "="):
+            return [toml_nil(), toml_st(s, (cur).pos, "E_TOML_INLINE")]
+        cur = toml_skip(toml_st(s, ((cur).pos + 1), ""))
+        let pv = toml_parse_value(cur)
+        let v = ((pv)[0] otherwise toml_nil())
+        cur = toml_skip(((pv)[1] otherwise cur))
+        if (v).kind == "nil":
+            return [toml_nil(), toml_st(s, (cur).pos, "E_TOML_VALUE")]
+        tbl = toml_tbl_set(tbl, key, v)
+        if toml_peek(cur) == ",":
+            cur = toml_skip(toml_st(s, ((cur).pos + 1), ""))
+        elif toml_peek(cur) == "}":
+            going = 0
+        else:
+            return [toml_nil(), toml_st(s, (cur).pos, "E_TOML_INLINE")]
+    if toml_peek(cur) != "}":
+        return [toml_nil(), toml_st(s, (cur).pos, "E_TOML_INLINE")]
+    return [tbl, toml_st(s, ((cur).pos + 1), "")]
+
+action toml_parse_key(st: TomlSt) -> list:
+    ensure len(result) == 2
+    let cur = toml_skip(st)
+    if toml_peek(cur) == "\"":
+        let ps = toml_parse_string(cur)
+        let v = ((ps)[0] otherwise toml_nil())
+        return [(v).str, ((ps)[1] otherwise cur)]
+    let bare = toml_parse_bare(cur)
+    let v = ((bare)[0] otherwise toml_nil())
+    return [(v).str, ((bare)[1] otherwise cur)]
+
+action toml_ensure_table(root: TomlVal, path: list) -> TomlVal:
+    ensure (result).kind == "tbl"
+    recursion bounded 32
+    if len(path) == 0:
+        return root
+    let head = ((path)[0] otherwise "")
+    let rest = []
+    let i = 1
+    while i < len(path) bounded 32:
+        rest += [((path)[i] otherwise "")]
+        i += 1
+    let child = toml_tbl_get(root, head)
+    if (child).kind != "tbl":
+        child = toml_tbl([], [])
+    child = toml_ensure_table(child, rest)
+    return toml_tbl_set(root, head, child)
+
+action toml_tbl_get(tbl: TomlVal, key: text) -> TomlVal:
+    let i = 0
+    while i < len((tbl).keys) bounded 100000:
+        if (((tbl).keys)[i] otherwise "") == key:
+            return (((tbl).vals)[i] otherwise toml_nil())
+        i += 1
+    return toml_nil()
+
+action toml_set_path(root: TomlVal, path: list, key: text, val: TomlVal) -> TomlVal:
+    ensure (result).kind == "tbl"
+    recursion bounded 32
+    if len(path) == 0:
+        return toml_tbl_set(root, key, val)
+    let head = ((path)[0] otherwise "")
+    let rest = []
+    let i = 1
+    while i < len(path) bounded 32:
+        rest += [((path)[i] otherwise "")]
+        i += 1
+    let child = toml_tbl_get(root, head)
+    if (child).kind != "tbl":
+        child = toml_tbl([], [])
+    child = toml_set_path(child, rest, key, val)
+    return toml_tbl_set(root, head, child)
+
+action toml_parse(src: text) -> TomlDoc:
+    ensure (result).ok == true or (result).ok == false
+    let root = toml_tbl([], [])
+    let path = []
+    let st = toml_skip(toml_st(src, 0, ""))
+    let n = len(src)
+    let guard = 0
+    while ((st).pos < n) and (guard < 100000) bounded 100002:
+        guard += 1
+        st = toml_skip(st)
+        if (st).pos >= n:
+            break
+        if toml_peek(st) == "[":
+            let arr = 0
+            let p = ((st).pos + 1)
+            if (p < n) and (((src)[p] otherwise "") == "["):
+                arr = 1
+                p += 1
+            path = []
+            let cur = toml_st(src, p, "")
+            let going = 1
+            while going == 1 bounded 32:
+                let kp = toml_parse_key(cur)
+                let k = ((kp)[0] otherwise "")
+                cur = toml_skip(((kp)[1] otherwise cur))
+                if k == "":
+                    return TomlDoc(ok: false, code: "E_TOML_TABLE", root: toml_nil())
+                path += [k]
+                if toml_peek(cur) == ".":
+                    cur = toml_st(src, ((cur).pos + 1), "")
+                else:
+                    going = 0
+            if toml_peek(cur) != "]":
+                return TomlDoc(ok: false, code: "E_TOML_TABLE", root: toml_nil())
+            cur = toml_st(src, ((cur).pos + 1), "")
+            if arr == 1:
+                if toml_peek(cur) != "]":
+                    return TomlDoc(ok: false, code: "E_TOML_TABLE", root: toml_nil())
+                cur = toml_st(src, ((cur).pos + 1), "")
+            st = cur
+            root = toml_ensure_table(root, path)
+        else:
+            let kp = toml_parse_key(st)
+            let key = ((kp)[0] otherwise "")
+            st = toml_skip(((kp)[1] otherwise st))
+            if (key == "") or (toml_peek(st) != "="):
+                return TomlDoc(ok: false, code: "E_TOML_ASSIGN", root: toml_nil())
+            st = toml_st(src, ((st).pos + 1), "")
+            let pv = toml_parse_value(st)
+            let v = ((pv)[0] otherwise toml_nil())
+            st = ((pv)[1] otherwise st)
+            if (v).kind == "nil":
+                return TomlDoc(ok: false, code: "E_TOML_VALUE", root: toml_nil())
+            root = toml_set_path(root, path, key, v)
+    return TomlDoc(ok: true, code: "", root: root)
+
+action toml_walk(root: TomlVal, dotted: text) -> TomlVal:
+    let cur = root
+    let part = ""
+    let i = 0
+    let n = len(dotted)
+    while i <= n bounded 256:
+        let c = ""
+        if i < n:
+            c = ((dotted)[i] otherwise "")
+        if (i == n) or (c == "."):
+            if part != "":
+                cur = toml_tbl_get(cur, part)
+                part = ""
+        else:
+            part += c
+        i += 1
+    return cur
+
+action toml_get_str(doc: TomlDoc, dotted: text, fallback: text) -> text:
+    if (doc).ok == false:
+        return fallback
+    let v = toml_walk((doc).root, dotted)
+    if (v).kind == "str":
+        return (v).str
+    return fallback
+
+action toml_get_num(doc: TomlDoc, dotted: text, fallback: num) -> num:
+    if (doc).ok == false:
+        return fallback
+    let v = toml_walk((doc).root, dotted)
+    if (v).kind == "num":
+        return (v).num
+    return fallback
+
+action toml_get_bool(doc: TomlDoc, dotted: text, fallback: bool) -> bool:
+    if (doc).ok == false:
+        return fallback
+    let v = toml_walk((doc).root, dotted)
+    if (v).kind == "bool":
+        return (v).b
+    return fallback
+
+action toml_get_list(doc: TomlDoc, dotted: text) -> list:
+    ensure len(result) >= 0
+    if (doc).ok == false:
+        return []
+    let v = toml_walk((doc).root, dotted)
+    if (v).kind == "arr":
+        return (v).items
+    return []

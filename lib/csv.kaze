@@ -1,0 +1,156 @@
+# lib/csv.kaze -- RFC 4180 CSV. Quoted fields, doubled quotes, CRLF or LF.
+#
+# Bounds: 100,000 rows and 4,096 columns. An unclosed quote returns a CsvDoc
+# with ok = false and code E_CSV_QUOTE rather than trapping.
+
+record CsvDoc:
+    ok: bool
+    code: text
+    rows: list
+
+record CsvRow:
+    ok: bool
+    code: text
+    fields: list
+    next: num
+
+action csv_fail_doc(code: text) -> CsvDoc:
+    ensure (result).ok == false
+    return CsvDoc(ok: false, code: code, rows: [])
+
+action csv_fail_row(code: text, next: num) -> CsvRow:
+    ensure (result).ok == false
+    return CsvRow(ok: false, code: code, fields: [], next: next)
+
+action csv_is_nl(t: text, i: num) -> num:
+    let n = len(t)
+    if i >= n:
+        return 0
+    let b = byte_at(t, i)
+    if b == 10:
+        return 1
+    if (b == 13) and ((i + 1) < n) and (byte_at(t, (i + 1)) == 10):
+        return 2
+    if b == 13:
+        return 1
+    return 0
+
+action csv_parse_row_at(t: text, start: num) -> CsvRow:
+    ensure (result).next >= start
+    let n = len(t)
+    let i = start
+    let fields = []
+    let cur = ""
+    let quoted = 0
+    let field_quoted = 0
+    if start > n:
+        return csv_fail_row("E_CSV_RANGE", n)
+    while i <= n bounded 1000000:
+        if len(fields) > 4096:
+            return csv_fail_row("E_CSV_COLS", i)
+        if i == n:
+            if quoted == 1:
+                return csv_fail_row("E_CSV_QUOTE", i)
+            fields += [cur]
+            return CsvRow(ok: true, code: "", fields: fields, next: n)
+        let nl = csv_is_nl(t, i)
+        let b = byte_at(t, i)
+        if quoted == 1:
+            if b == 34:
+                if ((i + 1) < n) and (byte_at(t, (i + 1)) == 34):
+                    cur += "\""
+                    i += 2
+                else:
+                    quoted = 0
+                    i += 1
+            else:
+                cur += ((t)[i] otherwise "")
+                i += 1
+        elif (nl > 0) and (field_quoted == 0 or quoted == 0):
+            fields += [cur]
+            return CsvRow(ok: true, code: "", fields: fields, next: (i + nl))
+        elif b == 44:
+            fields += [cur]
+            cur = ""
+            field_quoted = 0
+            i += 1
+        elif (b == 34) and (len(cur) == 0) and (field_quoted == 0):
+            quoted = 1
+            field_quoted = 1
+            i += 1
+        else:
+            cur += ((t)[i] otherwise "")
+            i += 1
+    return csv_fail_row("E_CSV_QUOTE", n)
+
+action csv_parse_row(t: text) -> list:
+    ensure len(result) >= 0
+    let row = csv_parse_row_at(t, 0)
+    if (row).ok == false:
+        return []
+    return (row).fields
+
+action csv_parse(t: text) -> CsvDoc:
+    ensure (result).ok == true or (result).ok == false
+    let n = len(t)
+    let i = 0
+    let rows = []
+    if n == 0:
+        return CsvDoc(ok: true, code: "", rows: [])
+    while i < n bounded 100000:
+        if len(rows) >= 100000:
+            return csv_fail_doc("E_CSV_ROWS")
+        let row = csv_parse_row_at(t, i)
+        if (row).ok == false:
+            return csv_fail_doc((row).code)
+        rows += [(row).fields]
+        if (row).next <= i:
+            return csv_fail_doc("E_CSV_STUCK")
+        i = (row).next
+        if (i == n) and (n > 0):
+            let last = csv_is_nl(t, (n - 1))
+            if last > 0:
+                break
+    return CsvDoc(ok: true, code: "", rows: rows)
+
+action csv_quote_field(f: text) -> text:
+    let need = 0
+    let i = 0
+    let n = len(f)
+    while i < n bounded 1000000:
+        let b = byte_at(f, i)
+        if (b == 34) or (b == 44) or (b == 10) or (b == 13):
+            need = 1
+        i += 1
+    if need == 0:
+        return f
+    let out = "\""
+    i = 0
+    while i < n bounded 1000000:
+        if byte_at(f, i) == 34:
+            out += "\"\""
+        else:
+            out += ((f)[i] otherwise "")
+        i += 1
+    out += "\""
+    return out
+
+action csv_format_row(fields: list) -> text:
+    let out = ""
+    let i = 0
+    while i < len(fields) bounded 4096:
+        if i > 0:
+            out += ","
+        out += csv_quote_field(((fields)[i] otherwise ""))
+        i += 1
+    return out
+
+action csv_format(rows: list) -> text:
+    let out = ""
+    let i = 0
+    while i < len(rows) bounded 100000:
+        if i > 0:
+            out += "\n"
+        out += csv_format_row(((rows)[i] otherwise []))
+        i += 1
+    return out

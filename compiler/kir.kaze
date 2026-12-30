@@ -1260,6 +1260,36 @@ action kir_lower_stmt(c: KirFuncCtx, stmt: AstNode, items: list) -> KirFuncCtx:
         nc = ((fv)[0] otherwise nc)
         nc = kir_push_line(nc, ("    " + ((fv)[1] otherwise "%v0") + ":void = call __kz_chan_send " + ((r1)[1] otherwise "%v0") + " " + ((r0)[1] otherwise "%v0") + " @" + kir_num_text(ln)))
         return nc
+    if k == "MOCK":
+        let fam = (stmt).name
+        let nc = c
+        for mr in (stmt).children:
+            let verb = (mr).name
+            let rk = (mr).val_str
+            let ml = (mr).line
+            let fs = kir_emit_str(nc, fam, ml)
+            nc = ((fs)[0] otherwise nc)
+            let fv_s = ((fs)[1] otherwise "%v0")
+            let vs = kir_emit_str(nc, verb, ml)
+            nc = ((vs)[0] otherwise nc)
+            let vv_s = ((vs)[1] otherwise "%v0")
+            if rk == "fail":
+                let code = (child_at(mr, 0)).val_str
+                let cs = kir_emit_str(nc, code, ml)
+                nc = ((cs)[0] otherwise nc)
+                let cv_s = ((cs)[1] otherwise "%v0")
+                let fv = kir_fresh_val(nc)
+                nc = ((fv)[0] otherwise nc)
+                let tv = ((fv)[1] otherwise "%v0")
+                nc = kir_push_line(nc, ("    " + tv + ":val = call __kz_mock_fail " + fv_s + " " + vv_s + " " + cv_s + " @" + kir_num_text(ml)))
+            else:
+                let rv = kir_lower_expr(nc, child_at(mr, 0), items)
+                nc = ((rv)[0] otherwise nc)
+                let fv2 = kir_fresh_val(nc)
+                nc = ((fv2)[0] otherwise nc)
+                let tv2 = ((fv2)[1] otherwise "%v0")
+                nc = kir_push_line(nc, ("    " + tv2 + ":val = call __kz_mock_set " + fv_s + " " + vv_s + " " + ((rv)[1] otherwise "%v0") + " @" + kir_num_text(ml)))
+        return nc
     return c
 
 # ── item & program lowering ─────────────────────────────────────────────
@@ -1431,8 +1461,16 @@ action kir_emit_func(item: AstNode, idx: num, mod_needs: list, user_funcs: list,
         c = kir_start_block(c, fiber_start_blk)
     # Lower routine body
     let body_node = child_at(item, 2)
+    if fkind == "test":
+        let fmc = kir_fresh_val(c)
+        c = ((fmc)[0] otherwise c)
+        c = kir_push_line(c, ("    " + ((fmc)[1] otherwise "%v0") + ":val = call __kz_mock_clear @" + kir_num_text(ln0)))
     c = kir_lower_stmts(c, (body_node).children, items)
     if (c).cur_terminated == 0:
+        if fkind == "test":
+            let fmc2 = kir_fresh_val(c)
+            c = ((fmc2)[0] otherwise c)
+            c = kir_push_line(c, ("    " + ((fmc2)[1] otherwise "%v0") + ":val = call __kz_mock_clear @" + kir_num_text(ln0)))
         let u = kir_emit_unit(c, ln0)
         c = kir_emit_ret(((u)[0] otherwise c), ((u)[1] otherwise "%v0"), ln0)
     c = kir_flush_cur_block(c)

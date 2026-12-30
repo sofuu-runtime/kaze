@@ -392,6 +392,15 @@ action make_deadline(text, unit, l):
 action make_wcet(text, l):
     return make_node("WCET", "cycles", text, 0, [], l)
 
+action make_fail_decl(code, l):
+    return make_node("FAIL_DECL", code, "", 0, [], l)
+
+action make_mock_rule(verb, ret_kind, ret_val, l):
+    return make_node("MOCK_RULE", verb, ret_kind, 0, [ret_val], l)
+
+action make_mock_block(family, rules, l):
+    return make_node("MOCK", family, "", 0, rules, l)
+
 action make_when(cond, body, l):
     return make_node("WHEN", "", "", 0, [cond, body], l)
 
@@ -2445,6 +2454,55 @@ action parse_stmt(tokens: TokenStream, pos):
             vbuf_clear((tokens).work)
             vbuf_add((tokens).work, pstop)
             return make_stmt("SET", w, [bin], l)
+        # mock <family>:
+        #     <verb>(...) -> <expr | ok | fail E_CODE>
+        if (w == "mock") and (tok_kind(tokens, (p + 1)) == "IDENT") and is_sym(tokens, (p + 2), ":"):
+            let fam = tok_text(tokens, (p + 1))
+            let q = skip_nl(tokens, (p + 3))
+            let rules = []
+            if is_kind(tokens, q, "INDENT"):
+                q += 1
+                let mdone = 0
+                while mdone == 0 bounded 10000:
+                    q = skip_nl(tokens, q)
+                    let mk = tok_kind(tokens, q)
+                    if mk == "DEDENT":
+                        q += 1
+                        mdone = 1
+                    elif mk == "EOF":
+                        mdone = 1
+                    elif mk == "IDENT":
+                        let verb = tok_text(tokens, q)
+                        let vl = tok_line(tokens, q)
+                        q += 1
+                        if is_sym(tokens, q, "("):
+                            let mdepth = 1
+                            q += 1
+                            while (mdepth > 0) and (at_end(tokens, q) == 0) bounded 1000:
+                                if is_sym(tokens, q, "("):
+                                    mdepth += 1
+                                elif is_sym(tokens, q, ")"):
+                                    mdepth -= 1
+                                q += 1
+                        if is_sym(tokens, q, "->") or ((tok_kind(tokens, q) == "OP") and (tok_text(tokens, q) == "->")):
+                            q += 1
+                        elif is_sym(tokens, q, "-") and is_sym(tokens, (q + 1), ">"):
+                            q += 2
+                        if is_word(tokens, q, "fail") and (tok_kind(tokens, (q + 1)) == "IDENT"):
+                            rules += [make_mock_rule(verb, "fail", make_str(tok_text(tokens, (q + 1)), vl), vl)]
+                            q += 2
+                        elif is_word(tokens, q, "ok"):
+                            rules += [make_mock_rule(verb, "ok", make_bool(1, vl), vl)]
+                            q += 1
+                        else:
+                            let rv = parse_expr(tokens, q)
+                            q = vbuf_at((tokens).work, 0)
+                            rules += [make_mock_rule(verb, "val", rv, vl)]
+                    else:
+                        q += 1
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, q)
+            return make_mock_block(fam, rules, l)
         # let name = expr
         if w == "let":
             let nm = tok_text(tokens, (p + 1))
@@ -2906,6 +2964,11 @@ action parse_routine_body(tokens: TokenStream, pos):
                 let nrp = vbuf_at((tokens).work, 0)
                 contracts += nr
                 p = nrp
+            elif (seen == 0) and (k == "IDENT") and (w == "fails"):
+                let fr = parse_fail_list(tokens, (p + 1))
+                let frp = vbuf_at((tokens).work, 0)
+                contracts += fr
+                p = frp
             elif (seen == 0) and is_sym(tokens, p, "@"):
                 # TTA contracts: @deadline(<N> <unit>) and @wcet(<N> cycles).
                 let q = (p + 1)
@@ -2955,6 +3018,32 @@ action parse_routine_body(tokens: TokenStream, pos):
     elif (first_kind != "NEWLINE") and (first_kind != "EOF") and (first_kind != "DEDENT") and (first_kind != "NONE"):
         stmts += [make_node("EXPR", "", "", 0, [make_unknown(l)], l)]
     return [contracts, make_block("body", stmts, l), p]
+
+# The failure code list of a routine's optional fails: line.
+action parse_fail_list(tokens: TokenStream, pos):
+    let p = pos
+    if is_sym(tokens, p, ":"):
+        p += 1
+    let out = []
+    if is_sym(tokens, p, "[") and is_sym(tokens, (p + 1), "]"):
+        out += [make_fail_decl("[]", tok_line(tokens, p))]
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, (p + 2))
+        return out
+    let done = 0
+    while done == 0 bounded 1000:
+        if tok_kind(tokens, p) == "IDENT":
+            out += [make_fail_decl(tok_text(tokens, p), tok_line(tokens, p))]
+            p += 1
+            if is_sym(tokens, p, ","):
+                p += 1
+            else:
+                done = 1
+        else:
+            done = 1
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, p)
+    return out
 
 # The capability list of a routine's own needs: line.
 action parse_cap_list(tokens: TokenStream, pos):
@@ -3861,6 +3950,8 @@ action pure_builtin(name):
         return 1
     if (name == "parallel_map") or (name == "parallel_filter"):
         return 1
+    if name == "mock_calls":
+        return 1
     # Phase 3 of the libraries/tooling plan: an explicit, host-granted HTTP
     # fetch. The builtin is standalone-only; the embedded engine has its own
     # capability registry and does not claim it.
@@ -4757,6 +4848,14 @@ action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
         return out
     let callee = routine_named(items, name)
     if (callee).kind != "NONE":
+        if (guarded == 0) and (list_has(facts, "in_try") == 0):
+            let c_fails = routine_fails(callee)
+            if len(c_fails) > 0:
+                if (list_has(facts, "has_fails_decl") == 1) or (list_has(facts, "strict_fails") == 1):
+                    for fc in c_fails:
+                        let tag = ("fails:" + fc)
+                        if list_has(facts, tag) == 0:
+                            out += [diag("E_KAZE_UNHANDLED_FAIL", (e).line, ("call to '" + name + "' may fail with " + fc + "; handle it with try/otherwise or declare '" + fc + "' in fails:"))]
         return out
     if open == 1:
         return out
@@ -4848,6 +4947,17 @@ action check_stmt(s: AstNode, names, facts, items, needs, open, diags):
         # that: refuse try anywhere inside a fiber body
         if list_has(facts, "in_fiber") == 1:
             out += [diag("E_KAZE_FIBER_TRY", (s).line, "a fiber may suspend across a yield, so a setjmp-based try cannot live inside it")]
+        return out
+    if k == "MOCK":
+        let out = diags
+        if list_has(facts, "in_test") == 0:
+            out += [diag("E_KAZE_MOCK_OUTSIDE_TEST", (s).line, ("mock '" + (s).name + "' is only allowed inside a test \"...\" block"))]
+        let fam = family_of_word((s).name)
+        if list_has(needs, fam) == 0:
+            out += [diag("E_CAP_UNDECLARED", (s).line, ("mock '" + fam + "' requires declaring '" + fam + "' in needs:"))]
+        for mr in (s).children:
+            if (mr).val_str == "val":
+                out = check_expr(child_at(mr, 0), names, facts, items, needs, open, out)
         return out
     return diags
 
@@ -5464,6 +5574,9 @@ action contract_diags(item: AstNode):
             let w = text_to_num((c).val_str)
             if ((c).val_str == "?") or (w < 1) or (w > 1000000000000):
                 out += [diag("E_KAZE_PARSE", (c).line, "@wcet needs a positive number of cycles")]
+        if (c).kind == "FAIL_DECL":
+            if ((c).name != "[]") and (is_fail_code_name((c).name) == 0):
+                out += [diag("E_KAZE_FAIL_DECL", (c).line, ("invalid failure code '" + (c).name + "' in fails:; use an uppercase identifier such as E_TIMEOUT"))]
         i += 1
     return out
 
@@ -5701,6 +5814,40 @@ action param_facts(item: AstNode, items) -> list:
             out += [("recparam:" + (p).name)]
     return out
 
+action has_fails_decl(item: AstNode) -> num:
+    let contracts = child_at(item, 1)
+    for c in (contracts).children:
+        if (c).kind == "FAIL_DECL":
+            return 1
+    return 0
+
+action routine_fails(item: AstNode) -> list:
+    let contracts = child_at(item, 1)
+    let out = []
+    for c in (contracts).children:
+        if ((c).kind == "FAIL_DECL") and ((c).name != "[]"):
+            out += [(c).name]
+    return out
+
+action is_fail_code_name(word: text) -> num:
+    let n = len(word)
+    if n == 0:
+        return 0
+    let i = 0
+    while i < n bounded 128:
+        let ch = ((word)[i] otherwise "?")
+        let ok = 0
+        if (ch >= "A") and (ch <= "Z"):
+            ok = 1
+        elif (ch >= "0") and (ch <= "9") and (i > 0):
+            ok = 1
+        elif (ch == "_") and (i > 0):
+            ok = 1
+        if ok == 0:
+            return 0
+        i += 1
+    return 1
+
 action check_item(item: AstNode, module_needs, items, names_all, cyclic, open):
     let out = (contract_diags(item) + deadline_diags(item, items))
     let needs = (module_needs + routine_needs(item))
@@ -5708,6 +5855,14 @@ action check_item(item: AstNode, module_needs, items, names_all, cyclic, open):
     let facts = (requires_facts(item) + param_facts(item, items))
     if (item).kind == "FIBER":
         facts += ["in_fiber"]
+    if (item).kind == "TEST":
+        facts += ["in_test"]
+    if has_fails_decl(item) == 1:
+        facts += ["has_fails_decl"]
+        for fc in routine_fails(item):
+            facts += [("fails:" + fc)]
+    if strict_flag_on("KAZE_STRICT_FAILS") == 1:
+        facts += ["strict_fails"]
     if strict_flag_on("KAZE_STRICT_FAULTS") == 1:
         facts += ["strict_faults"]
         for nf in needs:
@@ -9500,6 +9655,8 @@ action lower_contracts(form: AstNode):
             out += [make_deadline(m_text(m_arg(c, 0)), m_text(m_arg(c, 1)), (c).line)]
         elif h == "wcet":
             out += [make_wcet(m_text(m_arg(c, 0)), (c).line)]
+        elif h == "fails":
+            out += [make_fail_decl(m_text(m_arg(c, 0)), (c).line)]
     return out
 
 action lower_item(form: AstNode):
@@ -10044,6 +10201,18 @@ action emit_stmt_m2(s: AstNode, depth):
         return (ind + "(cancel " + emit_expr_m2(child_at(s, 0)) + ")\n")
     if k == "SEND":
         return (ind + "(send " + emit_expr_m2(child_at(s, 0)) + " " + emit_expr_m2(child_at(s, 1)) + ")\n")
+    if k == "MOCK":
+        let rules = ""
+        for mr in (s).children:
+            if (mr).val_str == "fail":
+                rules = (rules + m2_pad(depth + 1) + "(rule " + m2_atom((mr).name) + " fail " + m2_atom((child_at(mr, 0)).val_str) + ")\n")
+            elif (mr).val_str == "ok":
+                rules = (rules + m2_pad(depth + 1) + "(rule " + m2_atom((mr).name) + " ok)\n")
+            else:
+                rules = (rules + m2_pad(depth + 1) + "(rule " + m2_atom((mr).name) + " val " + emit_expr_m2(child_at(mr, 0)) + ")\n")
+        if rules == "":
+            return (ind + "(mock " + m2_atom((s).name) + ")\n")
+        return (ind + "(mock " + m2_atom((s).name) + "\n" + m2_close_last(rules, ")"))
     if k == "UNKNOWN":
         return (ind + "(unknown)\n")
     return (ind + "(unknown)\n")
@@ -10082,6 +10251,8 @@ action emit_contracts_m2(item: AstNode):
             out = (out + m2_pad(2) + "(deadline " + (c).val_str + " " + m2_atom((c).name) + ")\n")
         elif (c).kind == "WCET":
             out = (out + m2_pad(2) + "(wcet " + (c).val_str + ")\n")
+        elif (c).kind == "FAIL_DECL":
+            out = (out + m2_pad(2) + "(fails " + m2_atom((c).name) + ")\n")
     return out
 
 action emit_item_core_m2(item: AstNode):
@@ -10593,6 +10764,8 @@ action lower_contract2(form: AstNode):
         return [make_deadline(m_text(m2_arg(form, 0)), m_text(m2_arg(form, 1)), (form).line)]
     if h == "wcet":
         return [make_wcet(m_text(m2_arg(form, 0)), (form).line)]
+    if h == "fails":
+        return [make_fail_decl(m_text(m2_arg(form, 0)), (form).line)]
     return []
 
 action lower_block_forms2(form: AstNode, skip_head: num):
@@ -10755,6 +10928,24 @@ action lower_stmt2(form: AstNode):
         return make_cancel(lower_expr2(m2_arg(form, 0)), (form).line)
     if h == "send":
         return make_send(lower_expr2(m2_arg(form, 0)), lower_expr2(m2_arg(form, 1)), (form).line)
+    if h == "mock":
+        let fam = m_text(m2_arg(form, 0))
+        let rules = []
+        let i = 1
+        let n = (len((form).children) - 1)
+        while i < n bounded 1000:
+            let rf = m2_arg(form, i)
+            if m2_head(rf) == "rule":
+                let verb = m_text(m2_arg(rf, 0))
+                let rk = m_text(m2_arg(rf, 1))
+                if rk == "fail":
+                    rules += [make_mock_rule(verb, "fail", make_str(m_text(m2_arg(rf, 2)), (rf).line), (rf).line)]
+                elif rk == "ok":
+                    rules += [make_mock_rule(verb, "ok", make_bool(1, (rf).line), (rf).line)]
+                else:
+                    rules += [make_mock_rule(verb, "val", lower_expr2(m2_arg(rf, 2)), (rf).line)]
+            i += 1
+        return make_mock_block(fam, rules, (form).line)
     return make_stmt("EXPR", "", [lower_expr2(form)], (form).line)
 
 action lower_item2(form: AstNode):
@@ -10791,7 +10982,7 @@ action lower_item2(form: AstNode):
         while i < n bounded 100000:
             let part = m2_arg(form, i)
             let ph = m2_head(part)
-            if (ph == "require") or (ph == "ensure") or (ph == "recursion") or (ph == "fuel") or (ph == "needs") or (ph == "deadline") or (ph == "wcet"):
+            if (ph == "require") or (ph == "ensure") or (ph == "recursion") or (ph == "fuel") or (ph == "needs") or (ph == "deadline") or (ph == "wcet") or (ph == "fails"):
                 contracts += lower_contract2(part)
             elif ph == "contracts":
                 for c in drop_first((part).children):
@@ -10816,7 +11007,7 @@ action lower_item2(form: AstNode):
             if ((part).kind == "A") and (m_text(part) == "->"):
                 i += 1
                 result = m_text(m2_arg(form, i))
-            elif (ph == "require") or (ph == "ensure") or (ph == "recursion") or (ph == "fuel") or (ph == "needs") or (ph == "deadline") or (ph == "wcet"):
+            elif (ph == "require") or (ph == "ensure") or (ph == "recursion") or (ph == "fuel") or (ph == "needs") or (ph == "deadline") or (ph == "wcet") or (ph == "fails"):
                 contracts += lower_contract2(part)
             elif ph == "contracts":
                 for c in drop_first((part).children):
@@ -13120,6 +13311,36 @@ action kir_lower_stmt(c: KirFuncCtx, stmt: AstNode, items: list) -> KirFuncCtx:
         nc = ((fv)[0] otherwise nc)
         nc = kir_push_line(nc, ("    " + ((fv)[1] otherwise "%v0") + ":void = call __kz_chan_send " + ((r1)[1] otherwise "%v0") + " " + ((r0)[1] otherwise "%v0") + " @" + kir_num_text(ln)))
         return nc
+    if k == "MOCK":
+        let fam = (stmt).name
+        let nc = c
+        for mr in (stmt).children:
+            let verb = (mr).name
+            let rk = (mr).val_str
+            let ml = (mr).line
+            let fs = kir_emit_str(nc, fam, ml)
+            nc = ((fs)[0] otherwise nc)
+            let fv_s = ((fs)[1] otherwise "%v0")
+            let vs = kir_emit_str(nc, verb, ml)
+            nc = ((vs)[0] otherwise nc)
+            let vv_s = ((vs)[1] otherwise "%v0")
+            if rk == "fail":
+                let code = (child_at(mr, 0)).val_str
+                let cs = kir_emit_str(nc, code, ml)
+                nc = ((cs)[0] otherwise nc)
+                let cv_s = ((cs)[1] otherwise "%v0")
+                let fv = kir_fresh_val(nc)
+                nc = ((fv)[0] otherwise nc)
+                let tv = ((fv)[1] otherwise "%v0")
+                nc = kir_push_line(nc, ("    " + tv + ":val = call __kz_mock_fail " + fv_s + " " + vv_s + " " + cv_s + " @" + kir_num_text(ml)))
+            else:
+                let rv = kir_lower_expr(nc, child_at(mr, 0), items)
+                nc = ((rv)[0] otherwise nc)
+                let fv2 = kir_fresh_val(nc)
+                nc = ((fv2)[0] otherwise nc)
+                let tv2 = ((fv2)[1] otherwise "%v0")
+                nc = kir_push_line(nc, ("    " + tv2 + ":val = call __kz_mock_set " + fv_s + " " + vv_s + " " + ((rv)[1] otherwise "%v0") + " @" + kir_num_text(ml)))
+        return nc
     return c
 
 # ── item & program lowering ─────────────────────────────────────────────
@@ -13291,8 +13512,16 @@ action kir_emit_func(item: AstNode, idx: num, mod_needs: list, user_funcs: list,
         c = kir_start_block(c, fiber_start_blk)
     # Lower routine body
     let body_node = child_at(item, 2)
+    if fkind == "test":
+        let fmc = kir_fresh_val(c)
+        c = ((fmc)[0] otherwise c)
+        c = kir_push_line(c, ("    " + ((fmc)[1] otherwise "%v0") + ":val = call __kz_mock_clear @" + kir_num_text(ln0)))
     c = kir_lower_stmts(c, (body_node).children, items)
     if (c).cur_terminated == 0:
+        if fkind == "test":
+            let fmc2 = kir_fresh_val(c)
+            c = ((fmc2)[0] otherwise c)
+            c = kir_push_line(c, ("    " + ((fmc2)[1] otherwise "%v0") + ":val = call __kz_mock_clear @" + kir_num_text(ln0)))
         let u = kir_emit_unit(c, ln0)
         c = kir_emit_ret(((u)[0] otherwise c), ((u)[1] otherwise "%v0"), ln0)
     c = kir_flush_cur_block(c)
@@ -15152,6 +15381,31 @@ action lsp_record_fields(lines, from, base_indent):
             j += 1
     return out
 
+action lsp_routine_contracts(lines, from, base_indent):
+    let n = len(lines)
+    let j = from
+    let out = ""
+    let going = 1
+    while (j < n) and (going == 1) bounded 64:
+        let clean = lsp_strip_comment(((lines)[j] otherwise ""))
+        let tt = lsp_ltrim(clean)
+        let t = lsp_rtrim(((tt)[0] otherwise ""))
+        let indent = ((tt)[1] otherwise 0)
+        if len(t) == 0:
+            j += 1
+        elif indent <= base_indent:
+            going = 0
+        else:
+            let fw = lsp_first_word(t)
+            if (fw == "needs") or (fw == "fails"):
+                out = (out + "\n    " + t)
+                j += 1
+            elif (fw == "requires") or (fw == "ensures") or (fw == "require") or (fw == "ensure") or (fw == "recursion") or (fw == "fuel"):
+                j += 1
+            else:
+                going = 0
+    return out
+
 action lsp_scan_decls(text) -> list:
     let lines = lsp_split_lines(text)
     let n = len(lines)
@@ -15173,7 +15427,8 @@ action lsp_scan_decls(text) -> list:
             let name = lsp_leading_ident(rest)
             if len(name) > 0:
                 let params = lsp_params_of(rest)
-                let signature = (word + " " + name + "(" + params + ")")
+                let contracts = lsp_routine_contracts(lines, (i + 1), indent)
+                let signature = (word + " " + name + "(" + params + ")" + contracts)
                 decls += [LspDecl(kind: word, name: name, params: params, signature: signature, line: (i + 1), col: (indent + len(word) + 1))]
         elif word == "record":
             let rest = lsp_after_first_word(t)

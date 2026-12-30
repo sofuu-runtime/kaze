@@ -757,6 +757,55 @@ action parse_stmt(tokens: TokenStream, pos):
             vbuf_clear((tokens).work)
             vbuf_add((tokens).work, pstop)
             return make_stmt("SET", w, [bin], l)
+        # mock <family>:
+        #     <verb>(...) -> <expr | ok | fail E_CODE>
+        if (w == "mock") and (tok_kind(tokens, (p + 1)) == "IDENT") and is_sym(tokens, (p + 2), ":"):
+            let fam = tok_text(tokens, (p + 1))
+            let q = skip_nl(tokens, (p + 3))
+            let rules = []
+            if is_kind(tokens, q, "INDENT"):
+                q += 1
+                let mdone = 0
+                while mdone == 0 bounded 10000:
+                    q = skip_nl(tokens, q)
+                    let mk = tok_kind(tokens, q)
+                    if mk == "DEDENT":
+                        q += 1
+                        mdone = 1
+                    elif mk == "EOF":
+                        mdone = 1
+                    elif mk == "IDENT":
+                        let verb = tok_text(tokens, q)
+                        let vl = tok_line(tokens, q)
+                        q += 1
+                        if is_sym(tokens, q, "("):
+                            let mdepth = 1
+                            q += 1
+                            while (mdepth > 0) and (at_end(tokens, q) == 0) bounded 1000:
+                                if is_sym(tokens, q, "("):
+                                    mdepth += 1
+                                elif is_sym(tokens, q, ")"):
+                                    mdepth -= 1
+                                q += 1
+                        if is_sym(tokens, q, "->") or ((tok_kind(tokens, q) == "OP") and (tok_text(tokens, q) == "->")):
+                            q += 1
+                        elif is_sym(tokens, q, "-") and is_sym(tokens, (q + 1), ">"):
+                            q += 2
+                        if is_word(tokens, q, "fail") and (tok_kind(tokens, (q + 1)) == "IDENT"):
+                            rules += [make_mock_rule(verb, "fail", make_str(tok_text(tokens, (q + 1)), vl), vl)]
+                            q += 2
+                        elif is_word(tokens, q, "ok"):
+                            rules += [make_mock_rule(verb, "ok", make_bool(1, vl), vl)]
+                            q += 1
+                        else:
+                            let rv = parse_expr(tokens, q)
+                            q = vbuf_at((tokens).work, 0)
+                            rules += [make_mock_rule(verb, "val", rv, vl)]
+                    else:
+                        q += 1
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, q)
+            return make_mock_block(fam, rules, l)
         # let name = expr
         if w == "let":
             let nm = tok_text(tokens, (p + 1))
@@ -1218,6 +1267,11 @@ action parse_routine_body(tokens: TokenStream, pos):
                 let nrp = vbuf_at((tokens).work, 0)
                 contracts += nr
                 p = nrp
+            elif (seen == 0) and (k == "IDENT") and (w == "fails"):
+                let fr = parse_fail_list(tokens, (p + 1))
+                let frp = vbuf_at((tokens).work, 0)
+                contracts += fr
+                p = frp
             elif (seen == 0) and is_sym(tokens, p, "@"):
                 # TTA contracts: @deadline(<N> <unit>) and @wcet(<N> cycles).
                 let q = (p + 1)
@@ -1267,6 +1321,32 @@ action parse_routine_body(tokens: TokenStream, pos):
     elif (first_kind != "NEWLINE") and (first_kind != "EOF") and (first_kind != "DEDENT") and (first_kind != "NONE"):
         stmts += [make_node("EXPR", "", "", 0, [make_unknown(l)], l)]
     return [contracts, make_block("body", stmts, l), p]
+
+# The failure code list of a routine's optional fails: line.
+action parse_fail_list(tokens: TokenStream, pos):
+    let p = pos
+    if is_sym(tokens, p, ":"):
+        p += 1
+    let out = []
+    if is_sym(tokens, p, "[") and is_sym(tokens, (p + 1), "]"):
+        out += [make_fail_decl("[]", tok_line(tokens, p))]
+        vbuf_clear((tokens).work)
+        vbuf_add((tokens).work, (p + 2))
+        return out
+    let done = 0
+    while done == 0 bounded 1000:
+        if tok_kind(tokens, p) == "IDENT":
+            out += [make_fail_decl(tok_text(tokens, p), tok_line(tokens, p))]
+            p += 1
+            if is_sym(tokens, p, ","):
+                p += 1
+            else:
+                done = 1
+        else:
+            done = 1
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, p)
+    return out
 
 # The capability list of a routine's own needs: line.
 action parse_cap_list(tokens: TokenStream, pos):

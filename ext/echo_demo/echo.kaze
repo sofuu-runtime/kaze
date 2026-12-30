@@ -1,0 +1,9 @@
+# ext/echo_demo/echo.kaze -- Plan 36 E0 wrapper over the echo extension builtins.
+# The C dispatcher owns echo_ping / echo_fail; these wrappers keep the Kaze
+# surface stable if the builtin names ever change.
+
+action echo_say(s: text) -> text:
+    return echo_ping(s)
+
+action echo_boom() -> text:
+    return echo_fail()

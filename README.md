@@ -20,8 +20,9 @@ Kaze compiles pure `.kaze` programs through one self-hosted compiler (`compiler/
 
 * **Unified KIR Backend & Runtime:** One frontend lowering drives portable ANSI C99 (`emit-c` / default), native QBE (`emit-qbe` / `kaze-native`), and `KAZEBC2` format 6 bytecode (`emit-kir-bc` / `run-kir-bc`) over a single NaN-boxed 64-bit runtime (`dist/kaze_kir_rt.{h,c}` + `dist/kaze_rt.c`) with zero `setjmp`/`longjmp`.
 * **Safety by Construction:** Declared `needs:` capabilities, `requires`/`ensures` contracts, runtime `guard` checks, explicit `otherwise` fallbacks, bounded `while` / `recursion`, physical units (`1 km + 500 meters`), and 12-factor parameter resolution (`--arg` > `AGENT_<PARAM>` > `--config` > signature default).
-* **Standard Library (`lib/`):** 30 arena-backed test suites covering collections (`vector`, `map`, `ring`, `heap`), text/JSON/regex/URL, binary protocols (`protobuf`, `mavlink`, `crc`, `bin`, `bit`, `ioq`), crypto (`sha256`, `sha512`, `hmac`, `ed25519`), math (`matrix`, `dsp`, `spatial`), `fs`, `time`, `agent`, `embeddings`, `rag`, and `swarm`.
-* **Tooling & Verification:** Unified `kaze` CLI with `check` (`--json`, `--strict-faults`, `--strict-taint`), `fmt`, `test`, `verify`, `lsp`, `lsp --dap`, offline `pkg` manager (`kaze.lock`), `verify-bc`/`asm`/`disasm`/`run-bc`/`sign-bc`, and `run-wasm`.
+* **Standard Library (`lib/`):** 34 passing `kaze test` suites covering collections (`vector`, `map`, `ring`, `heap`), text/JSON/regex/URL, binary protocols (`protobuf`, `mavlink`, `crc`, `bin`, `bit`, `ioq`), crypto (`sha256`, `sha512`, `hmac`, `ed25519`), math (`matrix`, `dsp`, `spatial`), `fs`, `time`, `agent`, `embeddings`, `rag`, `swarm`, `lexer`, and `kir_isa`.
+* **Tooling & Verification:** Unified `kaze` CLI with `check` (`--json`, `--strict-faults`, `--strict-taint`, `--strict-fails`), `fmt`, `test` (`.kaze-cache/store` SHA-256 cache, `--no-cache`/`--fresh`, test-only `mock <cap>:`), `verify`, `lsp` (hover shows `needs:`/`fails:`), `lsp --dap`, offline `pkg` manager (`kaze.lock`), `verify-bc`/`asm`/`disasm`/`run-bc`/`sign-bc`, and `run-wasm`.
+* **Boundary Contract (`kaze-boundary-v1`):** Machine-readable error catalogue (`ERROR_CODES-KAZE.md` + `kaze_errors.json`, 62 compiler codes), optional `fails:` routine declarations, `kz_host_boundary_v1` C ABI (`dist/kaze_embed.h`), and opt-in `KAZE_FAULT_INJECT`.
 
 ---
 
@@ -57,7 +58,7 @@ kaze run hello.kaze                   # unified KIR -> C99 (default)
 kaze run --backend=native hello.kaze  # unified KIR -> QBE -> native link
 kaze fmt --check src                  # formatting check
 kaze verify hello.kaze                # contracts and proof obligations
-kaze test                             # run tests/**/*_test.kaze
+kaze test --no-cache                  # run tests/**/*_test.kaze fresh (bypasses .kaze-cache/store)
 ```
 
 ---

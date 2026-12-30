@@ -405,6 +405,8 @@ action pure_builtin(name):
         return 1
     if (name == "parallel_map") or (name == "parallel_filter"):
         return 1
+    if name == "mock_calls":
+        return 1
     # Phase 3 of the libraries/tooling plan: an explicit, host-granted HTTP
     # fetch. The builtin is standalone-only; the embedded engine has its own
     # capability registry and does not claim it.
@@ -1301,6 +1303,14 @@ action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
         return out
     let callee = routine_named(items, name)
     if (callee).kind != "NONE":
+        if (guarded == 0) and (list_has(facts, "in_try") == 0):
+            let c_fails = routine_fails(callee)
+            if len(c_fails) > 0:
+                if (list_has(facts, "has_fails_decl") == 1) or (list_has(facts, "strict_fails") == 1):
+                    for fc in c_fails:
+                        let tag = ("fails:" + fc)
+                        if list_has(facts, tag) == 0:
+                            out += [diag("E_KAZE_UNHANDLED_FAIL", (e).line, ("call to '" + name + "' may fail with " + fc + "; handle it with try/otherwise or declare '" + fc + "' in fails:"))]
         return out
     if open == 1:
         return out
@@ -1392,6 +1402,17 @@ action check_stmt(s: AstNode, names, facts, items, needs, open, diags):
         # that: refuse try anywhere inside a fiber body
         if list_has(facts, "in_fiber") == 1:
             out += [diag("E_KAZE_FIBER_TRY", (s).line, "a fiber may suspend across a yield, so a setjmp-based try cannot live inside it")]
+        return out
+    if k == "MOCK":
+        let out = diags
+        if list_has(facts, "in_test") == 0:
+            out += [diag("E_KAZE_MOCK_OUTSIDE_TEST", (s).line, ("mock '" + (s).name + "' is only allowed inside a test \"...\" block"))]
+        let fam = family_of_word((s).name)
+        if list_has(needs, fam) == 0:
+            out += [diag("E_CAP_UNDECLARED", (s).line, ("mock '" + fam + "' requires declaring '" + fam + "' in needs:"))]
+        for mr in (s).children:
+            if (mr).val_str == "val":
+                out = check_expr(child_at(mr, 0), names, facts, items, needs, open, out)
         return out
     return diags
 
@@ -2008,6 +2029,9 @@ action contract_diags(item: AstNode):
             let w = text_to_num((c).val_str)
             if ((c).val_str == "?") or (w < 1) or (w > 1000000000000):
                 out += [diag("E_KAZE_PARSE", (c).line, "@wcet needs a positive number of cycles")]
+        if (c).kind == "FAIL_DECL":
+            if ((c).name != "[]") and (is_fail_code_name((c).name) == 0):
+                out += [diag("E_KAZE_FAIL_DECL", (c).line, ("invalid failure code '" + (c).name + "' in fails:; use an uppercase identifier such as E_TIMEOUT"))]
         i += 1
     return out
 
@@ -2245,6 +2269,40 @@ action param_facts(item: AstNode, items) -> list:
             out += [("recparam:" + (p).name)]
     return out
 
+action has_fails_decl(item: AstNode) -> num:
+    let contracts = child_at(item, 1)
+    for c in (contracts).children:
+        if (c).kind == "FAIL_DECL":
+            return 1
+    return 0
+
+action routine_fails(item: AstNode) -> list:
+    let contracts = child_at(item, 1)
+    let out = []
+    for c in (contracts).children:
+        if ((c).kind == "FAIL_DECL") and ((c).name != "[]"):
+            out += [(c).name]
+    return out
+
+action is_fail_code_name(word: text) -> num:
+    let n = len(word)
+    if n == 0:
+        return 0
+    let i = 0
+    while i < n bounded 128:
+        let ch = ((word)[i] otherwise "?")
+        let ok = 0
+        if (ch >= "A") and (ch <= "Z"):
+            ok = 1
+        elif (ch >= "0") and (ch <= "9") and (i > 0):
+            ok = 1
+        elif (ch == "_") and (i > 0):
+            ok = 1
+        if ok == 0:
+            return 0
+        i += 1
+    return 1
+
 action check_item(item: AstNode, module_needs, items, names_all, cyclic, open):
     let out = (contract_diags(item) + deadline_diags(item, items))
     let needs = (module_needs + routine_needs(item))
@@ -2252,6 +2310,14 @@ action check_item(item: AstNode, module_needs, items, names_all, cyclic, open):
     let facts = (requires_facts(item) + param_facts(item, items))
     if (item).kind == "FIBER":
         facts += ["in_fiber"]
+    if (item).kind == "TEST":
+        facts += ["in_test"]
+    if has_fails_decl(item) == 1:
+        facts += ["has_fails_decl"]
+        for fc in routine_fails(item):
+            facts += [("fails:" + fc)]
+    if strict_flag_on("KAZE_STRICT_FAILS") == 1:
+        facts += ["strict_fails"]
     if strict_flag_on("KAZE_STRICT_FAULTS") == 1:
         facts += ["strict_faults"]
         for nf in needs:

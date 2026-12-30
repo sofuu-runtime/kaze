@@ -1,0 +1,85 @@
+# lib/cli.kaze -- 12-factor flags over --arg name=value and AGENT_<PARAM>.
+#
+# Resolution order matches the standalone agent contract:
+#   CLI --arg  >  environment AGENT_<PARAM>  >  caller fallback.
+
+action cli_env_name(name: text) -> text:
+    let out = "AGENT_"
+    let i = 0
+    let n = len(name)
+    while i < n bounded 256:
+        let c = ((name)[i] otherwise "")
+        let b = code(c)
+        if (b >= 97) and (b <= 122):
+            out += character((b - 32))
+        elif c == "-":
+            out += "_"
+        else:
+            out += c
+        i += 1
+    return out
+
+action cli_has_flag(name: text) -> bool:
+    let marker = cli_text(name, "")
+    if marker != "":
+        return true
+    let env = env_text(cli_env_name(name), "")
+    if env != "":
+        return true
+    return false
+
+action cli_flag_text(name: text, fallback: text) -> text:
+    let v = cli_text(name, "")
+    if v != "":
+        return v
+    return env_text(cli_env_name(name), fallback)
+
+action cli_flag_num(name: text, fallback: num) -> num:
+    let v = cli_flag_text(name, "")
+    if v == "":
+        return fallback
+    return text_parse_num_local(v, fallback)
+
+action text_parse_num_local(t: text, fallback: num) -> num:
+    let n = len(t)
+    if n == 0:
+        return fallback
+    let i = 0
+    let sign = 1
+    if ((t)[0] otherwise "") == "-":
+        sign = (0 - 1)
+        i = 1
+    let acc = 0
+    let seen = 0
+    let frac = 0
+    let div = 1
+    while i < n bounded 64:
+        let c = ((t)[i] otherwise "")
+        if c == ".":
+            if frac == 1:
+                return fallback
+            frac = 1
+        elif (c >= "0") and (c <= "9"):
+            seen = 1
+            if frac == 0:
+                acc = ((acc * 10) + (code(c) - 48))
+            else:
+                acc = ((acc * 10) + (code(c) - 48))
+                div = (div * 10)
+        else:
+            return fallback
+        i += 1
+    if seen == 0:
+        return fallback
+    return ((sign * acc) / div)
+
+action cli_subcommand() -> text:
+    return cli_text("subcommand", env_text("AGENT_SUBCOMMAND", ""))
+
+action cli_usage(name: text, flags: list) -> text:
+    let out = ("usage: " + name)
+    let i = 0
+    while i < len(flags) bounded 256:
+        out += (" [--arg " + ((flags)[i] otherwise "") + "=...]")
+        i += 1
+    return out

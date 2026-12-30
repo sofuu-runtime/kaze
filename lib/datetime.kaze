@@ -1,0 +1,104 @@
+# lib/datetime.kaze -- UTC Gregorian calendar math (Hinnant) on lib/time.kaze.
+# No locale, no timezone ambient globals. All timestamps are UNIX seconds.
+
+use "./time.kaze"
+
+record Dt:
+    year: num
+    month: num
+    day: num
+    hour: num
+    minute: num
+    second: num
+
+action dt_is_leap(year: num) -> bool:
+    if (year % 400) == 0:
+        return true
+    if (year % 100) == 0:
+        return false
+    if (year % 4) == 0:
+        return true
+    return false
+
+action dt_days_in_month(year: num, month: num) -> num:
+    if (month == 1) or (month == 3) or (month == 5) or (month == 7) or (month == 8) or (month == 10) or (month == 12):
+        return 31
+    if (month == 4) or (month == 6) or (month == 9) or (month == 11):
+        return 30
+    if month == 2:
+        if dt_is_leap(year):
+            return 29
+        return 28
+    return 0
+
+action dt_from_unix(ts: num) -> Dt:
+    ensure (result).month >= 1
+    let days = time_idiv(ts, 86400)
+    let secs = (ts - (days * 86400))
+    if secs < 0:
+        days = (days - 1)
+        secs = (secs + 86400)
+    let civil = time_civil_from_days(days)
+    let hour = time_idiv(secs, 3600)
+    let minute = time_idiv((secs - (hour * 3600)), 60)
+    let second = (secs - (hour * 3600) - (minute * 60))
+    return Dt(year: ((civil)[0] otherwise 1970), month: ((civil)[1] otherwise 1), day: ((civil)[2] otherwise 1), hour: hour, minute: minute, second: second)
+
+action dt_days_from_civil(year: num, month: num, day: num) -> num:
+    let y = year
+    let m = month
+    if m <= 2:
+        y = (y - 1)
+    let era = time_idiv(y, 400)
+    if y < 0:
+        era = time_idiv((y - 399), 400)
+    let yoe = (y - (era * 400))
+    let mp = (m + 9)
+    if m > 2:
+        mp = (m - 3)
+    let doy = (time_idiv(((153 * mp) + 2), 5) + day - 1)
+    let doe = ((yoe * 365) + time_idiv(yoe, 4) - time_idiv(yoe, 100) + doy)
+    return (((era * 146097) + doe) - 719468)
+
+action dt_to_unix(dt: Dt) -> num:
+    let days = dt_days_from_civil((dt).year, (dt).month, (dt).day)
+    return ((((days * 86400) + ((dt).hour * 3600)) + ((dt).minute * 60)) + (dt).second)
+
+action dt_format_iso(dt: Dt) -> text:
+    return (time_pad4((dt).year) + "-" + time_pad2((dt).month) + "-" + time_pad2((dt).day) + "T" + time_pad2((dt).hour) + ":" + time_pad2((dt).minute) + ":" + time_pad2((dt).second) + "Z")
+
+action dt_parse_iso(s: text) -> Dt:
+    ensure (result).month >= 0
+    let bad = Dt(year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0)
+    if len(s) != 20:
+        return bad
+    if (((s)[4] otherwise "") != "-") or (((s)[7] otherwise "") != "-"):
+        return bad
+    if (((s)[10] otherwise "") != "T") or (((s)[13] otherwise "") != ":"):
+        return bad
+    if (((s)[16] otherwise "") != ":") or (((s)[19] otherwise "") != "Z"):
+        return bad
+    let year = text_to_num_slice(s, 0, 4)
+    let month = text_to_num_slice(s, 5, 7)
+    let day = text_to_num_slice(s, 8, 10)
+    let hour = text_to_num_slice(s, 11, 13)
+    let minute = text_to_num_slice(s, 14, 16)
+    let second = text_to_num_slice(s, 17, 19)
+    if (month < 1) or (month > 12):
+        return bad
+    if (day < 1) or (day > dt_days_in_month(year, month)):
+        return bad
+    if (hour < 0) or (hour > 23) or (minute < 0) or (minute > 59) or (second < 0) or (second > 60):
+        return bad
+    return Dt(year: year, month: month, day: day, hour: hour, minute: minute, second: second)
+
+action text_to_num_slice(s: text, start: num, stop: num) -> num:
+    let n = 0
+    let i = start
+    while i < stop bounded 16:
+        let c = ((s)[i] otherwise "")
+        if (c < "0") or (c > "9"):
+            return (0 - 1)
+        n = ((n * 10) + (code(c) - 48))
+        i += 1
+    return n
