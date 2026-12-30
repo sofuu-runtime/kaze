@@ -153,6 +153,7 @@ run 'dist regenerates itself' bash scripts/regen-dist.sh
 # order is untouched; unavailable host toolchains/models print SKIP inside the
 # harnesses and never fabricate a PASS.
 run 'static pattern linter' bash scripts/lint-patterns.sh
+run 'legal and license hygiene' bash scripts/legal-check.sh
 run 'negative diagnostics (plan 28)' env KAZE_BIN="$ROOT/bin/kaze" python3 scripts/neg-coverage.py
 run 'regression suite (plan 28)' python3 tests/regression/run.py --allow-skip
 run 'fuzz pkg (plan 28)' python3 scripts/fuzz/fuzz_pkg.py --seed 1 --cases 500
