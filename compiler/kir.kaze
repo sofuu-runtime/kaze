@@ -193,9 +193,11 @@ action kir_side_effect_of(family: text, verb: text) -> text:
         return "ReadOnly"
     if (verb == "set_relay") or (verb == "save") or (verb == "put") or (verb == "write") or (verb == "set") or (verb == "update") or (verb == "announce") or (verb == "info") or (verb == "warn") or (verb == "error") or (verb == "debug"):
         return "IdempotentWrite"
+    if (verb == "append") or (verb == "post") or (verb == "send") or (verb == "tx"):
+        return "NonIdempotentWrite"
     if (verb == "arm") or (verb == "takeoff") or (verb == "land") or (verb == "rtl") or (verb == "disarm") or (verb == "pulse") or (verb == "fire") or (verb == "delete") or (verb == "remove") or (verb == "commit") or (verb == "transfer"):
         return "Irreversible"
-    return "NonIdempotentWrite"
+    return "Irreversible"
 
 action kir_is_secret_name(name: text) -> num:
     if (name == "secret") or (kir_str_prefix(name, "secret_") == 1):
@@ -1260,6 +1262,15 @@ action kir_lower_stmt(c: KirFuncCtx, stmt: AstNode, items: list) -> KirFuncCtx:
         nc = ((fv)[0] otherwise nc)
         nc = kir_push_line(nc, ("    " + ((fv)[1] otherwise "%v0") + ":void = call __kz_chan_send " + ((r1)[1] otherwise "%v0") + " " + ((r0)[1] otherwise "%v0") + " @" + kir_num_text(ln)))
         return nc
+    if k == "FAIL_STMT":
+        if (c).active_try_err != "":
+            let cs = kir_emit_str(c, (stmt).name, ln)
+            let nc = ((cs)[0] otherwise c)
+            let fv = kir_fresh_val(nc)
+            nc = ((fv)[0] otherwise nc)
+            nc = kir_push_line(nc, ("    " + ((fv)[1] otherwise "%v0") + ":val = call __kz_try_raise " + ((cs)[1] otherwise "%v0") + " @" + kir_num_text(ln)))
+            return kir_emit_term(nc, ("    br " + (nc).active_try_err + " @" + kir_num_text(ln)))
+        return kir_emit_trap(c, "Recoverable", (stmt).name, ln)
     if k == "MOCK":
         let fam = (stmt).name
         let nc = c
@@ -1267,6 +1278,9 @@ action kir_lower_stmt(c: KirFuncCtx, stmt: AstNode, items: list) -> KirFuncCtx:
             let verb = (mr).name
             let rk = (mr).val_str
             let ml = (mr).line
+            let pat = ""
+            if len((mr).children) > 1:
+                pat = (child_at(mr, 1)).val_str
             let fs = kir_emit_str(nc, fam, ml)
             nc = ((fs)[0] otherwise nc)
             let fv_s = ((fs)[1] otherwise "%v0")
@@ -1278,17 +1292,33 @@ action kir_lower_stmt(c: KirFuncCtx, stmt: AstNode, items: list) -> KirFuncCtx:
                 let cs = kir_emit_str(nc, code, ml)
                 nc = ((cs)[0] otherwise nc)
                 let cv_s = ((cs)[1] otherwise "%v0")
-                let fv = kir_fresh_val(nc)
-                nc = ((fv)[0] otherwise nc)
-                let tv = ((fv)[1] otherwise "%v0")
-                nc = kir_push_line(nc, ("    " + tv + ":val = call __kz_mock_fail " + fv_s + " " + vv_s + " " + cv_s + " @" + kir_num_text(ml)))
+                if pat != "":
+                    let ps = kir_emit_str(nc, pat, ml)
+                    nc = ((ps)[0] otherwise nc)
+                    let pv_s = ((ps)[1] otherwise "%v0")
+                    let fvp = kir_fresh_val(nc)
+                    nc = ((fvp)[0] otherwise nc)
+                    nc = kir_push_line(nc, ("    " + ((fvp)[1] otherwise "%v0") + ":val = call __kz_mock_fail_pat " + fv_s + " " + vv_s + " " + pv_s + " " + cv_s + " @" + kir_num_text(ml)))
+                else:
+                    let fv = kir_fresh_val(nc)
+                    nc = ((fv)[0] otherwise nc)
+                    let tv = ((fv)[1] otherwise "%v0")
+                    nc = kir_push_line(nc, ("    " + tv + ":val = call __kz_mock_fail " + fv_s + " " + vv_s + " " + cv_s + " @" + kir_num_text(ml)))
             else:
                 let rv = kir_lower_expr(nc, child_at(mr, 0), items)
                 nc = ((rv)[0] otherwise nc)
-                let fv2 = kir_fresh_val(nc)
-                nc = ((fv2)[0] otherwise nc)
-                let tv2 = ((fv2)[1] otherwise "%v0")
-                nc = kir_push_line(nc, ("    " + tv2 + ":val = call __kz_mock_set " + fv_s + " " + vv_s + " " + ((rv)[1] otherwise "%v0") + " @" + kir_num_text(ml)))
+                if pat != "":
+                    let ps2 = kir_emit_str(nc, pat, ml)
+                    nc = ((ps2)[0] otherwise nc)
+                    let pv2_s = ((ps2)[1] otherwise "%v0")
+                    let fvp2 = kir_fresh_val(nc)
+                    nc = ((fvp2)[0] otherwise nc)
+                    nc = kir_push_line(nc, ("    " + ((fvp2)[1] otherwise "%v0") + ":val = call __kz_mock_set_pat " + fv_s + " " + vv_s + " " + pv2_s + " " + ((rv)[1] otherwise "%v0") + " @" + kir_num_text(ml)))
+                else:
+                    let fv2 = kir_fresh_val(nc)
+                    nc = ((fv2)[0] otherwise nc)
+                    let tv2 = ((fv2)[1] otherwise "%v0")
+                    nc = kir_push_line(nc, ("    " + tv2 + ":val = call __kz_mock_set " + fv_s + " " + vv_s + " " + ((rv)[1] otherwise "%v0") + " @" + kir_num_text(ml)))
         return nc
     return c
 

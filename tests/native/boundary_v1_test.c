@@ -1,5 +1,6 @@
 /* boundary_v1_test.c — Plan 31 kaze-boundary-v1 + kz_host_boundary_v1 test suite. */
 #include "kaze_embed.h"
+#include "kaze_fs.h"
 #include "kaze_kir_rt.h"
 #include "kaze_kir_http.h"
 
@@ -98,6 +99,19 @@ int main(void)
     run_http_fault("http.ssrf_redirect", "GET", "E_HTTP_DENIED");
     run_http_fault("http.drop_mid_body", "POST", "E_HTTP_UNKNOWN");
     run_http_fault("http.drop_mid_body", "GET", "E_HTTP_DNS");
+
+    /* 5. FS read/write fault injection */
+    {
+        char *raw = NULL;
+        size_t rlen = 0;
+        setenv("KAZE_FAULT_INJECT", "fs.read", 1);
+        check("fault_fs_read_fails", !kaze_file_read_alloc("LICENSE", &raw, &rlen));
+        check("fault_fs_read_code", strstr(kaze_file_error(), "E_KAZE_IO") != NULL);
+        setenv("KAZE_FAULT_INJECT", "fs.write", 1);
+        check("fault_fs_write_fails", !kaze_file_write("/tmp/kz_should_not_exist_b1.tmp", "x", 1));
+        check("fault_fs_write_code", strstr(kaze_file_error(), "E_KAZE_IO") != NULL);
+        unsetenv("KAZE_FAULT_INJECT");
+    }
 
     kz_kir_rt_shutdown();
     free(backing);

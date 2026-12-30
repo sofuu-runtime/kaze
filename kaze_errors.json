@@ -577,6 +577,18 @@
         "compiler/module.kaze"
       ]
     },
+    "E_KAZE_PROPERTY_FAIL": {
+      "outcome": "Invalid",
+      "outcome_code": 2,
+      "recoverable": false,
+      "retryable": false,
+      "side_effect": "Pure",
+      "phase": "compile",
+      "emitted_by": [
+        "compiler/kaze_self.kaze",
+        "compiler/parser.kaze"
+      ]
+    },
     "E_KAZE_RECORD_NO_FIELDS": {
       "outcome": "Invalid",
       "outcome_code": 2,

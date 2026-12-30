@@ -130,6 +130,18 @@ typedef struct kz_host_cbs_t {
     /* Optional `drone.link_silent_ms()` source. Return 1 and set *out_ms when
      * the link exists, 0 when there is no live link. */
     int (*link_silent_ms)(void *ctx, uint64_t *out_ms);
+
+    /* Optional kaze-boundary-v1 callback returning kz_boundary_result_t directly.
+     * When set, invoked instead of cap_dispatch so denials, Transient,
+     * OutcomeUnknown, Cancelled, and Fatal cross the boundary structurally. */
+    struct kz_boundary_result_t (*cap_dispatch_boundary)(
+        void *ctx,
+        const char *family,
+        const char *verb,
+        const char *args_json,
+        char *out_json,
+        size_t out_cap,
+        size_t *out_len);
 } kz_host_cbs_t;
 
 /* ── Universal Boundary Contract (kaze-boundary-v1, Plan 31 KP4) ────── */
@@ -176,6 +188,12 @@ typedef struct kz_exec_limits_t {
 
 /* Map any E_* diagnostic code to its canonical kaze-boundary-v1 outcome class. */
 kz_outcome_t kz_outcome_of_code(const char *code);
+
+/* Test-only VM capability mock table (intercepts before cap_dispatch / KZ_SLICE_CAP_REQ). */
+void    kz_vm_mock_clear(void);
+void    kz_vm_mock_set(const char *family, const char *verb, const char *arg_pat, const char *result_json);
+void    kz_vm_mock_fail(const char *family, const char *verb, const char *arg_pat, const char *code);
+int64_t kz_vm_mock_calls(const char *family, const char *verb);
 
 kz_vm_t *kz_vm_create(const uint8_t *bc, size_t bc_len, size_t arena_bytes, uint64_t fuel_limit);
 /* Caller-owned arena creation (zero heap allocation inside VM when caller

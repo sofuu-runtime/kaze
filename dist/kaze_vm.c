@@ -176,6 +176,8 @@ struct kz_vm_t {
     bool owns_arena;
     bool has_limits;
     kz_exec_limits_t limits;
+    int              has_last_boundary;
+    kz_boundary_result_t last_boundary;
 
     uint8_t *bc;
     size_t bc_len;
@@ -1461,6 +1463,130 @@ static kz_vm_t *kz_vm_init_in_arena(const uint8_t *bc, size_t bc_len,
     return vm;
 }
 
+/* Test-only VM capability mock registry (zero heap, zero cost when empty). */
+#define KZ_VM_MAX_MOCKS 32
+typedef struct {
+    char family[48];
+    char verb[48];
+    char arg_pat[64];
+    char result_json[256];
+    char fail_code[64];
+    int64_t calls;
+    int is_fail;
+} kz_vm_mock_entry_t;
+
+static kz_vm_mock_entry_t g_vm_mocks[KZ_VM_MAX_MOCKS];
+static int g_vm_mock_count = 0;
+
+static void kz_vm_mock_copy(char *dst, size_t cap, const char *src) {
+    size_t n = 0;
+    if (src != NULL) {
+        n = strlen(src);
+        if (n >= cap) n = cap - 1;
+        memcpy(dst, src, n);
+    }
+    dst[n] = '\0';
+}
+
+void kz_vm_mock_clear(void) { g_vm_mock_count = 0; }
+
+void kz_vm_mock_set(const char *family, const char *verb, const char *arg_pat, const char *result_json) {
+    int i;
+    const char *pat = arg_pat ? arg_pat : "";
+    for (i = 0; i < g_vm_mock_count; i++) {
+        if (strcmp(g_vm_mocks[i].family, family ? family : "") == 0 &&
+            strcmp(g_vm_mocks[i].verb, verb ? verb : "") == 0 &&
+            strcmp(g_vm_mocks[i].arg_pat, pat) == 0) {
+            kz_vm_mock_copy(g_vm_mocks[i].result_json, sizeof g_vm_mocks[i].result_json, result_json ? result_json : "null");
+            g_vm_mocks[i].is_fail = 0;
+            g_vm_mocks[i].fail_code[0] = '\0';
+            return;
+        }
+    }
+    if (g_vm_mock_count >= KZ_VM_MAX_MOCKS) return;
+    i = g_vm_mock_count++;
+    kz_vm_mock_copy(g_vm_mocks[i].family, sizeof g_vm_mocks[i].family, family);
+    kz_vm_mock_copy(g_vm_mocks[i].verb, sizeof g_vm_mocks[i].verb, verb);
+    kz_vm_mock_copy(g_vm_mocks[i].arg_pat, sizeof g_vm_mocks[i].arg_pat, pat);
+    kz_vm_mock_copy(g_vm_mocks[i].result_json, sizeof g_vm_mocks[i].result_json, result_json ? result_json : "null");
+    g_vm_mocks[i].fail_code[0] = '\0';
+    g_vm_mocks[i].calls = 0;
+    g_vm_mocks[i].is_fail = 0;
+}
+
+void kz_vm_mock_fail(const char *family, const char *verb, const char *arg_pat, const char *code) {
+    int i;
+    const char *pat = arg_pat ? arg_pat : "";
+    for (i = 0; i < g_vm_mock_count; i++) {
+        if (strcmp(g_vm_mocks[i].family, family ? family : "") == 0 &&
+            strcmp(g_vm_mocks[i].verb, verb ? verb : "") == 0 &&
+            strcmp(g_vm_mocks[i].arg_pat, pat) == 0) {
+            kz_vm_mock_copy(g_vm_mocks[i].fail_code, sizeof g_vm_mocks[i].fail_code, code);
+            g_vm_mocks[i].is_fail = 1;
+            return;
+        }
+    }
+    if (g_vm_mock_count >= KZ_VM_MAX_MOCKS) return;
+    i = g_vm_mock_count++;
+    kz_vm_mock_copy(g_vm_mocks[i].family, sizeof g_vm_mocks[i].family, family);
+    kz_vm_mock_copy(g_vm_mocks[i].verb, sizeof g_vm_mocks[i].verb, verb);
+    kz_vm_mock_copy(g_vm_mocks[i].arg_pat, sizeof g_vm_mocks[i].arg_pat, pat);
+    kz_vm_mock_copy(g_vm_mocks[i].fail_code, sizeof g_vm_mocks[i].fail_code, code);
+    g_vm_mocks[i].result_json[0] = '\0';
+    g_vm_mocks[i].calls = 0;
+    g_vm_mocks[i].is_fail = 1;
+}
+
+int64_t kz_vm_mock_calls(const char *family, const char *verb) {
+    int64_t total = 0;
+    int i;
+    for (i = 0; i < g_vm_mock_count; i++) {
+        if (strcmp(g_vm_mocks[i].family, family ? family : "") == 0 &&
+            strcmp(g_vm_mocks[i].verb, verb ? verb : "") == 0) {
+            total += g_vm_mocks[i].calls;
+        }
+    }
+    return total;
+}
+
+static int kz_vm_mock_match(const char *family, const char *verb, const char *args_json,
+                            char *out_buf, size_t out_cap, size_t *out_len,
+                            char *err_buf, size_t err_cap) {
+    int i;
+    if (g_vm_mock_count <= 0) return -1;
+    for (i = g_vm_mock_count - 1; i >= 0; i--) {
+        const char *pat = g_vm_mocks[i].arg_pat;
+        int is_wild = (pat[0] == '\0' || strcmp(pat, "_") == 0 || strcmp(pat, "*") == 0);
+        if (strcmp(g_vm_mocks[i].family, family) != 0 || strcmp(g_vm_mocks[i].verb, verb) != 0) continue;
+        if (is_wild) continue;
+        if (args_json != NULL && strstr(args_json, pat) != NULL) {
+            g_vm_mocks[i].calls++;
+            if (g_vm_mocks[i].is_fail) {
+                kz_vm_mock_copy(err_buf, err_cap, g_vm_mocks[i].fail_code[0] ? g_vm_mocks[i].fail_code : "E_MOCK_FAIL");
+                return 0;
+            }
+            kz_vm_mock_copy(out_buf, out_cap, g_vm_mocks[i].result_json);
+            if (out_len) *out_len = strlen(out_buf);
+            return 1;
+        }
+    }
+    for (i = g_vm_mock_count - 1; i >= 0; i--) {
+        const char *pat = g_vm_mocks[i].arg_pat;
+        int is_wild = (pat[0] == '\0' || strcmp(pat, "_") == 0 || strcmp(pat, "*") == 0);
+        if (!is_wild) continue;
+        if (strcmp(g_vm_mocks[i].family, family) != 0 || strcmp(g_vm_mocks[i].verb, verb) != 0) continue;
+        g_vm_mocks[i].calls++;
+        if (g_vm_mocks[i].is_fail) {
+            kz_vm_mock_copy(err_buf, err_cap, g_vm_mocks[i].fail_code[0] ? g_vm_mocks[i].fail_code : "E_MOCK_FAIL");
+            return 0;
+        }
+        kz_vm_mock_copy(out_buf, out_cap, g_vm_mocks[i].result_json);
+        if (out_len) *out_len = strlen(out_buf);
+        return 1;
+    }
+    return -1;
+}
+
 kz_vm_t *kz_vm_create(const uint8_t *bc, size_t bc_len, size_t arena_bytes, uint64_t fuel_limit)
 {
     kaze_arena_t arena;
@@ -1517,6 +1643,16 @@ kz_boundary_result_t kz_vm_boundary_result(const kz_vm_t *vm)
     r.line = (uint32_t)(vm->err_line > 0 ? vm->err_line : kz_vm_current_line(vm));
     r.pc = (uint32_t)kz_vm_current_pc(vm);
     if (vm->state == KZ_STATE_ERR || vm->err_code[0] != '\0') {
+        if (vm->has_last_boundary) {
+            r = vm->last_boundary;
+            r.version = KAZE_BOUNDARY_VERSION;
+            if (r.line == 0) r.line = (uint32_t)(vm->err_line > 0 ? vm->err_line : kz_vm_current_line(vm));
+            if (r.pc == 0) r.pc = (uint32_t)kz_vm_current_pc(vm);
+            if (r.code == NULL || r.code[0] == '\0') r.code = vm->err_code;
+            if (r.message == NULL || r.message[0] == '\0') r.message = vm->err_msg;
+            if (r.outcome == KZ_OUTCOME_UNKNOWN || r.side_effect == KZ_EFFECT_IRREVERSIBLE) r.retryable = 0u;
+            return r;
+        }
         r.outcome = (uint8_t)kz_outcome_of_code(vm->err_code);
         r.side_effect = (r.outcome == KZ_OUTCOME_UNKNOWN || r.outcome == KZ_OUTCOME_DENIED)
                             ? (uint8_t)KZ_EFFECT_IRREVERSIBLE
@@ -2186,7 +2322,31 @@ static bool kz_call_cap(kz_vm_t *vm, size_t cap_idx, size_t argc, int line,
         return kz_push(vm, kz_unit(), line);
     }
 
-    if (!vm->has_host || vm->host.cap_dispatch == NULL) {
+    if (g_vm_mock_count > 0) {
+        char mfam[256], mverb[256];
+        size_t fl = cap->family.len < sizeof mfam - 1 ? cap->family.len : sizeof mfam - 1;
+        size_t vl = cap->op.len < sizeof mverb - 1 ? cap->op.len : sizeof mverb - 1;
+        int mrc;
+        memcpy(mfam, cap->family.p, fl); mfam[fl] = 0;
+        memcpy(mverb, cap->op.p, vl); mverb[vl] = 0;
+        vm->cap_out[0] = 0;
+        vm->cap_err[0] = 0;
+        mrc = kz_vm_mock_match(mfam, mverb, json.data, vm->cap_out, KZ_CAP_JSON_MAX, &out_len, vm->cap_err, 4096);
+        if (mrc == 0) {
+            const char *code, *rest;
+            kz_parse_host_error(vm, vm->cap_err, &code, &rest);
+            if (!kz_raise(vm, code, line, rest)) {
+                *status = KZ_SLICE_ERR;
+                return false;
+            }
+            return true;
+        }
+        if (mrc == 1) {
+            goto have_cap_output;
+        }
+    }
+
+    if (!vm->has_host || (vm->host.cap_dispatch == NULL && vm->host.cap_dispatch_boundary == NULL)) {
         const char *msg = "embedded Kaze has no available backend for this capability";
         kz_vm_set_error(vm, "E_CAP_MISSING", line, "%.*s.%.*s: %s (no capability host is installed)",
                         (int)cap->family.len, cap->family.p,
@@ -2198,13 +2358,38 @@ static bool kz_call_cap(kz_vm_t *vm, size_t cap_idx, size_t argc, int line,
 
     vm->cap_out[0] = 0;
     vm->cap_err[0] = 0;
+    vm->has_last_boundary = 0;
     {
         char family[256], verb[256];
         size_t fl = cap->family.len < sizeof family - 1 ? cap->family.len : sizeof family - 1;
         size_t vl = cap->op.len < sizeof verb - 1 ? cap->op.len : sizeof verb - 1;
         memcpy(family, cap->family.p, fl); family[fl] = 0;
         memcpy(verb, cap->op.p, vl); verb[vl] = 0;
-        {
+        if (vm->host.cap_dispatch_boundary != NULL) {
+            kz_boundary_result_t br = vm->host.cap_dispatch_boundary(
+                vm->host.ctx, family, verb, json.data,
+                vm->cap_out, KZ_CAP_JSON_MAX, &out_len);
+            if (br.outcome != KZ_OUTCOME_OK) {
+                const char *code = (br.code && br.code[0]) ? br.code : "E_CAP_DENIED";
+                const char *msg = (br.message && br.message[0]) ? br.message : "capability boundary failure";
+                if (br.outcome == KZ_OUTCOME_UNKNOWN || br.side_effect == KZ_EFFECT_IRREVERSIBLE) {
+                    br.retryable = 0u;
+                }
+                vm->last_boundary = br;
+                vm->has_last_boundary = 1;
+                if (br.outcome == KZ_OUTCOME_FATAL) {
+                    kz_vm_set_error(vm, code, line, "%s", msg);
+                    vm->state = KZ_STATE_ERR;
+                    *status = KZ_SLICE_ERR;
+                    return false;
+                }
+                if (!kz_raise(vm, code, line, msg)) {
+                    *status = KZ_SLICE_ERR;
+                    return false;
+                }
+                return true;
+            }
+        } else {
             kz_cap_status_t st = vm->host.cap_dispatch(
                 vm->host.ctx, family, verb, json.data,
                 vm->cap_out, KZ_CAP_JSON_MAX, &out_len,
@@ -2231,6 +2416,7 @@ static bool kz_call_cap(kz_vm_t *vm, size_t cap_idx, size_t argc, int line,
             }
         }
     }
+have_cap_output:
     if (out_len == 0) out_len = strlen(vm->cap_out);
     if (out_len > KZ_CAP_JSON_MAX) {
         *status = kz_raise(vm, "E_KAZE_MEMORY", line, "capability result exceeded the 1 MiB limit")

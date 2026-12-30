@@ -10,7 +10,7 @@ fails when this file or `kaze_errors.json` is stale.
 | code | outcome | recoverable | retryable | side_effect | phase | emitted by | first occurrence |
 |---|---|---|---|---|---|---|---|
 | `E_CAP_UNDECLARED` | `Denied` | `no` | `no` | `Irreversible` | `compile` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   1. a capability family used but not declared in needs:   E_CAP_UNDECLARED` |
-| `E_CODE` | `Invalid` | `no` | `no` | `Pure` | `compile` | `compiler/kaze_self.kaze`, `compiler/parser.kaze` | `#     <verb>(...) -> <expr \| ok \| fail E_CODE>` |
+| `E_CODE` | `Invalid` | `no` | `no` | `Pure` | `compile` | `compiler/kaze_self.kaze`, `compiler/parser.kaze` | `#     <verb>(<arg_pat \| _>) -> <expr \| ok \| fail E_CODE>` |
 | `E_KAZE_ALIAS_CONFLICT` | `Invalid` | `no` | `no` | `Pure` | `compile` | `compiler/kaze_self.kaze`, `compiler/module.kaze` | `cur_diags += [diag_in("E_KAZE_ALIAS_CONFLICT", 1, "two imports in this module share one alias", norm)]` |
 | `E_KAZE_AMBIGUOUS_SYMBOL` | `Invalid` | `no` | `no` | `Pure` | `compile` | `compiler/kaze_self.kaze`, `compiler/module.kaze` | `out += [diag_in("E_KAZE_AMBIGUOUS_SYMBOL", line, ("'" + name + "' is exported by more than one imported module"), (mo...` |
 | `E_KAZE_ARITY` | `Invalid` | `no` | `no` | `Pure` | `compile` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `out += [diag("E_KAZE_ARITY", (e).line, "csv_prepare_error takes no arguments")]` |
@@ -19,7 +19,7 @@ fails when this file or `kaze_errors.json` is stale.
 | `E_KAZE_BOUNDS` | `Fatal` | `no` | `no` | `Pure` | `runtime` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   7. a constant index outside a literal's length:           E_KAZE_BOUNDS` |
 | `E_KAZE_BYTECODE_TEXT` | `Invalid` | `no` | `no` | `Pure` | `compile` | `compiler/kaze_self.kaze`, `compiler/main.kaze` | `return [bc_fail(st, "E_KAZE_BYTECODE_TEXT: a text constant is longer than 100000 bytes; the module writer's field cap...` |
 | `E_KAZE_CALL_ARGS` | `Invalid` | `no` | `no` | `Pure` | `compile` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `out += [diag("E_KAZE_CALL_ARGS", (e).line, ("'" + name + "' expects 2 arguments: collection and pure worker routine"))]` |
-| `E_KAZE_CAP_DENIED` | `Denied` | `no` | `no` | `Irreversible` | `compile` | `compiler/kaze_self.kaze`, `compiler/module.kaze`, `compiler/pkg.kaze` | `diags += [diag_in("E_KAZE_CAP_DENIED", 1, ("module '" + (m).path + "' needs capability '" + fam + "' (from '" + w + "...` |
+| `E_KAZE_CAP_DENIED` | `Denied` | `no` | `no` | `Irreversible` | `compile` | `compiler/kaze_self.kaze`, `compiler/module.kaze`, `compiler/pkg.kaze` | `diags += [diag_in("E_KAZE_CAP_DENIED", 1, ("extension '" + (e).name + "' needs capability '" + fam + "' not declared ...` |
 | `E_KAZE_CAP_OP` | `Invalid` | `no` | `no` | `Irreversible` | `compile` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   2. a capability operation the registry does not know:     E_KAZE_CAP_OP` |
 | `E_KAZE_CAP_UNKNOWN` | `Invalid` | `no` | `no` | `Irreversible` | `compile` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#  11. a needs: entry that is not a family or an instance:    E_KAZE_CAP_UNKNOWN` |
 | `E_KAZE_CASING` | `Invalid` | `no` | `no` | `Pure` | `compile` | `compiler/checker.kaze`, `compiler/kaze_self.kaze`, `compiler/module.kaze` | `out += [diag("E_KAZE_CASING", (f).line, ("field '" + (f).name + "' must start with a lowercase letter or underscore"))]` |
@@ -53,9 +53,10 @@ fails when this file or `kaze_errors.json` is stale.
 | `E_KAZE_MODULE_NOT_FOUND` | `Invalid` | `no` | `no` | `Pure` | `compile` | `compiler/kaze_self.kaze`, `compiler/module.kaze`, `compiler/pkg.kaze` | `cur_diags += [diag_in("E_KAZE_MODULE_NOT_FOUND", (u).line, "use needs a module path, such as \"./lib.kaze\" or \"std/...` |
 | `E_KAZE_MODULE_UNIT` | `Invalid` | `no` | `no` | `Pure` | `compile` | `compiler/kaze_self.kaze`, `compiler/main.kaze` | `return mz_error_c([diag_in("E_KAZE_MODULE_UNIT", 1, "emit-c-unit needs a source path and a module tag", path)])` |
 | `E_KAZE_PARSE` | `Invalid` | `no` | `no` | `Pure` | `compile` | `compiler/checker.kaze`, `compiler/kaze_self.kaze`, `compiler/lexer.kaze` | `#  12. an expression the parser could not read:               E_KAZE_PARSE` |
-| `E_KAZE_PKG_CHECKSUM_MISMATCH` | `Invalid` | `no` | `no` | `Pure` | `compile` | `compiler/kaze_self.kaze`, `compiler/pkg.kaze` | `diags += [diag_in("E_KAZE_PKG_CHECKSUM_MISMATCH", 1, ("module '" + (m).path + "' digest " + (m).sha256 + " does not m...` |
+| `E_KAZE_PKG_CHECKSUM_MISMATCH` | `Invalid` | `no` | `no` | `Pure` | `compile` | `compiler/kaze_self.kaze`, `compiler/pkg.kaze` | `diags += [diag_in("E_KAZE_PKG_CHECKSUM_MISMATCH", 1, ("extension header '" + rel + "' digest does not match kaze.lock...` |
 | `E_KAZE_PKG_UNVERIFIED` | `Denied` | `no` | `no` | `Irreversible` | `verify` | `compiler/kaze_self.kaze`, `compiler/module.kaze`, `compiler/pkg.kaze` | `# dependency that names a URL is refused with E_KAZE_PKG_UNVERIFIED.` |
 | `E_KAZE_PRIVATE_SYMBOL` | `Invalid` | `no` | `no` | `Pure` | `compile` | `compiler/kaze_self.kaze`, `compiler/module.kaze` | `out += [diag_in("E_KAZE_PRIVATE_SYMBOL", (s).line, ("'" + name + "' is private to '" + mz_basename((u).name) + "'; ma...` |
+| `E_KAZE_PROPERTY_FAIL` | `Invalid` | `no` | `no` | `Pure` | `compile` | `compiler/kaze_self.kaze`, `compiler/parser.kaze` | `fail_block += [make_fail_stmt("E_KAZE_PROPERTY_FAIL", l)]` |
 | `E_KAZE_RECORD_NO_FIELDS` | `Invalid` | `no` | `no` | `Pure` | `compile` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `out += [diag("E_KAZE_RECORD_NO_FIELDS", (item).line, ("record '" + (item).name + "' declares no fields; indent each '...` |
 | `E_KAZE_RECURSION_UNBOUNDED` | `Invalid` | `no` | `no` | `Pure` | `compile` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   9. a recursive routine with no recursion bounded:         E_KAZE_RECURSION_UNBOUNDED` |
 | `E_KAZE_RESERVED` | `Invalid` | `no` | `no` | `Pure` | `compile` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `acc += [diag("E_KAZE_RESERVED", (n).line, ("'" + nm + "' starts with _kz_, which the compiler reserves for its own bo...` |
@@ -72,4 +73,4 @@ fails when this file or `kaze_errors.json` is stale.
 | `E_KAZE_YIELD` | `Invalid` | `no` | `no` | `Pure` | `compile` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `#   a. yield only inside a fiber body                 E_KAZE_YIELD` |
 | `E_TIMEOUT` | `Transient` | `yes` | `no` | `Irreversible` | `runtime` | `compiler/checker.kaze`, `compiler/kaze_self.kaze` | `out += [diag("E_KAZE_FAIL_DECL", (c).line, ("invalid failure code '" + (c).name + "' in fails:; use an uppercase iden...` |
 
-Total: 62 codes in 22 compiler files.
+Total: 63 codes in 22 compiler files.

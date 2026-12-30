@@ -270,8 +270,14 @@ action make_wcet(text, l):
 action make_fail_decl(code, l):
     return make_node("FAIL_DECL", code, "", 0, [], l)
 
+action make_fail_stmt(code, l):
+    return make_node("FAIL_STMT", code, "", 0, [], l)
+
 action make_mock_rule(verb, ret_kind, ret_val, l):
     return make_node("MOCK_RULE", verb, ret_kind, 0, [ret_val], l)
+
+action make_mock_rule_pat(verb, ret_kind, ret_val, arg_pat, l):
+    return make_node("MOCK_RULE", verb, ret_kind, 0, [ret_val, make_str(arg_pat, l)], l)
 
 action make_mock_block(family, rules, l):
     return make_node("MOCK", family, "", 0, rules, l)

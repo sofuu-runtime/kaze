@@ -407,6 +407,12 @@ action pure_builtin(name):
         return 1
     if name == "mock_calls":
         return 1
+    if (name == "__kz_prop_seed") or (name == "__kz_prop_gen_num") or (name == "__kz_prop_gen_bool") or (name == "__kz_prop_gen_text") or (name == "__kz_prop_gen_list"):
+        return 1
+    if (name == "__kz_prop_shrink_num") or (name == "__kz_prop_shrink_text") or (name == "__kz_prop_shrink_list") or (name == "__kz_prop_report"):
+        return 1
+    if (name == "__kz_now_ms") or (name == "__kz_str_find_from") or (name == "__kz_json_get_str") or (name == "__kz_json_get_num") or (name == "__kz_json_get_bool"):
+        return 1
     # Phase 3 of the libraries/tooling plan: an explicit, host-granted HTTP
     # fetch. The builtin is standalone-only; the embedded engine has its own
     # capability registry and does not claim it.
@@ -1096,6 +1102,18 @@ action needs_fallback_cap(family: text, op: text) -> num:
         if op == "recall":
             return 1
         return 0
+    if family == "http":
+        if (op == "get") or (op == "post") or (op == "fetch"):
+            return 1
+        return 0
+    if family == "browser":
+        if (op == "read") or (op == "read_selector"):
+            return 1
+        return 0
+    if family == "storage":
+        if (op == "query") or (op == "read"):
+            return 1
+        return 0
     return 0
 
 # An opt-in strictness flag arrives through the environment so the compiler
@@ -1403,6 +1421,12 @@ action check_stmt(s: AstNode, names, facts, items, needs, open, diags):
         if list_has(facts, "in_fiber") == 1:
             out += [diag("E_KAZE_FIBER_TRY", (s).line, "a fiber may suspend across a yield, so a setjmp-based try cannot live inside it")]
         return out
+    if k == "FAIL_STMT":
+        let out = diags
+        if (list_has(facts, "has_fails_decl") == 1) and (list_has(facts, "in_try") == 0):
+            if list_has(facts, ("fails:" + (s).name)) == 0:
+                out += [diag("E_KAZE_UNHANDLED_FAIL", (s).line, ("this 'fail " + (s).name + "' is not handled by try/otherwise and not declared in fails:"))]
+        return out
     if k == "MOCK":
         let out = diags
         if list_has(facts, "in_test") == 0:
@@ -1411,6 +1435,8 @@ action check_stmt(s: AstNode, names, facts, items, needs, open, diags):
         if list_has(needs, fam) == 0:
             out += [diag("E_CAP_UNDECLARED", (s).line, ("mock '" + fam + "' requires declaring '" + fam + "' in needs:"))]
         for mr in (s).children:
+            if (list_has(needs, fam) == 1) and (op_known(fam, (mr).name) == 0):
+                out += [diag("E_KAZE_CAP_OP", (mr).line, ("'" + fam + "." + (mr).name + "' is not an operation Kaze knows"))]
             if (mr).val_str == "val":
                 out = check_expr(child_at(mr, 0), names, facts, items, needs, open, out)
         return out

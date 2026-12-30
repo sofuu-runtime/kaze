@@ -338,6 +338,11 @@ const char *kz_kir_as_cstr(KzKirVal v)
     return "";
 }
 
+int kz_kir_kind_of(KzKirVal v)
+{
+    return kz_kind(v);
+}
+
 static void kz_kir_fmt_f64(char *buf, size_t cap, double d)
 {
     double r;
@@ -1388,6 +1393,7 @@ static void kz_kir_sitl_exit(int code)
 typedef struct {
     char family[48];
     char verb[48];
+    char arg_pat[64];
     char fail_code[64];
     KzKirVal val;
     int64_t calls;
@@ -1407,15 +1413,27 @@ static void kz_mock_copy(char *dst, size_t cap, const char *src) {
     dst[n] = '\0';
 }
 
+static int kz_mock_is_wild(const char *pat) {
+    return (pat == NULL || pat[0] == '\0' || strcmp(pat, "_") == 0 || strcmp(pat, "*") == 0);
+}
+
+static int kz_mock_arg_matches(const char *pat, int64_t nargs, KzKirVal *args) {
+    if (kz_mock_is_wild(pat)) return 1;
+    if (nargs <= 0 || args == NULL) return 0;
+    return strcmp(kz_kir_as_cstr(kz_kir_to_text(args[0])), pat) == 0;
+}
+
 void kz_kir_mock_clear(void) {
     g_kir_mock_count = 0;
 }
 
-void kz_kir_mock_set(const char *family, const char *verb, KzKirVal val) {
+void kz_kir_mock_set_pat(const char *family, const char *verb, const char *arg_pat, KzKirVal val) {
     int i;
+    const char *pat = arg_pat ? arg_pat : "";
     for (i = 0; i < g_kir_mock_count; i++) {
         if (strcmp(g_kir_mocks[i].family, family ? family : "") == 0 &&
-            strcmp(g_kir_mocks[i].verb, verb ? verb : "") == 0) {
+            strcmp(g_kir_mocks[i].verb, verb ? verb : "") == 0 &&
+            strcmp(g_kir_mocks[i].arg_pat, pat) == 0) {
             g_kir_mocks[i].val = val;
             g_kir_mocks[i].is_fail = 0;
             g_kir_mocks[i].fail_code[0] = '\0';
@@ -1426,17 +1444,24 @@ void kz_kir_mock_set(const char *family, const char *verb, KzKirVal val) {
     i = g_kir_mock_count++;
     kz_mock_copy(g_kir_mocks[i].family, sizeof g_kir_mocks[i].family, family);
     kz_mock_copy(g_kir_mocks[i].verb, sizeof g_kir_mocks[i].verb, verb);
+    kz_mock_copy(g_kir_mocks[i].arg_pat, sizeof g_kir_mocks[i].arg_pat, pat);
     g_kir_mocks[i].fail_code[0] = '\0';
     g_kir_mocks[i].val = val;
     g_kir_mocks[i].calls = 0;
     g_kir_mocks[i].is_fail = 0;
 }
 
-void kz_kir_mock_fail(const char *family, const char *verb, const char *code) {
+void kz_kir_mock_set(const char *family, const char *verb, KzKirVal val) {
+    kz_kir_mock_set_pat(family, verb, "", val);
+}
+
+void kz_kir_mock_fail_pat(const char *family, const char *verb, const char *arg_pat, const char *code) {
     int i;
+    const char *pat = arg_pat ? arg_pat : "";
     for (i = 0; i < g_kir_mock_count; i++) {
         if (strcmp(g_kir_mocks[i].family, family ? family : "") == 0 &&
-            strcmp(g_kir_mocks[i].verb, verb ? verb : "") == 0) {
+            strcmp(g_kir_mocks[i].verb, verb ? verb : "") == 0 &&
+            strcmp(g_kir_mocks[i].arg_pat, pat) == 0) {
             kz_mock_copy(g_kir_mocks[i].fail_code, sizeof g_kir_mocks[i].fail_code, code);
             g_kir_mocks[i].is_fail = 1;
             g_kir_mocks[i].val = KZ_KIR_TAG_UNIT;
@@ -1447,21 +1472,183 @@ void kz_kir_mock_fail(const char *family, const char *verb, const char *code) {
     i = g_kir_mock_count++;
     kz_mock_copy(g_kir_mocks[i].family, sizeof g_kir_mocks[i].family, family);
     kz_mock_copy(g_kir_mocks[i].verb, sizeof g_kir_mocks[i].verb, verb);
+    kz_mock_copy(g_kir_mocks[i].arg_pat, sizeof g_kir_mocks[i].arg_pat, pat);
     kz_mock_copy(g_kir_mocks[i].fail_code, sizeof g_kir_mocks[i].fail_code, code);
     g_kir_mocks[i].val = KZ_KIR_TAG_UNIT;
     g_kir_mocks[i].calls = 0;
     g_kir_mocks[i].is_fail = 1;
 }
 
+void kz_kir_mock_fail(const char *family, const char *verb, const char *code) {
+    kz_kir_mock_fail_pat(family, verb, "", code);
+}
+
 int64_t kz_kir_mock_calls(const char *family, const char *verb) {
+    int64_t total = 0;
     int i;
     for (i = 0; i < g_kir_mock_count; i++) {
         if (strcmp(g_kir_mocks[i].family, family ? family : "") == 0 &&
             strcmp(g_kir_mocks[i].verb, verb ? verb : "") == 0) {
-            return g_kir_mocks[i].calls;
+            total += g_kir_mocks[i].calls;
         }
     }
-    return 0;
+    return total;
+}
+
+/* Deterministic SplitMix64 PRNG for built-in property tests (B4) */
+static uint64_t kz_sm64(uint64_t *st) {
+    uint64_t z = (*st += 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+
+int64_t kz_kir_prop_seed(int64_t default_seed) {
+    const char *env = getenv("KAZE_PROP_SEED");
+    if (env != NULL && env[0] != '\0') {
+        char *end = NULL;
+        long long v = strtoll(env, &end, 10);
+        if (end != env) return (int64_t)v;
+    }
+    return default_seed;
+}
+
+KzKirVal kz_kir_prop_gen_num(int64_t seed, int64_t trial, int64_t lo, int64_t hi) {
+    static const int64_t edge[] = { 0, -1, 1, 2, -2, 7, 8, 16, 100, -100 };
+    uint64_t st = (uint64_t)seed ^ ((uint64_t)trial * 0x9e3779b97f4a7c15ULL);
+    if (lo > hi) { int64_t t = lo; lo = hi; hi = t; }
+    if (trial >= 0 && trial < 10) {
+        int64_t v = edge[trial];
+        if (v < lo) v = lo;
+        if (v > hi) v = hi;
+        return kz_kir_i64(v);
+    }
+    if (trial == 10) return kz_kir_i64(lo);
+    if (trial == 11) return kz_kir_i64(hi);
+    {
+        uint64_t span = (uint64_t)hi - (uint64_t)lo + 1ULL;
+        uint64_t r = kz_sm64(&st);
+        if (span == 0) return kz_kir_i64(lo);
+        return kz_kir_i64(lo + (int64_t)(r % span));
+    }
+}
+
+KzKirVal kz_kir_prop_gen_bool(int64_t seed, int64_t trial) {
+    uint64_t st = (uint64_t)seed ^ ((uint64_t)trial * 0x517cc1b727220a95ULL);
+    if (trial == 0) return kz_kir_bool(0);
+    if (trial == 1) return kz_kir_bool(1);
+    return kz_kir_bool((int)(kz_sm64(&st) & 1ULL));
+}
+
+KzKirVal kz_kir_prop_gen_text(int64_t seed, int64_t trial, int64_t max_len) {
+    static const char *const edges[] = {
+        "", "a", " ", "\n", "\r", "\r\n", "\"\\", "a\rb", "hello world", "\xc3\xa9\xe2\x9c\x93"
+    };
+    uint64_t st = (uint64_t)seed ^ ((uint64_t)trial * 0x94d049bb133111ebULL);
+    if (max_len < 0) max_len = 0;
+    if (max_len > 1024) max_len = 1024;
+    if (trial >= 0 && trial < 10) {
+        const char *e = edges[trial];
+        size_t n = strlen(e);
+        if ((int64_t)n > max_len) n = (size_t)max_len;
+        return kz_kir_str_n(e, n);
+    }
+    if (max_len == 0) return kz_kir_str_n("", 0);
+    {
+        int64_t n = (int64_t)(kz_sm64(&st) % (uint64_t)(max_len + 1));
+        char buf[1025];
+        int64_t i;
+        for (i = 0; i < n; i++) {
+            uint64_t r = kz_sm64(&st) % 100ULL;
+            if (r == 0) buf[i] = '\r';
+            else if (r == 1) buf[i] = '\n';
+            else if (r == 2) buf[i] = '"';
+            else if (r == 3) buf[i] = '\\';
+            else buf[i] = (char)(' ' + (kz_sm64(&st) % 95ULL));
+        }
+        return kz_kir_str_n(buf, (size_t)n);
+    }
+}
+
+KzKirVal kz_kir_prop_gen_list(int64_t seed, int64_t trial, int64_t max_len) {
+    uint64_t st = (uint64_t)seed ^ ((uint64_t)trial * 0xbf58476d1ce4e5b9ULL);
+    int64_t n, i;
+    KzKirVal v;
+    if (max_len < 0) max_len = 0;
+    if (max_len > 64) max_len = 64;
+    v = kz_kir_vec_new(0);
+    if (trial == 0 || max_len == 0) return v;
+    if (trial == 1) { kz_kir_vec_push(v, kz_kir_i64(0)); return v; }
+    if (trial == 2 && max_len >= 2) {
+        kz_kir_vec_push(v, kz_kir_i64(1));
+        kz_kir_vec_push(v, kz_kir_i64(1));
+        return v;
+    }
+    n = (int64_t)(kz_sm64(&st) % (uint64_t)(max_len + 1));
+    for (i = 0; i < n; i++) {
+        int64_t x = (int64_t)(kz_sm64(&st) % 201ULL) - 100;
+        kz_kir_vec_push(v, kz_kir_i64(x));
+    }
+    return v;
+}
+
+KzKirVal kz_kir_prop_shrink_num(int64_t cur) {
+    if (cur == 0) return kz_kir_i64(0);
+    return kz_kir_i64(cur / 2);
+}
+
+KzKirVal kz_kir_prop_shrink_text(KzKirVal cur, int64_t step) {
+    const char *s = kz_kir_as_cstr(cur);
+    size_t n = strlen(s);
+    char buf[1025];
+    if (n == 0) return cur;
+    if (n > 1024) n = 1024;
+    if (step == 0 && n > 1) return kz_kir_str_n(s, n / 2);
+    if (step == 1 && n > 1) return kz_kir_str_n(s + (n / 2), n - (n / 2));
+    {
+        size_t idx = (size_t)step % n;
+        memcpy(buf, s, idx);
+        memcpy(buf + idx, s + idx + 1, n - idx - 1);
+        return kz_kir_str_n(buf, n - 1);
+    }
+}
+
+KzKirVal kz_kir_prop_shrink_list(KzKirVal cur, int64_t step) {
+    KzKirObj *o;
+    size_t n, i, idx;
+    KzKirVal out;
+    if (!kz_is_obj(cur)) return cur;
+    o = kz_as_obj(cur);
+    if (o->kind != KZ_KIR_VEC || !o->as.v || o->as.v->len == 0) return cur;
+    n = o->as.v->len;
+    out = kz_kir_vec_new(0);
+    if (step == 0 && n > 1) {
+        for (i = 0; i < n / 2; i++) kz_kir_vec_push(out, o->as.v->items[i]);
+        return out;
+    }
+    idx = (size_t)step % n;
+    for (i = 0; i < n; i++) {
+        if (i != idx) kz_kir_vec_push(out, o->as.v->items[i]);
+    }
+    return out;
+}
+
+void kz_kir_prop_report(const char *name, int64_t seed, KzKirVal orig, KzKirVal shrunk, const char *err) {
+    fprintf(stderr, "FAIL property \"%s\" (seed=%lld)\n", name ? name : "", (long long)seed);
+    fprintf(stderr, "  original: %s\n", kz_kir_as_cstr(kz_kir_to_text(orig)));
+    fprintf(stderr, "  shrunk:   %s\n", kz_kir_as_cstr(kz_kir_to_text(shrunk)));
+    fprintf(stderr, "  reason:   %s\n", err ? err : "assertion failed");
+    fprintf(stderr, "  replay:   kaze test --seed %lld\n", (long long)seed);
+}
+
+int64_t kz_kir_now_ms(void) {
+#if defined(CLOCK_MONOTONIC)
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+    }
+#endif
+    return (int64_t)(clock() * 1000 / (CLOCKS_PER_SEC > 0 ? CLOCKS_PER_SEC : 1));
 }
 
 KzKirVal kz_kir_call_cap(const char *family, const char *verb,
@@ -1470,7 +1657,22 @@ KzKirVal kz_kir_call_cap(const char *family, const char *verb,
     (void)effect;
     if (g_kir_mock_count > 0 && family != NULL && verb != NULL) {
         int mi;
-        for (mi = 0; mi < g_kir_mock_count; mi++) {
+        /* Prefer exact argument-pattern matches over wildcard rules. */
+        for (mi = g_kir_mock_count - 1; mi >= 0; mi--) {
+            if (kz_mock_is_wild(g_kir_mocks[mi].arg_pat)) continue;
+            if (strcmp(g_kir_mocks[mi].family, family) == 0 &&
+                strcmp(g_kir_mocks[mi].verb, verb) == 0 &&
+                kz_mock_arg_matches(g_kir_mocks[mi].arg_pat, nargs, args)) {
+                g_kir_mocks[mi].calls++;
+                if (g_kir_mocks[mi].is_fail) {
+                    kz_kir_trap("Transient", g_kir_mocks[mi].fail_code[0] ? g_kir_mocks[mi].fail_code : "E_MOCK_FAIL", 0);
+                    return KZ_KIR_TAG_UNIT;
+                }
+                return g_kir_mocks[mi].val;
+            }
+        }
+        for (mi = g_kir_mock_count - 1; mi >= 0; mi--) {
+            if (!kz_mock_is_wild(g_kir_mocks[mi].arg_pat)) continue;
             if (strcmp(g_kir_mocks[mi].family, family) == 0 &&
                 strcmp(g_kir_mocks[mi].verb, verb) == 0) {
                 g_kir_mocks[mi].calls++;
@@ -1604,17 +1806,132 @@ KzKirVal kz_kir_builtin(const char *name, int64_t nargs, KzKirVal *args)
     if (strcmp(name, "__kz_try_fault") == 0) return kz_kir_bool(g_kir_err_active != 0);
     if (strcmp(name, "__kz_try_end") == 0) { if (g_kir_try_depth > 0) g_kir_try_depth--; return KZ_KIR_TAG_UNIT; }
     if (strcmp(name, "__kz_try_error") == 0) { if (g_kir_try_depth > 0) g_kir_try_depth--; g_kir_err_active = 0; return g_kir_err_val; }
+    if (strcmp(name, "__kz_try_raise") == 0 && nargs >= 1) { g_kir_err_active = 1; g_kir_err_val = args[0]; return KZ_KIR_TAG_UNIT; }
     if (strcmp(name, "__kz_mock_clear") == 0) { kz_kir_mock_clear(); return KZ_KIR_TAG_UNIT; }
     if (strcmp(name, "__kz_mock_set") == 0 && nargs >= 3) {
         kz_kir_mock_set(kz_kir_as_cstr(args[0]), kz_kir_as_cstr(args[1]), args[2]);
+        return KZ_KIR_TAG_UNIT;
+    }
+    if (strcmp(name, "__kz_mock_set_pat") == 0 && nargs >= 4) {
+        kz_kir_mock_set_pat(kz_kir_as_cstr(args[0]), kz_kir_as_cstr(args[1]), kz_kir_as_cstr(args[2]), args[3]);
         return KZ_KIR_TAG_UNIT;
     }
     if (strcmp(name, "__kz_mock_fail") == 0 && nargs >= 3) {
         kz_kir_mock_fail(kz_kir_as_cstr(args[0]), kz_kir_as_cstr(args[1]), kz_kir_as_cstr(args[2]));
         return KZ_KIR_TAG_UNIT;
     }
+    if (strcmp(name, "__kz_mock_fail_pat") == 0 && nargs >= 4) {
+        kz_kir_mock_fail_pat(kz_kir_as_cstr(args[0]), kz_kir_as_cstr(args[1]), kz_kir_as_cstr(args[2]), kz_kir_as_cstr(args[3]));
+        return KZ_KIR_TAG_UNIT;
+    }
     if (strcmp(name, "mock_calls") == 0 && nargs >= 2) {
         return kz_kir_i64(kz_kir_mock_calls(kz_kir_as_cstr(args[0]), kz_kir_as_cstr(args[1])));
+    }
+    if (strcmp(name, "__kz_prop_seed") == 0 && nargs >= 1) {
+        return kz_kir_i64(kz_kir_prop_seed(kz_kir_as_i64(args[0])));
+    }
+    if (strcmp(name, "__kz_prop_gen_num") == 0 && nargs >= 4) {
+        return kz_kir_prop_gen_num(kz_kir_as_i64(args[0]), kz_kir_as_i64(args[1]), kz_kir_as_i64(args[2]), kz_kir_as_i64(args[3]));
+    }
+    if (strcmp(name, "__kz_prop_gen_bool") == 0 && nargs >= 2) {
+        return kz_kir_prop_gen_bool(kz_kir_as_i64(args[0]), kz_kir_as_i64(args[1]));
+    }
+    if (strcmp(name, "__kz_prop_gen_text") == 0 && nargs >= 3) {
+        return kz_kir_prop_gen_text(kz_kir_as_i64(args[0]), kz_kir_as_i64(args[1]), kz_kir_as_i64(args[2]));
+    }
+    if (strcmp(name, "__kz_prop_gen_list") == 0 && nargs >= 3) {
+        return kz_kir_prop_gen_list(kz_kir_as_i64(args[0]), kz_kir_as_i64(args[1]), kz_kir_as_i64(args[2]));
+    }
+    if (strcmp(name, "__kz_prop_shrink_num") == 0 && nargs >= 1) {
+        return kz_kir_prop_shrink_num(kz_kir_as_i64(args[0]));
+    }
+    if (strcmp(name, "__kz_prop_shrink_text") == 0 && nargs >= 2) {
+        return kz_kir_prop_shrink_text(args[0], kz_kir_as_i64(args[1]));
+    }
+    if (strcmp(name, "__kz_prop_shrink_list") == 0 && nargs >= 2) {
+        return kz_kir_prop_shrink_list(args[0], kz_kir_as_i64(args[1]));
+    }
+    if (strcmp(name, "__kz_prop_report") == 0 && nargs >= 5) {
+        kz_kir_prop_report(kz_kir_as_cstr(args[0]), kz_kir_as_i64(args[1]), args[2], args[3], kz_kir_as_cstr(args[4]));
+        return KZ_KIR_TAG_UNIT;
+    }
+    if (strcmp(name, "__kz_now_ms") == 0) {
+        return kz_kir_i64(kz_kir_now_ms());
+    }
+    if (strcmp(name, "__kz_json_get_str") == 0 && nargs >= 2) {
+        const char *json = kz_kir_as_cstr(args[0]);
+        const char *key = kz_kir_as_cstr(args[1]);
+        char pat[160];
+        const char *p;
+        snprintf(pat, sizeof pat, "\"%s\"", key ? key : "");
+        p = json ? strstr(json, pat) : NULL;
+        if (p == NULL) { kz_kir_trap("Invalid", "E_JSON_INVALID", 0); return kz_kir_str_n("", 0); }
+        p += strlen(pat);
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        if (*p != ':') { kz_kir_trap("Invalid", "E_JSON_INVALID", 0); return kz_kir_str_n("", 0); }
+        p++;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        if (*p != '"') { kz_kir_trap("Invalid", "E_JSON_INVALID", 0); return kz_kir_str_n("", 0); }
+        p++;
+        {
+            char buf[4096];
+            size_t bi = 0;
+            while (*p != '\0' && *p != '"' && bi + 1 < sizeof buf) {
+                if (*p == '\\' && p[1] != '\0') {
+                    p++;
+                    if (*p == 'n') buf[bi++] = '\n';
+                    else if (*p == 'r') buf[bi++] = '\r';
+                    else if (*p == 't') buf[bi++] = '\t';
+                    else buf[bi++] = *p;
+                } else {
+                    buf[bi++] = *p;
+                }
+                p++;
+            }
+            if (*p != '"') { kz_kir_trap("Invalid", "E_JSON_INVALID", 0); return kz_kir_str_n("", 0); }
+            buf[bi] = '\0';
+            return kz_kir_str_n(buf, bi);
+        }
+    }
+    if (strcmp(name, "__kz_json_get_num") == 0 && nargs >= 2) {
+        const char *json = kz_kir_as_cstr(args[0]);
+        const char *key = kz_kir_as_cstr(args[1]);
+        char pat[160];
+        const char *p;
+        char *end = NULL;
+        double v;
+        snprintf(pat, sizeof pat, "\"%s\"", key ? key : "");
+        p = json ? strstr(json, pat) : NULL;
+        if (p == NULL) { kz_kir_trap("Invalid", "E_JSON_INVALID", 0); return kz_kir_i64(0); }
+        p += strlen(pat);
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        if (*p != ':') { kz_kir_trap("Invalid", "E_JSON_INVALID", 0); return kz_kir_i64(0); }
+        p++;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        v = strtod(p, &end);
+        if (end == p) { kz_kir_trap("Invalid", "E_JSON_INVALID", 0); return kz_kir_i64(0); }
+        if (floor(v) == v && v >= (double)KZ_KIR_I48_MIN && v <= (double)KZ_KIR_I48_MAX) {
+            return kz_kir_i64((int64_t)v);
+        }
+        return kz_kir_f64(v);
+    }
+    if (strcmp(name, "__kz_json_get_bool") == 0 && nargs >= 2) {
+        const char *json = kz_kir_as_cstr(args[0]);
+        const char *key = kz_kir_as_cstr(args[1]);
+        char pat[160];
+        const char *p;
+        snprintf(pat, sizeof pat, "\"%s\"", key ? key : "");
+        p = json ? strstr(json, pat) : NULL;
+        if (p == NULL) { kz_kir_trap("Invalid", "E_JSON_INVALID", 0); return kz_kir_bool(0); }
+        p += strlen(pat);
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        if (*p != ':') { kz_kir_trap("Invalid", "E_JSON_INVALID", 0); return kz_kir_bool(0); }
+        p++;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        if (strncmp(p, "true", 4) == 0) return kz_kir_bool(1);
+        if (strncmp(p, "false", 5) == 0) return kz_kir_bool(0);
+        kz_kir_trap("Invalid", "E_JSON_INVALID", 0);
+        return kz_kir_bool(0);
     }
     if (strcmp(name, "__kz_eq") == 0 && nargs >= 2) return kz_kir_eq(args[0], args[1]);
     if (strcmp(name, "__kz_ne") == 0 && nargs >= 2) return kz_kir_ne(args[0], args[1]);

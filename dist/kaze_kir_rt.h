@@ -270,8 +270,24 @@ KzKirVal kz_kir_builtin(const char *name, int64_t nargs, KzKirVal *args);
 /* Test-only declarative capability mock registry (zero cost when empty) */
 void    kz_kir_mock_clear(void);
 void    kz_kir_mock_set(const char *family, const char *verb, KzKirVal val);
+void    kz_kir_mock_set_pat(const char *family, const char *verb, const char *arg_pat, KzKirVal val);
 void    kz_kir_mock_fail(const char *family, const char *verb, const char *code);
+void    kz_kir_mock_fail_pat(const char *family, const char *verb, const char *arg_pat, const char *code);
 int64_t kz_kir_mock_calls(const char *family, const char *verb);
+
+/* Deterministic SplitMix64 property-test PRNG, generators, and shrinking helpers */
+int64_t  kz_kir_prop_seed(int64_t default_seed);
+KzKirVal kz_kir_prop_gen_num(int64_t seed, int64_t trial, int64_t lo, int64_t hi);
+KzKirVal kz_kir_prop_gen_bool(int64_t seed, int64_t trial);
+KzKirVal kz_kir_prop_gen_text(int64_t seed, int64_t trial, int64_t max_len);
+KzKirVal kz_kir_prop_gen_list(int64_t seed, int64_t trial, int64_t max_len);
+KzKirVal kz_kir_prop_shrink_num(int64_t cur);
+KzKirVal kz_kir_prop_shrink_text(KzKirVal cur, int64_t step);
+KzKirVal kz_kir_prop_shrink_list(KzKirVal cur, int64_t step);
+void     kz_kir_prop_report(const char *name, int64_t seed, KzKirVal orig, KzKirVal shrunk, const char *err);
+
+/* Monotonic clock helper (ms) for structured `within <duration>:` guards */
+int64_t  kz_kir_now_ms(void);
 
 /* Small helpers for entry printing / formatting / extension bridges */
 void        kz_kir_print_val(KzKirVal v);
@@ -279,6 +295,7 @@ int         kz_kir_exit_code(KzKirVal v);
 double      kz_kir_as_f64(KzKirVal v);
 int64_t     kz_kir_as_i64(KzKirVal v);
 const char *kz_kir_as_cstr(KzKirVal v);
+int         kz_kir_kind_of(KzKirVal v);
 
 /* Fixed-arity call wrappers for dumb QBE encoder */
 KzKirVal kz_kir_builtin0(const char *name);

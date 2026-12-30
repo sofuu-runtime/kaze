@@ -5819,12 +5819,23 @@ static int cmd_patch(int argc, char **argv) {
     return KAZE_EXIT_OK;
 }
 
+static void kz_compiler_fingerprint_hex(char out_hex[65]);
+static int  kz_store_key_for_file(const char *kind, const char *file, const char *compiler_hex,
+                                  const char *flags, char out_hex[65], int *cacheable_out);
+static int  kz_store_hit_kind(const char *store_dir, const char *key_hex, const char *kind, Buf *cached_out);
+static void kz_store_put_kind(const char *store_dir, const char *key_hex, const char *kind,
+                              const char *file, const Buf *out_buf);
+static void kz_emit_routines_json(FILE *fp, const char *file);
+
 static int cmd_check(int argc, char **argv) {
     int json = 0;
     int holes = 0;
     int strict_faults = 0;
     int strict_taint = 0;
     int strict_fails = 0;
+    int no_cache = 0;
+    char compiler_hex[65];
+    const char *store_dir = ".kaze-cache/store";
     const char *backend = NULL;
     const char *target = NULL;
     StrVec files;
@@ -5838,6 +5849,7 @@ static int cmd_check(int argc, char **argv) {
         else if (strcmp(argv[i], "--strict-faults") == 0) strict_faults = 1;
         else if (strcmp(argv[i], "--strict-taint") == 0) strict_taint = 1;
         else if (strcmp(argv[i], "--strict-fails") == 0) strict_fails = 1;
+        else if (strcmp(argv[i], "--no-cache") == 0 || strcmp(argv[i], "--fresh") == 0) no_cache = 1;
         else if (strncmp(argv[i], "--backend=", 10) == 0) backend = argv[i] + 10;
         else if (strcmp(argv[i], "--backend") == 0 && i + 1 < argc) backend = argv[++i];
         else if (strncmp(argv[i], "--target=", 9) == 0) target = argv[i] + 9;
@@ -5851,10 +5863,11 @@ static int cmd_check(int argc, char **argv) {
         }
     }
     if (files.len == 0) {
-        fputs("usage: kaze check [--json] [--holes] [--strict-faults] [--strict-taint] [--strict-fails] [--backend=c99|native|bytecode] [--target=native|wasm32] <file.kaze>...\n", stderr);
+        fputs("usage: kaze check [--json] [--holes] [--no-cache] [--strict-faults] [--strict-taint] [--strict-fails] [--backend=c99|native|bytecode] [--target=native|wasm32] <file.kaze>...\n", stderr);
         vec_free(&files);
         return KAZE_EXIT_USAGE;
     }
+    kz_compiler_fingerprint_hex(compiler_hex);
     /* The checker reads the opt-in strictness flags from the environment
      * (the compiler runs in a child process), so a flag reaches it without
      * changing its positional argument contract. */
@@ -5899,14 +5912,32 @@ static int cmd_check(int argc, char **argv) {
     for (i = 0; i < (int)files.len; i++) {
         Buf out;
         DiagVec diags;
-        int bad;
+        int bad = 0;
+        char ckey[65];
+        int c_ok = 0, c_have = 0, c_hit = 0;
+        char cflags[256];
         memset(&diags, 0, sizeof diags);
         buf_init(&out);
-        /* The compiler loads imports itself now, so checking the original file
-         * keeps every diagnostic on its real path and line. Bundling here would
-         * flatten `as`/`from` imports and mangle the line numbers again. */
-        if (compiler_check_opts(files.items[i], backend, target, &out) != 0) bad = 1;
-        else bad = has_diagnostics(out.data) ? 1 : 0;
+        snprintf(cflags, sizeof cflags, "sf=%d|st=%d|sfail=%d|be=%s|tg=%s",
+                 strict_faults, strict_taint, strict_fails,
+                 backend ? backend : "", target ? target : "");
+        if (!no_cache && kz_store_key_for_file("check-v1", files.items[i], compiler_hex, cflags, ckey, &c_ok) == 0) {
+            c_have = 1;
+            if (kz_store_hit_kind(store_dir, ckey, "check", &out)) {
+                c_hit = 1;
+                bad = 0;
+            }
+        }
+        if (!c_hit) {
+            /* The compiler loads imports itself now, so checking the original file
+             * keeps every diagnostic on its real path and line. Bundling here would
+             * flatten `as`/`from` imports and mangle the line numbers again. */
+            if (compiler_check_opts(files.items[i], backend, target, &out) != 0) bad = 1;
+            else bad = has_diagnostics(out.data) ? 1 : 0;
+            if (!bad && !no_cache && c_have) {
+                kz_store_put_kind(store_dir, ckey, "check", files.items[i], &out);
+            }
+        }
         if (bad) parse_diagnostics(out.data, &diags);
         if (!json) {
             if (out.len) fwrite(out.data, 1, out.len, stdout);
@@ -5917,6 +5948,8 @@ static int cmd_check(int argc, char **argv) {
             first = 0;
             fputs("{\"file\":", stdout);
             json_escape_fp(stdout, files.items[i]);
+            fputs(",\"cached\":", stdout);
+            fputs(c_hit ? "true" : "false", stdout);
             fputs(",\"diagnostics\":[", stdout);
             for (d = 0; d < diags.len; d++) {
                 const char *file = diags.items[d].file != NULL
@@ -5932,7 +5965,9 @@ static int cmd_check(int argc, char **argv) {
                 json_escape_fp(stdout, diags.items[d].message);
                 fputc('}', stdout);
             }
-            fputs("]}", stdout);
+            fputs("],\"routines\":", stdout);
+            kz_emit_routines_json(stdout, files.items[i]);
+            fputc('}', stdout);
         }
         if (bad) any_bad = 1;
         diagvec_free(&diags);
@@ -6063,6 +6098,11 @@ static int cmd_fmt(int argc, char **argv) {
 static int cmd_verify(int argc, char **argv) {
     const char *source = NULL;
     const char *mode = "report";
+    int no_cache = 0;
+    char compiler_hex[65];
+    char vkey[65];
+    int v_ok = 0, v_have = 0;
+    const char *store_dir = ".kaze-cache/store";
     int i;
     BundledSource bs;
     char err[2048];
@@ -6076,6 +6116,7 @@ static int cmd_verify(int argc, char **argv) {
         else if (strcmp(argv[i], "--smt2") == 0) mode = "smt2";
         else if (strcmp(argv[i], "--horn") == 0) mode = "horn";
         else if (strcmp(argv[i], "--proof") == 0) mode = "proof";
+        else if (strcmp(argv[i], "--no-cache") == 0 || strcmp(argv[i], "--fresh") == 0) no_cache = 1;
         else if (strncmp(argv[i], "--mode=", 7) == 0) mode = argv[i] + 7;
         else if (argv[i][0] == '-' && argv[i][1] != 0) {
             fprintf(stderr, "kaze verify: unknown option %s\n", argv[i]);
@@ -6087,12 +6128,24 @@ static int cmd_verify(int argc, char **argv) {
         }
     }
     if (source == NULL) {
-        fputs("usage: kaze verify [--json|--smt2|--horn|--proof] <file.kaze>\n", stderr);
+        fputs("usage: kaze verify [--no-cache] [--json|--smt2|--horn|--proof] <file.kaze>\n", stderr);
         return KAZE_EXIT_USAGE;
     }
     if (!is_regular(source)) {
         fprintf(stderr, "kaze: no such file: %s\n", source);
         return KAZE_EXIT_USAGE;
+    }
+    kz_compiler_fingerprint_hex(compiler_hex);
+    if (!no_cache && kz_store_key_for_file("verify-v1", source, compiler_hex, mode, vkey, &v_ok) == 0) {
+        Buf cached_v;
+        v_have = 1;
+        buf_init(&cached_v);
+        if (kz_store_hit_kind(store_dir, vkey, "verify", &cached_v)) {
+            if (cached_v.len > 0) fwrite(cached_v.data, 1, cached_v.len, stdout);
+            buf_free(&cached_v);
+            return KAZE_EXIT_OK;
+        }
+        buf_free(&cached_v);
     }
 #if !KAZE_HAVE_VERIFIER
     {
@@ -6187,6 +6240,9 @@ static int cmd_verify(int argc, char **argv) {
                 return KAZE_EXIT_DIAG;
             }
         }
+    }
+    if (!no_cache && v_have) {
+        kz_store_put_kind(store_dir, vkey, "verify", source, &out);
     }
     buf_free(&out);
     return KAZE_EXIT_OK;
@@ -6919,8 +6975,59 @@ static void kz_collect_test_deps(const char *path, StrVec *visited, int *impure_
     buf_free(&b);
 }
 
-static int kz_test_cache_key(const char *file, const char *compiler_hex, int asan,
-                             char out_hex[65], int *cacheable_out) {
+/* Hash Kaze source after stripping # comments outside string literals and
+ * trailing whitespace per line so comment-only edits hit .kaze-cache/store. */
+static void kz_sha256_normalized_kaze(KzSha256 *sha, const char *data, size_t len) {
+    size_t i = 0;
+    while (i < len) {
+        size_t start = i, end;
+        int in_str = 0, esc = 0;
+        while (i < len && data[i] != '\n') i++;
+        end = i;
+        if (end > start && data[end - 1] == '\r') end--;
+        {
+            size_t j, code_end = end;
+            for (j = start; j < end; j++) {
+                char c = data[j];
+                if (in_str) {
+                    if (esc) esc = 0;
+                    else if (c == '\\') esc = 1;
+                    else if (c == '"') in_str = 0;
+                } else {
+                    if (c == '"') in_str = 1;
+                    else if (c == '#') { code_end = j; break; }
+                }
+            }
+            while (code_end > start && (data[code_end - 1] == ' ' || data[code_end - 1] == '\t')) code_end--;
+            if (code_end > start) {
+                kz_sha256_update(sha, data + start, code_end - start);
+                kz_sha256_update(sha, "\n", 1);
+            }
+        }
+        if (i < len && data[i] == '\n') i++;
+    }
+}
+
+static void kz_compiler_fingerprint_hex(char out_hex[65]) {
+    KzSha256 csha;
+    kz_sha256_init(&csha);
+    if (g_self_path != NULL && is_regular(g_self_path)) {
+        Buf self_b;
+        buf_init(&self_b);
+        if (read_file(g_self_path, &self_b) == 0 && self_b.data != NULL) {
+            kz_sha256_update(&csha, self_b.data, self_b.len);
+        } else {
+            kz_sha256_str(&csha, KAZE_VERSION);
+        }
+        buf_free(&self_b);
+    } else {
+        kz_sha256_str(&csha, KAZE_VERSION);
+    }
+    kz_sha256_final_hex(&csha, out_hex);
+}
+
+static int kz_store_key_for_file(const char *kind, const char *file, const char *compiler_hex,
+                                 const char *flags, char out_hex[65], int *cacheable_out) {
     StrVec deps;
     int impure = 0;
     size_t i;
@@ -6933,20 +7040,26 @@ static int kz_test_cache_key(const char *file, const char *compiler_hex, int asa
     }
     if (deps.len > 1) qsort(deps.items, deps.len, sizeof(char *), kz_str_cmp_ptr);
     kz_sha256_init(&sha);
-    kz_sha256_str(&sha, "kaze-test-store-v1");
+    kz_sha256_str(&sha, kind ? kind : "kaze-store-v1");
     kz_sha256_str(&sha, compiler_hex);
-    {
-        char flags[96];
-        snprintf(flags, sizeof flags, "asan=%d|tests=1|kir=1|ticks=4", asan);
-        kz_sha256_str(&sha, flags);
-    }
+    kz_sha256_str(&sha, flags ? flags : "");
     kz_sha256_str(&sha, file);
+    /* Include kaze.lock if present for hermetic package cache invalidation. */
+    if (is_regular("kaze.lock")) {
+        Buf lb;
+        buf_init(&lb);
+        if (read_file("kaze.lock", &lb) == 0 && lb.data != NULL) {
+            kz_sha256_str(&sha, "kaze.lock");
+            kz_sha256_update(&sha, lb.data, lb.len);
+        }
+        buf_free(&lb);
+    }
     for (i = 0; i < deps.len; i++) {
         Buf b;
         buf_init(&b);
         kz_sha256_str(&sha, deps.items[i]);
         if (read_file(deps.items[i], &b) == 0 && b.data != NULL) {
-            kz_sha256_update(&sha, b.data, b.len);
+            kz_sha256_normalized_kaze(&sha, b.data, b.len);
         }
         buf_free(&b);
     }
@@ -6954,6 +7067,195 @@ static int kz_test_cache_key(const char *file, const char *compiler_hex, int asa
     vec_free(&deps);
     *cacheable_out = (!impure || getenv("KAZE_CACHE_IMPURE") != NULL) ? 1 : 0;
     return 0;
+}
+
+static int kz_store_hit_kind(const char *store_dir, const char *key_hex, const char *kind, Buf *cached_out) {
+    char *path = xasprintf("%s/%s.json", store_dir, key_hex);
+    Buf b;
+    int hit = 0;
+    char k_needle[128], kind_needle[64];
+    buf_init(&b);
+    if (read_file(path, &b) == 0 && b.data != NULL && b.len > 20 && b.len < 131072) {
+        snprintf(k_needle, sizeof k_needle, "\"key\":\"%s\"", key_hex);
+        snprintf(kind_needle, sizeof kind_needle, "\"kind\":\"%s\"", kind ? kind : "test");
+        if (b.data[0] == '{' &&
+            b.data[b.len - 1] == '}' &&
+            strstr(b.data, "\"schema\":2") != NULL &&
+            strstr(b.data, k_needle) != NULL &&
+            strstr(b.data, kind_needle) != NULL &&
+            strstr(b.data, "\"status\":\"PASS\"") != NULL) {
+            hit = 1;
+            if (cached_out != NULL) {
+                const char *dp = strstr(b.data, "\"data\":\"");
+                if (dp != NULL) {
+                    dp += 8;
+                    while (*dp != '\0' && *dp != '"') {
+                        if (*dp == '\\' && dp[1] != '\0') {
+                            dp++;
+                            if (*dp == 'n') buf_appendc(cached_out, '\n');
+                            else if (*dp == 'r') buf_appendc(cached_out, '\r');
+                            else if (*dp == 't') buf_appendc(cached_out, '\t');
+                            else buf_appendc(cached_out, *dp);
+                        } else {
+                            buf_appendc(cached_out, *dp);
+                        }
+                        dp++;
+                    }
+                }
+            }
+        }
+    }
+    buf_free(&b);
+    free(path);
+    return hit;
+}
+
+static void kz_store_put_kind(const char *store_dir, const char *key_hex, const char *kind,
+                              const char *file, const Buf *out_buf) {
+    Buf esc;
+    char *path, *tmp_path, *json;
+    size_t i;
+    if (mkdir_p(store_dir) != 0) return;
+    buf_init(&esc);
+    if (out_buf != NULL && out_buf->data != NULL && out_buf->len > 0 && out_buf->len < 65536) {
+        for (i = 0; i < out_buf->len; i++) {
+            unsigned char c = (unsigned char)out_buf->data[i];
+            if (c == '\\') buf_append(&esc, "\\\\", 2);
+            else if (c == '"') buf_append(&esc, "\\\"", 2);
+            else if (c == '\n') buf_append(&esc, "\\n", 2);
+            else if (c == '\r') buf_append(&esc, "\\r", 2);
+            else if (c == '\t') buf_append(&esc, "\\t", 2);
+            else if (c >= 32) buf_appendc(&esc, (char)c);
+        }
+    }
+    path = xasprintf("%s/%s.json", store_dir, key_hex);
+    tmp_path = xasprintf("%s/%s.json.tmp.%ld", store_dir, key_hex, (long)getpid());
+    json = xasprintf("{\"schema\":2,\"kind\":\"%s\",\"key\":\"%s\",\"file\":\"%s\",\"status\":\"PASS\",\"data\":\"%s\"}",
+                     kind ? kind : "test", key_hex, file ? file : "", esc.data ? esc.data : "");
+    if (write_tracked(tmp_path, json, strlen(json), 0644) == 0) {
+        if (rename(tmp_path, path) != 0) remove(tmp_path);
+    }
+    free(json);
+    free(tmp_path);
+    free(path);
+    buf_free(&esc);
+}
+
+static void kz_emit_routines_json(FILE *fp, const char *file) {
+    Buf b;
+    const char *p;
+    int first_r = 1;
+    buf_init(&b);
+    fputc('[', fp);
+    if (read_file(file, &b) == 0 && b.data != NULL) {
+        p = b.data;
+        while (*p != '\0') {
+            const char *eol = strchr(p, '\n');
+            const char *ls = p;
+            if (strncmp(ls, "pub ", 4) == 0) ls += 4;
+            if (strncmp(ls, "action ", 7) == 0 || strncmp(ls, "check ", 6) == 0 ||
+                strncmp(ls, "filter ", 7) == 0 || strncmp(ls, "fiber ", 6) == 0) {
+                const char *np = strchr(ls, ' ');
+                if (np != NULL) {
+                    const char *ne;
+                    char rname[128];
+                    size_t nl = 0;
+                    const char *q;
+                    int first_n = 1, first_f = 1;
+                    char needs_buf[512];
+                    char fails_buf[512];
+                    needs_buf[0] = 0; fails_buf[0] = 0;
+                    np++;
+                    ne = np;
+                    while (*ne != '\0' && (isalnum((unsigned char)*ne) || *ne == '_')) ne++;
+                    nl = (size_t)(ne - np);
+                    if (nl >= sizeof rname) nl = sizeof rname - 1;
+                    memcpy(rname, np, nl); rname[nl] = 0;
+                    q = eol ? eol + 1 : "";
+                    while (*q != '\0' && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) {
+                        const char *qe = strchr(q, '\n');
+                        const char *ql = q;
+                        while (*ql == ' ' || *ql == '\t') ql++;
+                        if (*ql == '\n' || *ql == '\r' || *ql == '#') {
+                            if (!qe) break;
+                            q = qe + 1;
+                            continue;
+                        }
+                        if (strncmp(ql, "needs:", 6) == 0) {
+                            const char *x = ql + 6;
+                            size_t ln = qe ? (size_t)(qe - x) : strlen(x);
+                            char tmp[256];
+                            if (ln >= sizeof tmp) ln = sizeof tmp - 1;
+                            memcpy(tmp, x, ln); tmp[ln] = 0;
+                            {
+                                char *tok = strtok(tmp, ", \t\r");
+                                while (tok) {
+                                    if (!first_n) strncat(needs_buf, ",", sizeof needs_buf - strlen(needs_buf) - 1);
+                                    strncat(needs_buf, tok, sizeof needs_buf - strlen(needs_buf) - 1);
+                                    first_n = 0;
+                                    tok = strtok(NULL, ", \t\r");
+                                }
+                            }
+                        } else if (strncmp(ql, "fails:", 6) == 0) {
+                            const char *x = ql + 6;
+                            size_t ln = qe ? (size_t)(qe - x) : strlen(x);
+                            char tmp[256];
+                            if (ln >= sizeof tmp) ln = sizeof tmp - 1;
+                            memcpy(tmp, x, ln); tmp[ln] = 0;
+                            {
+                                char *tok = strtok(tmp, ", \t\r");
+                                while (tok) {
+                                    if (strcmp(tok, "[]") != 0) {
+                                        if (!first_f) strncat(fails_buf, ",", sizeof fails_buf - strlen(fails_buf) - 1);
+                                        strncat(fails_buf, tok, sizeof fails_buf - strlen(fails_buf) - 1);
+                                        first_f = 0;
+                                    }
+                                    tok = strtok(NULL, ", \t\r");
+                                }
+                            }
+                        } else if (strncmp(ql, "requires", 8) == 0 || strncmp(ql, "ensures", 7) == 0 ||
+                                   strncmp(ql, "require", 7) == 0 || strncmp(ql, "ensure", 6) == 0 ||
+                                   strncmp(ql, "recursion", 9) == 0 || strncmp(ql, "fuel", 4) == 0) {
+                            /* keep scanning contract header */
+                        } else {
+                            break;
+                        }
+                        if (!qe) break;
+                        q = qe + 1;
+                    }
+                    if (!first_r) fputc(',', fp);
+                    first_r = 0;
+                    fputs("{\"name\":", fp);
+                    json_escape_fp(fp, rname);
+                    fputs(",\"needs\":[", fp);
+                    if (needs_buf[0]) {
+                        char *tok = strtok(needs_buf, ",");
+                        int k = 0;
+                        while (tok) { if (k++) fputc(',', fp); json_escape_fp(fp, tok); tok = strtok(NULL, ","); }
+                    }
+                    fputs("],\"fails\":[", fp);
+                    if (fails_buf[0]) {
+                        char *tok = strtok(fails_buf, ",");
+                        int k = 0;
+                        while (tok) { if (k++) fputc(',', fp); json_escape_fp(fp, tok); tok = strtok(NULL, ","); }
+                    }
+                    fputs("]}", fp);
+                }
+            }
+            if (!eol) break;
+            p = eol + 1;
+        }
+    }
+    fputc(']', fp);
+    buf_free(&b);
+}
+
+static int kz_test_cache_key(const char *file, const char *compiler_hex, int asan,
+                             char out_hex[65], int *cacheable_out) {
+    char flags[160];
+    const char *seed = getenv("KAZE_PROP_SEED");
+    snprintf(flags, sizeof flags, "asan=%d|tests=1|kir=1|ticks=4|seed=%s", asan, seed ? seed : "");
+    return kz_store_key_for_file("kaze-test-store-v2", file, compiler_hex, flags, out_hex, cacheable_out);
 }
 
 static int kz_test_store_hit(const char *store_dir, const char *key_hex) {
@@ -7020,6 +7322,8 @@ static int cmd_test(int argc, char **argv) {
             if (strcmp(argv[i], "--verbose") == 0) g_verbose = 1;
             else if (strcmp(argv[i], "--keep-temps") == 0) g_keep_temps = 1;
             else if (strcmp(argv[i], "--no-cache") == 0 || strcmp(argv[i], "--fresh") == 0) no_cache = 1;
+            else if (strncmp(argv[i], "--seed=", 7) == 0) setenv("KAZE_PROP_SEED", argv[i] + 7, 1);
+            else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) setenv("KAZE_PROP_SEED", argv[++i], 1);
             else {
                 fprintf(stderr, "kaze test: unknown option %s\n", argv[i]);
                 vec_free(&files);
@@ -7075,7 +7379,9 @@ static int cmd_test(int argc, char **argv) {
                     if (strstr(body.data, "\ntest \"") != NULL ||
                         strstr(body.data, "\npub test \"") != NULL ||
                         strncmp(body.data, "test \"", 6) == 0 ||
-                        strncmp(body.data, "pub test \"", 10) == 0) has = 1;
+                        strncmp(body.data, "pub test \"", 10) == 0 ||
+                        strstr(body.data, "\nproperty \"") != NULL ||
+                        strncmp(body.data, "property \"", 10) == 0) has = 1;
                 }
                 buf_free(&body);
                 if (has) svec_push(&files, xstrdup(libs.items[li]));
@@ -7559,6 +7865,8 @@ static int pkg_preflight_paths(const char *manifest) {
                     if (strcmp(section, "dependencies") == 0) {
                         if (pkg_path_escapes(root, token)) escapes = 1;
                     } else if (strcmp(section, "package") == 0 && strcmp(key, "entry") == 0) {
+                        if (pkg_path_escapes(root, token)) escapes = 1;
+                    } else if (strncmp(section, "extensions.", 11) == 0 && strcmp(key, "path") == 0) {
                         if (pkg_path_escapes(root, token)) escapes = 1;
                     }
                 }

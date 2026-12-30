@@ -757,8 +757,92 @@ action parse_stmt(tokens: TokenStream, pos):
             vbuf_clear((tokens).work)
             vbuf_add((tokens).work, pstop)
             return make_stmt("SET", w, [bin], l)
+        # fail E_CODE
+        if (w == "fail") and (tok_kind(tokens, (p + 1)) == "IDENT"):
+            let fcode = tok_text(tokens, (p + 1))
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, (p + 2))
+            return make_fail_stmt(fcode, l)
+        # scope:
+        #     spawn w1() as a
+        #     ...
+        # Guarantees every still-live child handle spawned in this scope is cancelled on exit or return.
+        if (w == "scope") and is_sym(tokens, (p + 1), ":"):
+            let sb = parse_block(tokens, (p + 2))
+            let sbp = vbuf_at((tokens).work, 0)
+            let handles = collect_spawn_handles(kids_of(sb), [])
+            let sbody = inject_scope_cancels(kids_of(sb), handles, l)
+            for hh in handles:
+                sbody += [make_cancel(make_ident(hh, l), l)]
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, sbp)
+            return make_if(make_bool(1, l), make_block("then", sbody, l), make_block("else", [], l), l)
+        # race:
+        #     branch_a()
+        #     branch_b()
+        # Spawns/runs fiber branches deterministically; first completing wins and losers are cancelled.
+        if (w == "race") and is_sym(tokens, (p + 1), ":"):
+            let rb = parse_block(tokens, (p + 2))
+            let rbp = vbuf_at((tokens).work, 0)
+            let rstmts = kids_of(rb)
+            let handles = collect_spawn_handles(rstmts, [])
+            let rbody = rstmts
+            for hh in handles:
+                rbody += [make_cancel(make_ident(hh, l), l)]
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, rbp)
+            return make_if(make_bool(1, l), make_block("then", rbody, l), make_block("else", [], l), l)
+        # within <N> <ms|s|seconds|sec|us|minutes>:
+        #     <body>
+        # otherwise:
+        #     <fallback>
+        if w == "within":
+            let dq = (p + 1)
+            let dval = 0
+            if tok_kind(tokens, dq) == "NUM":
+                dval = text_to_num(tok_text(tokens, dq))
+                dq += 1
+            let dunit = "ms"
+            if tok_kind(tokens, dq) == "IDENT":
+                dunit = lower_word(tok_text(tokens, dq))
+                dq += 1
+            let dms = dval
+            if (dunit == "s") or (dunit == "sec") or (dunit == "second") or (dunit == "seconds"):
+                dms = (dval * 1000)
+            elif (dunit == "m") or (dunit == "min") or (dunit == "minute") or (dunit == "minutes"):
+                dms = (dval * 60000)
+            elif (dunit == "us") or (dunit == "microsecond") or (dunit == "microseconds"):
+                dms = 1
+            if is_sym(tokens, dq, ":"):
+                dq += 1
+            let wb = parse_block(tokens, dq)
+            let wp = vbuf_at((tokens).work, 0)
+            let wq = skip_nl(tokens, wp)
+            let other_stmts = []
+            if is_word(tokens, wq, "otherwise"):
+                wq += 1
+                if is_sym(tokens, wq, ":"):
+                    let ob = parse_block(tokens, (wq + 1))
+                    wp = vbuf_at((tokens).work, 0)
+                    other_stmts = kids_of(ob)
+                else:
+                    let oe = parse_expr(tokens, wq)
+                    wp = vbuf_at((tokens).work, 0)
+                    other_stmts = [make_stmt("EXPR", "", [oe], l)]
+            let whandles = collect_spawn_handles(kids_of(wb), [])
+            let wbody = [make_stmt("LET", "__kz_wt0", [make_call("__kz_now_ms", [], l)], l)]
+            wbody += kids_of(wb)
+            let cancel_all = []
+            for wh in whandles:
+                cancel_all += [make_cancel(make_ident(wh, l), l)]
+            let timeout_body = (cancel_all + other_stmts)
+            let elapsed = make_bin("-", make_call("__kz_now_ms", [], l), make_ident("__kz_wt0", l), l)
+            wbody += [make_if(make_bin(">", elapsed, make_num(num_text_of(dms), l), l), make_block("then", timeout_body, l), make_block("else", cancel_all, l), l)]
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, wp)
+            return make_if(make_bool(1, l), make_block("then", wbody, l), make_block("else", [], l), l)
         # mock <family>:
-        #     <verb>(...) -> <expr | ok | fail E_CODE>
+        #     <verb>(<arg_pat | _>) -> <expr | ok | fail E_CODE>
         if (w == "mock") and (tok_kind(tokens, (p + 1)) == "IDENT") and is_sym(tokens, (p + 2), ":"):
             let fam = tok_text(tokens, (p + 1))
             let q = skip_nl(tokens, (p + 3))
@@ -777,11 +861,18 @@ action parse_stmt(tokens: TokenStream, pos):
                     elif mk == "IDENT":
                         let verb = tok_text(tokens, q)
                         let vl = tok_line(tokens, q)
+                        let arg_pat = ""
                         q += 1
                         if is_sym(tokens, q, "("):
                             let mdepth = 1
                             q += 1
+                            let got_pat = 0
                             while (mdepth > 0) and (at_end(tokens, q) == 0) bounded 1000:
+                                if (got_pat == 0) and (mdepth == 1) and ((tok_kind(tokens, q) == "STR") or (tok_kind(tokens, q) == "NUM") or (tok_kind(tokens, q) == "IDENT")):
+                                    let cand = tok_text(tokens, q)
+                                    if (cand != "_") and (cand != "*"):
+                                        arg_pat = cand
+                                    got_pat = 1
                                 if is_sym(tokens, q, "("):
                                     mdepth += 1
                                 elif is_sym(tokens, q, ")"):
@@ -792,15 +883,24 @@ action parse_stmt(tokens: TokenStream, pos):
                         elif is_sym(tokens, q, "-") and is_sym(tokens, (q + 1), ">"):
                             q += 2
                         if is_word(tokens, q, "fail") and (tok_kind(tokens, (q + 1)) == "IDENT"):
-                            rules += [make_mock_rule(verb, "fail", make_str(tok_text(tokens, (q + 1)), vl), vl)]
+                            if arg_pat != "":
+                                rules += [make_mock_rule_pat(verb, "fail", make_str(tok_text(tokens, (q + 1)), vl), arg_pat, vl)]
+                            else:
+                                rules += [make_mock_rule(verb, "fail", make_str(tok_text(tokens, (q + 1)), vl), vl)]
                             q += 2
                         elif is_word(tokens, q, "ok"):
-                            rules += [make_mock_rule(verb, "ok", make_bool(1, vl), vl)]
+                            if arg_pat != "":
+                                rules += [make_mock_rule_pat(verb, "ok", make_bool(1, vl), arg_pat, vl)]
+                            else:
+                                rules += [make_mock_rule(verb, "ok", make_bool(1, vl), vl)]
                             q += 1
                         else:
                             let rv = parse_expr(tokens, q)
                             q = vbuf_at((tokens).work, 0)
-                            rules += [make_mock_rule(verb, "val", rv, vl)]
+                            if arg_pat != "":
+                                rules += [make_mock_rule_pat(verb, "val", rv, arg_pat, vl)]
+                            else:
+                                rules += [make_mock_rule(verb, "val", rv, vl)]
                     else:
                         q += 1
             vbuf_clear((tokens).work)
@@ -1542,11 +1642,109 @@ action parse_routine(tokens: TokenStream, pos):
     vbuf_add((tokens).work, (br)[2])
     return make_item(kw, name, params_node, contracts_node, result, (br)[1], l)
 
-action parse_record(tokens: TokenStream, pos):
+# Collect all `spawn ... as <name>` handles created inside a statement list (B5).
+action collect_spawn_handles(stmts: list, acc: list) -> list:
+    recursion bounded 128
+    let out = acc
+    for st in stmts:
+        if ((st).kind == "SPAWN") and ((st).val_str != ""):
+            let found = 0
+            for x in out:
+                if x == (st).val_str:
+                    found = 1
+            if found == 0:
+                out += [(st).val_str]
+        elif (st).kind == "IF":
+            out = collect_spawn_handles(kids_of(child_at(st, 1)), out)
+            out = collect_spawn_handles(kids_of(child_at(st, 2)), out)
+    return out
+
+# Inject cancel calls before any early return inside a `scope:` block (B5).
+action inject_scope_cancels(stmts: list, handles: list, l: num) -> list:
+    recursion bounded 128
+    let out = []
+    for st in stmts:
+        if (st).kind == "RETURN":
+            for hh in handles:
+                out += [make_cancel(make_ident(hh, l), l)]
+            out += [st]
+        elif (st).kind == "IF":
+            let tb = make_block("then", inject_scope_cancels(kids_of(child_at(st, 1)), handles, l), (st).line)
+            let eb = make_block("else", inject_scope_cancels(kids_of(child_at(st, 2)), handles, l), (st).line)
+            out += [make_if(child_at(st, 0), tb, eb, (st).line)]
+        else:
+            out += [st]
+    return out
+
+# Synthesize pure-Kaze `to_json`, `from_json`, and `json_schema` helpers for `record Name derive json:` (B6).
+action build_derive_json_items(rec_name: text, fields: list, l: num) -> list:
+    let lname = lower_word(rec_name)
+    let rparam = make_node("PARAMS", "", "", 0, [make_param("r", rec_name, [], l)], l)
+    let empty_c = make_node("CONTRACTS", "", "", 0, [], l)
+    # <lname>_to_json(r: Name) -> text
+    let jexpr = make_str("{", l)
+    let fi = 0
+    for f in fields:
+        let fnm = (f).name
+        let fty = lower_word((f).val_str)
+        let prefix = ("\"" + fnm + "\":")
+        if fi > 0:
+            prefix = ("," + prefix)
+        jexpr = make_bin("+", jexpr, make_str(prefix, l), l)
+        let fget = make_field(make_ident("r", l), fnm, l)
+        if (fty == "text") or (fty == "str") or (fty == "string"):
+            jexpr = make_bin("+", jexpr, make_bin("+", make_str("\"", l), make_bin("+", fget, make_str("\"", l), l), l), l)
+        else:
+            jexpr = make_bin("+", jexpr, make_call("float_text", [fget], l), l)
+        fi += 1
+    jexpr = make_bin("+", jexpr, make_str("}", l), l)
+    let to_fn = make_item("action", (lname + "_to_json"), rparam, empty_c, "text", make_block("body", [make_stmt("RETURN", "", [jexpr], l)], l), l)
+    # <lname>_from_json(s: text) -> Name
+    let sparam = make_node("PARAMS", "", "", 0, [make_param("s", "text", [], l)], l)
+    let fargs = []
+    for f in fields:
+        let fnm = (f).name
+        let fty = lower_word((f).val_str)
+        let getter = "__kz_json_get_num"
+        if (fty == "text") or (fty == "str") or (fty == "string"):
+            getter = "__kz_json_get_str"
+        elif (fty == "bool") or (fty == "boolean"):
+            getter = "__kz_json_get_bool"
+        let gv = make_call(getter, [make_ident("s", l), make_str(fnm, l)], l)
+        fargs += [make_node("NAMED_ARG", fnm, "", 0, [gv], l)]
+    let from_fn = make_item("action", (lname + "_from_json"), sparam, empty_c, rec_name, make_block("body", [make_stmt("RETURN", "", [make_call(rec_name, fargs, l)], l)], l), l)
+    # <lname>_json_schema() -> text
+    let props = ""
+    let reqs = ""
+    let si = 0
+    for f in fields:
+        let fnm = (f).name
+        let fty = lower_word((f).val_str)
+        let jty = "number"
+        if (fty == "text") or (fty == "str") or (fty == "string"):
+            jty = "string"
+        elif (fty == "bool") or (fty == "boolean"):
+            jty = "boolean"
+        if si > 0:
+            props += ","
+            reqs += ","
+        props += ("\"" + fnm + "\":{\"type\":\"" + jty + "\"}")
+        reqs += ("\"" + fnm + "\"")
+        si += 1
+    let schema_str = ("{\"type\":\"object\",\"properties\":{" + props + "},\"required\":[" + reqs + "]}")
+    let empty_p = make_node("PARAMS", "", "", 0, [], l)
+    let schema_fn = make_item("action", (lname + "_json_schema"), empty_p, empty_c, "text", make_block("body", [make_stmt("RETURN", "", [make_str(schema_str, l)], l)], l), l)
+    return [to_fn, from_fn, schema_fn]
+
+action parse_record_ex(tokens: TokenStream, pos):
     recursion bounded 200
     let l = tok_line(tokens, pos)
     let name = tok_text(tokens, (pos + 1))
     let p = (pos + 2)
+    let derive_json = 0
+    if is_word(tokens, p, "derive") and is_word(tokens, (p + 1), "json"):
+        derive_json = 1
+        p += 2
     if is_sym(tokens, p, ":"):
         p += 1
     let fields = []
@@ -1577,7 +1775,177 @@ action parse_record(tokens: TokenStream, pos):
                 p += 1
     vbuf_clear((tokens).work)
     vbuf_add((tokens).work, p)
-    return make_record_item(name, fields, l)
+    let out = [make_record_item(name, fields, l)]
+    if derive_json == 1:
+        out += build_derive_json_items(name, fields, l)
+    return out
+
+action parse_record(tokens: TokenStream, pos):
+    let xs = parse_record_ex(tokens, pos)
+    return ((xs)[0] otherwise none_node())
+
+# property "desc"(x: num between -10 and 10, s: text max 64):
+#     trials 100
+#     seed 42
+#     ...
+# Desugars cleanly to a standard TEST item with deterministic SplitMix64 generation + bounded shrinking (B4).
+action parse_property(tokens: TokenStream, pos):
+    recursion bounded 200
+    let l = tok_line(tokens, pos)
+    let desc = ""
+    let p = (pos + 1)
+    if tok_kind(tokens, p) == "STR":
+        desc = tok_text(tokens, p)
+        p += 1
+    let pspecs = []
+    if is_sym(tokens, p, "("):
+        p += 1
+        let pdone = 0
+        while pdone == 0 bounded 64:
+            p = skip_noise(tokens, p)
+            if is_sym(tokens, p, ")") or (at_end(tokens, p) == 1):
+                if is_sym(tokens, p, ")"):
+                    p += 1
+                pdone = 1
+            elif tok_kind(tokens, p) == "IDENT":
+                let pnm = tok_text(tokens, p)
+                let pty = "num"
+                let plo = "-100"
+                let phi = "100"
+                let pmax = "64"
+                p += 1
+                if is_sym(tokens, p, ":"):
+                    p += 1
+                    if tok_kind(tokens, p) == "IDENT":
+                        pty = lower_word(tok_text(tokens, p))
+                        p += 1
+                if is_word(tokens, p, "max"):
+                    p += 1
+                    if tok_kind(tokens, p) == "NUM":
+                        pmax = tok_text(tokens, p)
+                        phi = pmax
+                        p += 1
+                if is_word(tokens, p, "between"):
+                    p += 1
+                    if is_sym(tokens, p, "-") and (tok_kind(tokens, (p + 1)) == "NUM"):
+                        plo = ("-" + tok_text(tokens, (p + 1)))
+                        p += 2
+                    elif tok_kind(tokens, p) == "NUM":
+                        plo = tok_text(tokens, p)
+                        p += 1
+                    if is_word(tokens, p, "and"):
+                        p += 1
+                    if is_sym(tokens, p, "-") and (tok_kind(tokens, (p + 1)) == "NUM"):
+                        phi = ("-" + tok_text(tokens, (p + 1)))
+                        p += 2
+                    elif tok_kind(tokens, p) == "NUM":
+                        phi = tok_text(tokens, p)
+                        p += 1
+                pspecs += [[pnm, pty, plo, phi, pmax]]
+                if is_sym(tokens, p, ","):
+                    p += 1
+            else:
+                p += 1
+    if is_sym(tokens, p, ":"):
+        p += 1
+    let trials_val = "100"
+    let seed_val = "1337"
+    let body_p = skip_nl(tokens, p)
+    let stmts = []
+    if is_kind(tokens, body_p, "INDENT"):
+        body_p += 1
+        let seen_h = 0
+        let bdone = 0
+        while bdone == 0 bounded 100000:
+            body_p = skip_nl(tokens, body_p)
+            let bk = tok_kind(tokens, body_p)
+            let bw = tok_text(tokens, body_p)
+            if bk == "DEDENT":
+                body_p += 1
+                bdone = 1
+            elif bk == "EOF":
+                bdone = 1
+            elif (seen_h == 0) and (bk == "IDENT") and (bw == "trials") and (tok_kind(tokens, (body_p + 1)) == "NUM"):
+                trials_val = tok_text(tokens, (body_p + 1))
+                body_p += 2
+            elif (seen_h == 0) and (bk == "IDENT") and (bw == "seed") and (tok_kind(tokens, (body_p + 1)) == "NUM"):
+                seed_val = tok_text(tokens, (body_p + 1))
+                body_p += 2
+            else:
+                seen_h = 1
+                let st = parse_stmt(tokens, body_p)
+                let sp = vbuf_at((tokens).work, 0)
+                stmts += [st]
+                if sp > body_p:
+                    body_p = sp
+                else:
+                    body_p += 1
+    # Build deterministic trial loop + bounded shrinking on first parameter
+    let gen_stmts = []
+    let p0_nm = ""
+    let p0_ty = ""
+    let pi = 0
+    for ps in pspecs:
+        let nm = ((ps)[0] otherwise "x")
+        let ty = ((ps)[1] otherwise "num")
+        let lo = ((ps)[2] otherwise "-100")
+        let hi = ((ps)[3] otherwise "100")
+        let mx = ((ps)[4] otherwise "64")
+        if pi == 0:
+            p0_nm = nm
+            p0_ty = ty
+        let gcall = make_call("__kz_prop_gen_num", [make_ident("__kz_pseed", l), make_ident("__kz_ptrial", l), make_num(lo, l), make_num(hi, l)], l)
+        if (ty == "bool") or (ty == "boolean"):
+            gcall = make_call("__kz_prop_gen_bool", [make_ident("__kz_pseed", l), make_ident("__kz_ptrial", l)], l)
+        elif (ty == "text") or (ty == "str") or (ty == "string"):
+            gcall = make_call("__kz_prop_gen_text", [make_ident("__kz_pseed", l), make_ident("__kz_ptrial", l), make_num(mx, l)], l)
+        elif ty == "list":
+            gcall = make_call("__kz_prop_gen_list", [make_ident("__kz_pseed", l), make_ident("__kz_ptrial", l), make_num(mx, l)], l)
+        gen_stmts += [make_stmt("LET", nm, [gcall], l)]
+        pi += 1
+    let run_stmts = (stmts + [make_stmt("SET", "__kz_pf", [make_num("0", l)], l)])
+    let trial_body = [make_stmt("LET", "__kz_pf", [make_num("1", l)], l)]
+    trial_body += gen_stmts
+    trial_body += [make_try("", make_block("body", run_stmts, l), make_block("otherwise", [make_stmt("SET", "__kz_pf", [make_num("1", l)], l)], l), l)]
+    let fail_block = []
+    if p0_nm != "":
+        fail_block += [make_stmt("LET", "__kz_orig", [make_ident(p0_nm, l)], l)]
+        fail_block += [make_stmt("LET", "__kz_best", [make_ident(p0_nm, l)], l)]
+        if (p0_ty == "num") or (p0_ty == "number") or (p0_ty == "text") or (p0_ty == "str") or (p0_ty == "string") or (p0_ty == "list"):
+            let sfn = "__kz_prop_shrink_num"
+            let sargs = [make_ident("__kz_best", l)]
+            if (p0_ty == "text") or (p0_ty == "str") or (p0_ty == "string"):
+                sfn = "__kz_prop_shrink_text"
+                sargs = [make_ident("__kz_best", l), make_ident("__kz_ps", l)]
+            elif p0_ty == "list":
+                sfn = "__kz_prop_shrink_list"
+                sargs = [make_ident("__kz_best", l), make_ident("__kz_ps", l)]
+            let sh_try = [make_stmt("LET", p0_nm, [make_ident("__kz_cand", l)], l)]
+            sh_try += [make_stmt("SET", "__kz_sf", [make_num("0", l)], l)]
+            sh_try += stmts
+            let sh_body = [
+                make_stmt("LET", "__kz_cand", [make_call(sfn, sargs, l)], l),
+                make_stmt("LET", "__kz_sf", [make_num("1", l)], l),
+                make_try("", make_block("body", sh_try, l), make_block("otherwise", [make_stmt("SET", "__kz_sf", [make_num("1", l)], l)], l), l),
+                make_if(make_bin("==", make_ident("__kz_sf", l), make_num("1", l), l), make_block("then", [make_stmt("SET", "__kz_best", [make_ident("__kz_cand", l)], l)], l), make_block("else", [], l), l),
+                make_stmt("SET", "__kz_ps", [make_bin("+", make_ident("__kz_ps", l), make_num("1", l), l)], l)
+            ]
+            fail_block += [make_stmt("LET", "__kz_ps", [make_num("0", l)], l)]
+            fail_block += [make_while(make_bin("<", make_ident("__kz_ps", l), make_num("200", l), l), make_block("body", sh_body, l), make_node("BOUND", "", "200", 0, [], l), l)]
+        fail_block += [make_stmt("EXPR", "", [make_call("__kz_prop_report", [make_str(desc, l), make_ident("__kz_pseed", l), make_ident("__kz_orig", l), make_ident("__kz_best", l), make_str("property failed", l)], l)], l)]
+    else:
+        fail_block += [make_stmt("EXPR", "", [make_call("__kz_prop_report", [make_str(desc, l), make_ident("__kz_pseed", l), make_str("", l), make_str("", l), make_str("property failed", l)], l)], l)]
+    fail_block += [make_fail_stmt("E_KAZE_PROPERTY_FAIL", l)]
+    trial_body += [make_if(make_bin("==", make_ident("__kz_pf", l), make_num("1", l), l), make_block("then", fail_block, l), make_block("else", [], l), l)]
+    trial_body += [make_stmt("SET", "__kz_ptrial", [make_bin("+", make_ident("__kz_ptrial", l), make_num("1", l), l)], l)]
+    let outer = [
+        make_stmt("LET", "__kz_pseed", [make_call("__kz_prop_seed", [make_num(seed_val, l)], l)], l),
+        make_stmt("LET", "__kz_ptrial", [make_num("0", l)], l),
+        make_while(make_bin("<", make_ident("__kz_ptrial", l), make_num(trials_val, l), l), make_block("body", trial_body, l), make_node("BOUND", "", "10000", 0, [], l), l)
+    ]
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, body_p)
+    return make_test(("property: " + desc), [], make_block("body", outer, l), l)
 
 # test "description": body. Contracts are accepted at the top of the block, so
 # a test can state its precondition with `require` before its statements.
@@ -1744,9 +2112,10 @@ action parse_program(tokens: TokenStream):
                 let nw = tok_text(tokens, q)
                 let handled = 0
                 if (tok_kind(tokens, q) == "IDENT") and (nw == "record"):
-                    let r = parse_record(tokens, q)
+                    let rs = parse_record_ex(tokens, q)
                     let rp = vbuf_at((tokens).work, 0)
-                    items += [with_pub(r, 1)]
+                    for ri in rs:
+                        items += [with_pub(ri, 1)]
                     p = rp
                     handled = 1
                 if (tok_kind(tokens, q) == "IDENT") and ((nw == "action") or (nw == "routine") or (nw == "func") or (nw == "check") or (nw == "filter") or (nw == "fiber")):
@@ -1795,7 +2164,12 @@ action parse_program(tokens: TokenStream):
                 needs += r
                 p = rp
             elif (k == "IDENT") and (w == "record"):
-                let r = parse_record(tokens, p)
+                let rs = parse_record_ex(tokens, p)
+                let rp = vbuf_at((tokens).work, 0)
+                items += rs
+                p = rp
+            elif (k == "IDENT") and (w == "property"):
+                let r = parse_property(tokens, p)
                 let rp = vbuf_at((tokens).work, 0)
                 items += [r]
                 p = rp

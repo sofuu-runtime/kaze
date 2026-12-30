@@ -99,6 +99,13 @@ bool kaze_file_read_alloc(const char *path, char **out_data, size_t *out_len)
     }
     *out_data = NULL;
     *out_len = 0;
+    {
+        const char *fi = getenv("KAZE_FAULT_INJECT");
+        if (fi != NULL && strcmp(fi, "fs.read") == 0) {
+            fs_error("E_KAZE_IO: injected fs.read failure for %s", path ? path : "");
+            return false;
+        }
+    }
     if (path == NULL || path[0] == '\0') {
         fs_error("file_read: empty path");
         return false;
@@ -207,6 +214,13 @@ bool kaze_file_write(const char *path, const char *data, size_t len)
     bool ok = true;
 
     fs_clear_error();
+    {
+        const char *fi = getenv("KAZE_FAULT_INJECT");
+        if (fi != NULL && strcmp(fi, "fs.write") == 0) {
+            fs_error("E_KAZE_IO: injected fs.write failure for %s", path ? path : "");
+            return false;
+        }
+    }
     if (path == NULL || path[0] == '\0') {
         fs_error("file_write: empty path");
         return false;
