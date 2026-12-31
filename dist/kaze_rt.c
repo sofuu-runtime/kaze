@@ -723,6 +723,12 @@ bool kaze_arena_rewind(kaze_arena_t *arena, kaze_arena_mark_t mark)
         block = next;
     }
     mark.cur->next = NULL;
+#if !defined(NDEBUG) && !defined(KAZE_NO_HEAP)
+    /* Plan 33 R3: poison rewound scratch bytes in debug builds (zero release cost). */
+    if (mark.cur->data != NULL && mark.cur->used > mark.offset && mark.cur->used <= mark.cur->cap) {
+        memset(mark.cur->data + mark.offset, 0xDD, mark.cur->used - mark.offset);
+    }
+#endif
     mark.cur->used = mark.offset;
     arena->cur = mark.cur;
     arena->base = mark.cur->data;

@@ -86,26 +86,33 @@ record JDD:
     lo: number
 
 action json_null() -> JVal:
+    ensure (result).kind == "null"
     return JVal(kind: "null", num: 0, str: "", b: false, items: [], fields: [])
 
 action json_bool(x: bool) -> JVal:
+    ensure (result).kind == "bool"
     return JVal(kind: "bool", num: 0, str: "", b: x, items: [], fields: [])
 
 action json_num(x: num) -> JVal:
+    ensure (result).kind == "num"
     return JVal(kind: "num", num: x, str: "", b: false, items: [], fields: [])
 
 action json_str(s: text) -> JVal:
+    ensure (result).kind == "str"
     return JVal(kind: "str", num: 0, str: s, b: false, items: [], fields: [])
 
 action json_arr(items: list) -> JVal:
+    ensure (result).kind == "arr"
     return JVal(kind: "arr", num: 0, str: "", b: false, items: items, fields: [])
 
 action json_field(name: text, val: JVal) -> JField:
+    ensure (result).name == name
     return JField(name: name, val: val)
 
 # Members are appended in the order given; json_get reads the last match, so a
 # caller building an object with json_put gets last-write-wins.
 action json_obj(fields: list) -> JVal:
+    ensure (result).kind == "obj"
     return JVal(kind: "obj", num: 0, str: "", b: false, items: [], fields: fields)
 
 action json_type(v: JVal) -> text:

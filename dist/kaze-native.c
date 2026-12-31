@@ -443,10 +443,35 @@ static int sdk_path(char *out, size_t cap)
             }
         }
     }
-    FILE *f = popen("xcrun --show-sdk-path 2>/dev/null", "r");
-    if (f == NULL) return -1;
-    if (fgets(out, (int)cap, f) == NULL) { pclose(f); return -1; }
-    pclose(f);
+    {
+        int pfd[2];
+        pid_t pid;
+        size_t got = 0;
+        int status = 0;
+        if (pipe(pfd) != 0) return -1;
+        pid = fork();
+        if (pid < 0) { close(pfd[0]); close(pfd[1]); return -1; }
+        if (pid == 0) {
+            int dn = open("/dev/null", O_WRONLY);
+            char *av[3] = { (char *)"xcrun", (char *)"--show-sdk-path", NULL };
+            close(pfd[0]);
+            dup2(pfd[1], STDOUT_FILENO);
+            close(pfd[1]);
+            if (dn >= 0) { dup2(dn, STDERR_FILENO); close(dn); }
+            execvp("xcrun", av);
+            _exit(127);
+        }
+        close(pfd[1]);
+        while (got + 1 < cap) {
+            ssize_t r = read(pfd[0], out + got, cap - 1 - got);
+            if (r <= 0) break;
+            got += (size_t)r;
+        }
+        out[got] = '\0';
+        close(pfd[0]);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || got == 0) return -1;
+    }
     size_t n = strlen(out);
     while (n > 0 && (out[n - 1] == '\n' || out[n - 1] == '\r')) out[--n] = '\0';
     if (n == 0) return -1;
@@ -520,10 +545,15 @@ static int build_native(const char *source, const char *out_path, const char *ta
     }
 
     char kir_rt_path[PATH_MAX], rt_path[PATH_MAX];
+    char kir_ext_path[PATH_MAX], fs_path[PATH_MAX], bit_path[PATH_MAX], ioq_path[PATH_MAX];
     ensure_named_runtime_object("kaze_kir_rt.o", "kaze_kir_rt.c", kir_rt_path, sizeof kir_rt_path);
     ensure_named_runtime_object("kaze_rt.o", "kaze_rt.c", rt_path, sizeof rt_path);
+    ensure_named_runtime_object("kaze_kir_ext.o", "kaze_kir_ext.c", kir_ext_path, sizeof kir_ext_path);
+    ensure_named_runtime_object("kaze_fs.o", "kaze_fs.c", fs_path, sizeof fs_path);
+    ensure_named_runtime_object("kaze_bitfield.o", "kaze_bitfield.c", bit_path, sizeof bit_path);
+    ensure_named_runtime_object("kaze_ioq.o", "kaze_ioq.c", ioq_path, sizeof ioq_path);
 
-    char *ld_argv[24];
+    char *ld_argv[32];
     n = 0;
     ld_argv[n++] = (char *)"ld";
     ld_argv[n++] = (char *)"-w";
@@ -532,6 +562,10 @@ static int build_native(const char *source, const char *out_path, const char *ta
     ld_argv[n++] = obj_path;
     ld_argv[n++] = kir_rt_path;
     ld_argv[n++] = rt_path;
+    ld_argv[n++] = kir_ext_path;
+    ld_argv[n++] = fs_path;
+    ld_argv[n++] = bit_path;
+    ld_argv[n++] = ioq_path;
     if (apple) {
         static char sdk[PATH_MAX];
         if (sdk_path(sdk, sizeof sdk) != 0) {
@@ -555,6 +589,7 @@ static int build_native(const char *source, const char *out_path, const char *ta
     } else {
         ld_argv[n++] = (char *)"-lc";
         ld_argv[n++] = (char *)"-lm";
+        ld_argv[n++] = (char *)"-lpthread";
         if (strcmp(arch, "x86_64") == 0) {
             ld_argv[n++] = (char *)"-dynamic-linker";
             ld_argv[n++] = (char *)"/lib64/ld-linux-x86-64.so.2";
@@ -586,7 +621,12 @@ static int build_native(const char *source, const char *out_path, const char *ta
         cc_argv[m++] = obj_path;
         cc_argv[m++] = kir_rt_path;
         cc_argv[m++] = rt_path;
+        cc_argv[m++] = kir_ext_path;
+        cc_argv[m++] = fs_path;
+        cc_argv[m++] = bit_path;
+        cc_argv[m++] = ioq_path;
         cc_argv[m++] = (char *)"-lm";
+        cc_argv[m++] = (char *)"-pthread";
         cc_argv[m] = NULL;
         rc = run_child(cc_argv);
     }

@@ -177,6 +177,18 @@ action make_parallel_for(var, list_expr, body, l):
 action make_try(err_name, body, other_block, l):
     return make_node("TRY", err_name, "", 0, [body, other_block], l)
 
+action make_match_arm(tag, bind_name, body, l):
+    return make_node("MATCH_ARM", tag, bind_name, 0, [body], l)
+
+action make_match(subject, arms, l):
+    let kids = [subject]
+    for a in arms:
+        kids += [a]
+    return make_node("MATCH", "", "", 0, kids, l)
+
+action make_try_prop(expr, l):
+    return make_node("TRY_PROP", "", "", 0, [expr], l)
+
 # ── phase 13: deterministic concurrency ─────────────────────────────────
 #
 # Four statement shapes and one expression shape, all lowering to the

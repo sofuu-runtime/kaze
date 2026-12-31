@@ -42,9 +42,11 @@ action hex_result(ok, bytes, err, at) -> HexResult:
     return HexResult(ok: ok, bytes: bytes, err: err, at: at)
 
 action hex_ok(bytes) -> HexResult:
+    ensure (result).ok == true
     return hex_result(true, bytes, "", 0)
 
 action hex_fail(err, at) -> HexResult:
+    ensure (result).ok == false
     return hex_result(false, [], err, at)
 
 # One lowercase hex digit for 0..15. Outside that range the answer is "", which a

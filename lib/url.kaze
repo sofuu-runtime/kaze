@@ -73,18 +73,22 @@ action url_parts(scheme, host, port, path, query, fragment, has_authority, ok, e
     return UrlParts(scheme: scheme, host: host, port: port, path: path, query: query, fragment: fragment, has_authority: has_authority, ok: ok, err: err, at: at)
 
 action url_ok(scheme, host, port, path, query, fragment, has_authority) -> UrlParts:
+    ensure (result).ok == true
     return url_parts(scheme, host, port, path, query, fragment, has_authority, true, "", 0)
 
 # Every failure reports empty components. Anything already parsed is available
 # from the caller's own scan; a half-filled record would invite reading fields
 # that were never validated.
 action url_fail(err, at) -> UrlParts:
+    ensure (result).ok == false
     return url_parts("", "", 0, "", "", "", false, false, err, at)
 
 action url_authority_ok(host, port) -> UrlAuthority:
+    ensure (result).ok == true
     return UrlAuthority(ok: true, host: host, port: port, err: "", at: 0)
 
 action url_authority_fail(err, at) -> UrlAuthority:
+    ensure (result).ok == false
     return UrlAuthority(ok: false, host: "", port: 0, err: err, at: at)
 
 action url_is_alpha(b) -> bool:
@@ -192,6 +196,7 @@ action url_scan(t, from, to, kind) -> num:
 # Map a url_scan failure offset to a result: a bad escape is E_URL_PERCENT, and
 # everything else in a path, query or fragment is E_URL_CHARACTER.
 action url_scan_fail(t, idx) -> UrlParts:
+    ensure (result).ok == false
     if byte_at(t, idx) == 37:
         return url_fail("E_URL_PERCENT", idx)
     return url_fail("E_URL_CHARACTER", idx)

@@ -251,9 +251,12 @@ void kz_kir_rt_add_shutdown(void (*fn)(void))
     }
 }
 
+static void kz_kir_trace_close(void);
+
 void kz_kir_rt_shutdown(void)
 {
     int i;
+    kz_kir_trace_close();
     for (i = g_kir_nshutdown - 1; i >= 0; i--) {
         if (g_kir_shutdown_fns[i] != NULL) g_kir_shutdown_fns[i]();
         g_kir_shutdown_fns[i] = NULL;
@@ -541,15 +544,60 @@ KzKirVal kz_kir_load(KzKirVal slot)
     return *o->as.slot;
 }
 
+void kz_kir_memzero(void *ptr, size_t n)
+{
+    volatile unsigned char *p = (volatile unsigned char *)ptr;
+    size_t i;
+    if (p == NULL || n == 0) return;
+    for (i = 0; i < n; i++) p[i] = 0;
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__ __volatile__("" : : "r"(p) : "memory");
+#endif
+}
+
 void kz_kir_secret_zero(KzKirVal slot, int64_t bytes)
 {
     KzKirObj *o = kz_is_obj(slot) ? kz_as_obj(slot) : NULL;
-    volatile unsigned char *p;
-    size_t i;
     (void)bytes;
     if (o == NULL || o->kind != KZ_KIR_SLOT || o->as.slot == NULL) return;
-    p = (volatile unsigned char *)o->as.slot;
-    for (i = 0; i < sizeof *o->as.slot; i++) p[i] = 0;
+    if (kz_is_obj(*o->as.slot)) {
+        KzKirObj *inner = kz_as_obj(*o->as.slot);
+        if (inner != NULL && inner->kind == KZ_KIR_STR && inner->as.s.ptr != NULL && inner->as.s.len > 0) {
+            kz_kir_memzero((void *)inner->as.s.ptr, inner->as.s.len);
+        }
+    }
+    kz_kir_memzero(o->as.slot, sizeof *o->as.slot);
+}
+
+KzKirVal kz_kir_ct_eq(KzKirVal a, KzKirVal b)
+{
+    if (kz_is_obj(a) && kz_is_obj(b)) {
+        KzKirObj *oa = kz_as_obj(a), *ob = kz_as_obj(b);
+        if (oa && ob && oa->kind == KZ_KIR_STR && ob->kind == KZ_KIR_STR) {
+            size_t la = oa->as.s.len, lb = ob->as.s.len;
+            size_t mx = la > lb ? la : lb;
+            unsigned char diff = (unsigned char)((la ^ lb) != 0 ? 1 : 0);
+            size_t i;
+            for (i = 0; i < mx; i++) {
+                unsigned char ba = i < la ? (unsigned char)oa->as.s.ptr[i] : 0u;
+                unsigned char bb = i < lb ? (unsigned char)ob->as.s.ptr[i] : 0u;
+                diff |= (unsigned char)(ba ^ bb);
+            }
+            return kz_kir_bool(diff == 0u);
+        }
+    }
+    {
+        uint64_t ua = (uint64_t)a, ub = (uint64_t)b;
+        uint64_t diff = ua ^ ub;
+        return kz_kir_bool(diff == 0ULL);
+    }
+}
+
+KzKirVal kz_kir_ct_select(KzKirVal cond, KzKirVal a, KzKirVal b)
+{
+    uint64_t c = (uint64_t)(kz_kir_truthy(cond) != 0);
+    uint64_t mask = (uint64_t)0 - c;
+    return ((uint64_t)a & mask) | ((uint64_t)b & ~mask);
 }
 
 /* ── checked / wrap / sat i64 arithmetic ───────────────────────────────── */
@@ -645,7 +693,7 @@ KzKirVal kz_kir_fdiv(KzKirVal a, KzKirVal b) { return kz_box_f64(kz_kir_as_f64(a
 
 void kz_kir_fassert_finite(KzKirVal v, int64_t line)
 {
-    if (!isfinite(kz_kir_as_f64(v))) kz_kir_trap("Invalid", "E_KAZE_DIV0_MSG_DIV", line);
+    if (!isfinite(kz_kir_as_f64(v))) kz_kir_trap("Invalid", "E_KAZE_NONFINITE", line);
 }
 
 /* ── generic operators ─────────────────────────────────────────────────── */
@@ -791,11 +839,128 @@ KzKirVal kz_kir_pow(KzKirVal a, KzKirVal b, int64_t line)
     return kz_box_f64(r);
 }
 
-KzKirVal kz_kir_bit_and(KzKirVal a, KzKirVal b) { return kz_box_f64((double)(kz_kir_as_i64(a) & kz_kir_as_i64(b))); }
-KzKirVal kz_kir_bit_or(KzKirVal a, KzKirVal b)  { return kz_box_f64((double)(kz_kir_as_i64(a) | kz_kir_as_i64(b))); }
-KzKirVal kz_kir_bit_xor(KzKirVal a, KzKirVal b) { return kz_box_f64((double)(kz_kir_as_i64(a) ^ kz_kir_as_i64(b))); }
-KzKirVal kz_kir_bit_shl(KzKirVal a, KzKirVal b) { int64_t s = kz_kir_as_i64(b) & 63; return kz_box_f64((double)(int64_t)((uint64_t)kz_kir_as_i64(a) << s)); }
-KzKirVal kz_kir_bit_shr(KzKirVal a, KzKirVal b) { int64_t s = kz_kir_as_i64(b) & 63; return kz_box_f64((double)((uint64_t)kz_kir_as_i64(a) >> s)); }
+/* Plan 33 R1: exact i64 bitwise ops (no round-trip through IEEE-754 double). */
+KzKirVal kz_kir_bit_and(KzKirVal a, KzKirVal b) { return kz_kir_i64(kz_kir_as_i64(a) & kz_kir_as_i64(b)); }
+KzKirVal kz_kir_bit_or(KzKirVal a, KzKirVal b)  { return kz_kir_i64(kz_kir_as_i64(a) | kz_kir_as_i64(b)); }
+KzKirVal kz_kir_bit_xor(KzKirVal a, KzKirVal b) { return kz_kir_i64(kz_kir_as_i64(a) ^ kz_kir_as_i64(b)); }
+KzKirVal kz_kir_bit_not(KzKirVal a)             { return kz_kir_i64(~kz_kir_as_i64(a)); }
+KzKirVal kz_kir_bit_shl(KzKirVal a, KzKirVal b) { int64_t s = kz_kir_as_i64(b) & 63; return kz_kir_i64((int64_t)((uint64_t)kz_kir_as_i64(a) << s)); }
+KzKirVal kz_kir_bit_shr(KzKirVal a, KzKirVal b) { int64_t s = kz_kir_as_i64(b) & 63; return kz_kir_i64((int64_t)((uint64_t)kz_kir_as_i64(a) >> s)); }
+
+KzKirVal kz_kir_bit_shl_checked(KzKirVal a, KzKirVal b, int64_t line)
+{
+    int64_t s = kz_kir_as_i64(b);
+    if (s < 0 || s > 63) { kz_kir_trap("Invalid", "E_KAZE_SHIFT_RANGE", line); return KZ_KIR_TAG_UNIT; }
+    return kz_kir_i64((int64_t)((uint64_t)kz_kir_as_i64(a) << s));
+}
+
+KzKirVal kz_kir_bit_shr_checked(KzKirVal a, KzKirVal b, int64_t line)
+{
+    int64_t s = kz_kir_as_i64(b);
+    if (s < 0 || s > 63) { kz_kir_trap("Invalid", "E_KAZE_SHIFT_RANGE", line); return KZ_KIR_TAG_UNIT; }
+    return kz_kir_i64((int64_t)((uint64_t)kz_kir_as_i64(a) >> s));
+}
+
+/* Plan 33 R1: explicit i64 <-> f64 conversions with finiteness & range traps. */
+KzKirVal kz_kir_to_f64(KzKirVal a) { return kz_box_f64(kz_kir_as_f64(a)); }
+
+static KzKirVal kz_kir_f64_to_i64_checked(double d, int64_t line)
+{
+    if (!isfinite(d)) { kz_kir_trap("Invalid", "E_KAZE_NONFINITE", line); return KZ_KIR_TAG_UNIT; }
+    if (d < -9223372036854775808.0 || d >= 9223372036854775808.0) {
+        kz_kir_trap("Invalid", "E_KAZE_OVERFLOW", line);
+        return KZ_KIR_TAG_UNIT;
+    }
+    return kz_kir_i64((int64_t)d);
+}
+
+KzKirVal kz_kir_floor_i64(KzKirVal a, int64_t line) { return kz_kir_f64_to_i64_checked(floor(kz_kir_as_f64(a)), line); }
+KzKirVal kz_kir_round_i64(KzKirVal a, int64_t line) { return kz_kir_f64_to_i64_checked(floor(kz_kir_as_f64(a) + 0.5), line); }
+KzKirVal kz_kir_trunc_i64(KzKirVal a, int64_t line) { return kz_kir_f64_to_i64_checked(trunc(kz_kir_as_f64(a)), line); }
+KzKirVal kz_kir_is_finite(KzKirVal a) { return kz_kir_bool(isfinite(kz_kir_as_f64(a)) ? 1 : 0); }
+
+/* Plan 33 R2: Option<T> / Result<T, Fault> tagged records (zero setjmp). */
+KzKirVal kz_kir_option_some(KzKirVal v)
+{
+    static const char *keys[2] = { "tag", "value" };
+    KzKirVal vals[2];
+    vals[0] = kz_kir_str("Some");
+    vals[1] = v;
+    return kz_kir_record_new("Option", 2, keys, vals);
+}
+
+KzKirVal kz_kir_option_none(void)
+{
+    static const char *keys[2] = { "tag", "value" };
+    KzKirVal vals[2];
+    vals[0] = kz_kir_str("None");
+    vals[1] = KZ_KIR_TAG_UNIT;
+    return kz_kir_record_new("Option", 2, keys, vals);
+}
+
+static const char *kz_kir_norm_outcome(const char *s)
+{
+    if (s == NULL || s[0] == '\0') return "Fatal";
+    if (strcmp(s, "Ok") == 0 || strcmp(s, "Denied") == 0 || strcmp(s, "Invalid") == 0 ||
+        strcmp(s, "Transient") == 0 || strcmp(s, "OutcomeUnknown") == 0 ||
+        strcmp(s, "Cancelled") == 0 || strcmp(s, "Fatal") == 0) {
+        return s;
+    }
+    return "Invalid";
+}
+
+KzKirVal kz_kir_result_ok_val(KzKirVal v)
+{
+    static const char *keys[4] = { "tag", "ok", "value", "error" };
+    KzKirVal vals[4];
+    vals[0] = kz_kir_str("Ok");
+    vals[1] = kz_kir_bool(1);
+    vals[2] = v;
+    vals[3] = kz_kir_str("");
+    return kz_kir_record_new("Result", 4, keys, vals);
+}
+
+KzKirVal kz_kir_result_err_val(KzKirVal code, KzKirVal msg)
+{
+    static const char *keys[5] = { "tag", "ok", "outcome", "value", "error" };
+    KzKirVal vals[5];
+    const char *cs = kz_kir_as_cstr(code);
+    vals[0] = kz_kir_str("Err");
+    vals[1] = kz_kir_bool(0);
+    vals[2] = kz_kir_str(kz_kir_norm_outcome(cs));
+    vals[3] = KZ_KIR_TAG_UNIT;
+    vals[4] = msg;
+    return kz_kir_record_new("Result", 5, keys, vals);
+}
+
+/* Plan 33 R3: explicit promotion/copy into the current home arena. */
+KzKirVal kz_kir_clone_into(KzKirVal v)
+{
+    KzKirObj *o;
+    if (!kz_is_obj(v)) return v;
+    o = kz_as_obj(v);
+    if (!o) return v;
+    if (o->kind == KZ_KIR_I64) return kz_kir_i64(o->as.i);
+    if (o->kind == KZ_KIR_STR) return kz_kir_str_n(o->as.s.ptr, o->as.s.len);
+    if (o->kind == KZ_KIR_VEC && o->as.v) {
+        KzKirVal out = kz_kir_vec_new((int64_t)o->as.v->len);
+        size_t i;
+        for (i = 0; i < o->as.v->len; i++) kz_kir_vec_push(out, kz_kir_clone_into(o->as.v->items[i]));
+        return out;
+    }
+    if (o->kind == KZ_KIR_REC && o->as.rec) {
+        KzKirRec *r = o->as.rec;
+        size_t i;
+        KzKirVal *cvals = NULL;
+        if (r->count > 0) {
+            cvals = (KzKirVal *)kmalloc(g_kir_home, r->count * sizeof *cvals);
+            if (!cvals) kz_kir_trap("Fatal", "E_KAZE_OOM", 0);
+            for (i = 0; i < r->count; i++) cvals[i] = kz_kir_clone_into(r->vals[i]);
+        }
+        return kz_kir_record_new(r->type_name, (int64_t)r->count, r->keys, cvals);
+    }
+    return v;
+}
 
 /* ── comparisons & truthiness ──────────────────────────────────────────── */
 
@@ -832,6 +997,9 @@ static int kz_kir_eq_raw(KzKirVal a, KzKirVal b)
         return oa->as.s.len == ob->as.s.len &&
                (oa->as.s.len == 0 || memcmp(oa->as.s.ptr, ob->as.s.ptr, oa->as.s.len) == 0);
     }
+    if (ka == KZ_KIR_I64 && kb == KZ_KIR_I64) {
+        return kz_kir_as_i64(a) == kz_kir_as_i64(b);
+    }
     if ((ka == KZ_KIR_I64 || ka == KZ_KIR_F64) && (kb == KZ_KIR_I64 || kb == KZ_KIR_F64)) {
         return kz_kir_as_f64(a) == kz_kir_as_f64(b);
     }
@@ -852,6 +1020,9 @@ KzKirVal kz_kir_lt(KzKirVal a, KzKirVal b)
             int c = m ? memcmp(oa->as.s.ptr, ob->as.s.ptr, m) : 0;
             return kz_kir_bool(c < 0 || (c == 0 && oa->as.s.len < ob->as.s.len));
         }
+    }
+    if (kz_kind(a) == KZ_KIR_I64 && kz_kind(b) == KZ_KIR_I64) {
+        return kz_kir_bool(kz_kir_as_i64(a) < kz_kir_as_i64(b));
     }
     return kz_kir_bool(kz_kir_as_f64(a) < kz_kir_as_f64(b));
 }
@@ -1641,6 +1812,146 @@ void kz_kir_prop_report(const char *name, int64_t seed, KzKirVal orig, KzKirVal 
     fprintf(stderr, "  replay:   kaze test --seed %lld\n", (long long)seed);
 }
 
+/* Plan 32 K-EXP-2: deterministic record/replay trace hooks (zero cost when off). */
+static int g_kir_trace_init = 0;
+static FILE *g_kir_rec_fp = NULL;
+static FILE *g_kir_rep_fp = NULL;
+static int64_t g_kir_trace_seq = 0;
+
+static void kz_kir_trace_ensure(void)
+{
+    if (g_kir_trace_init) return;
+    g_kir_trace_init = 1;
+#ifndef KAZE_NO_HEAP
+    {
+        const char *rec = getenv("KAZE_RECORD_TRACE");
+        const char *rep = getenv("KAZE_REPLAY_TRACE");
+        if (rec != NULL && rec[0] != '\0') g_kir_rec_fp = fopen(rec, "w");
+        if (rep != NULL && rep[0] != '\0') g_kir_rep_fp = fopen(rep, "r");
+    }
+#endif
+}
+
+static void kz_kir_trace_close(void)
+{
+    if (g_kir_rec_fp) { fclose(g_kir_rec_fp); g_kir_rec_fp = NULL; }
+    if (g_kir_rep_fp) { fclose(g_kir_rep_fp); g_kir_rep_fp = NULL; }
+    g_kir_trace_init = 0;
+    g_kir_trace_seq = 0;
+}
+
+static uint64_t kz_kir_trace_args_hash(int64_t nargs, KzKirVal *args)
+{
+    uint64_t h = 14695981039346656037ULL;
+    int64_t i;
+    h ^= (uint64_t)nargs;
+    h *= 1099511628211ULL;
+    for (i = 0; i < nargs && args != NULL; i++) {
+        KzKirObj *t = kz_as_obj(kz_kir_to_text(args[i]));
+        if (t && t->kind == KZ_KIR_STR && t->as.s.ptr) {
+            size_t j;
+            for (j = 0; j < t->as.s.len; j++) {
+                h ^= (unsigned char)t->as.s.ptr[j];
+                h *= 1099511628211ULL;
+            }
+        }
+        h ^= 0xffULL;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static void kz_kir_trace_record_ex(const char *op, const char *name, const char *arg_hash,
+                                   const char *outcome, const char *code, const char *val)
+{
+    kz_kir_trace_ensure();
+    if (!g_kir_rec_fp) return;
+    fprintf(g_kir_rec_fp,
+            "{\"seq\":%lld,\"op\":\"%s\",\"name\":\"%s\",\"arg\":\"%s\",\"outcome\":\"%s\",\"code\":\"%s\",\"val\":\"",
+            (long long)g_kir_trace_seq++, op ? op : "", name ? name : "",
+            arg_hash ? arg_hash : "", outcome ? outcome : "Ok", code ? code : "");
+    if (val) {
+        const unsigned char *p = (const unsigned char *)val;
+        while (*p) {
+            if (*p == '"' || *p == '\\') { fputc('\\', g_kir_rec_fp); fputc((int)*p, g_kir_rec_fp); }
+            else if (*p == '\n') fputs("\\n", g_kir_rec_fp);
+            else if (*p == '\r') fputs("\\r", g_kir_rec_fp);
+            else if (*p == '\t') fputs("\\t", g_kir_rec_fp);
+            else fputc((int)*p, g_kir_rec_fp);
+            p++;
+        }
+    }
+    fputs("\"}\n", g_kir_rec_fp);
+    fflush(g_kir_rec_fp);
+}
+
+static void kz_kir_trace_record(const char *op, const char *name, const char *val)
+{
+    kz_kir_trace_record_ex(op, name, "", "Ok", "", val);
+}
+
+static int kz_kir_trace_replay_ex(const char *op, const char *name, const char *arg_hash,
+                                  char *out_outcome, size_t oc_cap,
+                                  char *out_code, size_t cd_cap,
+                                  char *out_val, size_t cap)
+{
+    char line[8192];
+    char pat[512];
+    const char *p;
+    size_t bi = 0;
+    kz_kir_trace_ensure();
+    if (!g_kir_rep_fp) return 0;
+    if (!fgets(line, sizeof line, g_kir_rep_fp)) {
+        kz_kir_trap("Invalid", "E_KAZE_REPLAY_MISMATCH", 0);
+        return -1;
+    }
+    snprintf(pat, sizeof pat, "\"seq\":%lld,\"op\":\"%s\",\"name\":\"%s\",\"arg\":\"%s\"",
+             (long long)g_kir_trace_seq++, op ? op : "", name ? name : "",
+             arg_hash ? arg_hash : "");
+    p = strstr(line, pat);
+    if (!p) {
+        kz_kir_trap("Invalid", "E_KAZE_REPLAY_MISMATCH", 0);
+        return -1;
+    }
+    if (out_outcome && oc_cap > 0) {
+        const char *optr = strstr(line, "\"outcome\":\"");
+        size_t oi = 0;
+        if (optr) { optr += 11; while (*optr && *optr != '"' && oi + 1 < oc_cap) out_outcome[oi++] = *optr++; }
+        out_outcome[oi] = '\0';
+    }
+    if (out_code && cd_cap > 0) {
+        const char *cptr = strstr(line, "\"code\":\"");
+        size_t ci = 0;
+        if (cptr) { cptr += 8; while (*cptr && *cptr != '"' && ci + 1 < cd_cap) out_code[ci++] = *cptr++; }
+        out_code[ci] = '\0';
+    }
+    p = strstr(line, "\"val\":\"");
+    if (!p) {
+        kz_kir_trap("Invalid", "E_KAZE_REPLAY_MISMATCH", 0);
+        return -1;
+    }
+    p += 7;
+    while (*p && *p != '"' && bi + 1 < cap) {
+        if (*p == '\\' && p[1]) {
+            p++;
+            if (*p == 'n') out_val[bi++] = '\n';
+            else if (*p == 'r') out_val[bi++] = '\r';
+            else if (*p == 't') out_val[bi++] = '\t';
+            else out_val[bi++] = *p;
+        } else {
+            out_val[bi++] = *p;
+        }
+        p++;
+    }
+    out_val[bi] = '\0';
+    return 1;
+}
+
+static int kz_kir_trace_replay(const char *op, const char *name, char *out_val, size_t cap)
+{
+    return kz_kir_trace_replay_ex(op, name, "", NULL, 0, NULL, 0, out_val, cap);
+}
+
 int64_t kz_kir_now_ms(void) {
 #if defined(CLOCK_MONOTONIC)
     struct timespec ts;
@@ -1654,7 +1965,23 @@ int64_t kz_kir_now_ms(void) {
 KzKirVal kz_kir_call_cap(const char *family, const char *verb,
                          const char *effect, int64_t nargs, KzKirVal *args)
 {
+    char cap_full[256];
+    char arg_hex[32];
     (void)effect;
+    snprintf(cap_full, sizeof cap_full, "%s.%s", family ? family : "", verb ? verb : "");
+    snprintf(arg_hex, sizeof arg_hex, "%016llx", (unsigned long long)kz_kir_trace_args_hash(nargs, args));
+    {
+        char ro[64], rcode[64], rval[4096];
+        int rrc = kz_kir_trace_replay_ex("cap", cap_full, arg_hex, ro, sizeof ro, rcode, sizeof rcode, rval, sizeof rval);
+        if (rrc == -1) return KZ_KIR_TAG_UNIT;
+        if (rrc == 1) {
+            if (strcmp(ro, "Ok") != 0 && ro[0] != '\0') {
+                kz_kir_trap(ro, rcode[0] ? rcode : "E_CAP_DENIED", 0);
+                return KZ_KIR_TAG_UNIT;
+            }
+            return kz_kir_str(rval);
+        }
+    }
     if (g_kir_mock_count > 0 && family != NULL && verb != NULL) {
         int mi;
         /* Prefer exact argument-pattern matches over wildcard rules. */
@@ -1665,9 +1992,12 @@ KzKirVal kz_kir_call_cap(const char *family, const char *verb,
                 kz_mock_arg_matches(g_kir_mocks[mi].arg_pat, nargs, args)) {
                 g_kir_mocks[mi].calls++;
                 if (g_kir_mocks[mi].is_fail) {
-                    kz_kir_trap("Transient", g_kir_mocks[mi].fail_code[0] ? g_kir_mocks[mi].fail_code : "E_MOCK_FAIL", 0);
+                    const char *fc = g_kir_mocks[mi].fail_code[0] ? g_kir_mocks[mi].fail_code : "E_MOCK_FAIL";
+                    kz_kir_trace_record_ex("cap", cap_full, arg_hex, "Transient", fc, "");
+                    kz_kir_trap("Transient", fc, 0);
                     return KZ_KIR_TAG_UNIT;
                 }
+                kz_kir_trace_record_ex("cap", cap_full, arg_hex, "Ok", "", kz_kir_as_cstr(kz_kir_to_text(g_kir_mocks[mi].val)));
                 return g_kir_mocks[mi].val;
             }
         }
@@ -1677,9 +2007,12 @@ KzKirVal kz_kir_call_cap(const char *family, const char *verb,
                 strcmp(g_kir_mocks[mi].verb, verb) == 0) {
                 g_kir_mocks[mi].calls++;
                 if (g_kir_mocks[mi].is_fail) {
-                    kz_kir_trap("Transient", g_kir_mocks[mi].fail_code[0] ? g_kir_mocks[mi].fail_code : "E_MOCK_FAIL", 0);
+                    const char *fc = g_kir_mocks[mi].fail_code[0] ? g_kir_mocks[mi].fail_code : "E_MOCK_FAIL";
+                    kz_kir_trace_record_ex("cap", cap_full, arg_hex, "Transient", fc, "");
+                    kz_kir_trap("Transient", fc, 0);
                     return KZ_KIR_TAG_UNIT;
                 }
+                kz_kir_trace_record_ex("cap", cap_full, arg_hex, "Ok", "", kz_kir_as_cstr(kz_kir_to_text(g_kir_mocks[mi].val)));
                 return g_kir_mocks[mi].val;
             }
         }
@@ -1688,16 +2021,19 @@ KzKirVal kz_kir_call_cap(const char *family, const char *verb,
         const char *fi = getenv("KAZE_FAULT_INJECT");
         if (fi != NULL && fi[0] != '\0') {
             if (strcmp(fi, "cap.deny") == 0) {
+                kz_kir_trace_record_ex("cap", cap_full, arg_hex, "Denied", "E_CAP_DENIED", "");
                 fprintf(stderr, "E_CAP_DENIED: injected capability denial for %s.%s\n",
                         family ? family : "?", verb ? verb : "?");
                 kz_kir_rt_shutdown();
                 exit(70);
             }
             if (strcmp(fi, "cap.timeout") == 0) {
+                kz_kir_trace_record_ex("cap", cap_full, arg_hex, "Transient", "E_KAZE_LINK_TIMEOUT", "");
                 kz_kir_trap("Transient", "E_KAZE_LINK_TIMEOUT", 0);
                 return KZ_KIR_TAG_UNIT;
             }
             if (strcmp(fi, "cap.post_send_drop") == 0) {
+                kz_kir_trace_record_ex("cap", cap_full, arg_hex, "OutcomeUnknown", "E_KAZE_LINK_UNKNOWN", "");
                 kz_kir_trap("OutcomeUnknown", "E_KAZE_LINK_UNKNOWN", 0);
                 return KZ_KIR_TAG_UNIT;
             }
@@ -1705,6 +2041,7 @@ KzKirVal kz_kir_call_cap(const char *family, const char *verb,
     }
     if (family != NULL && strcmp(family, "log") == 0) {
         int64_t i;
+        kz_kir_trace_record_ex("cap", cap_full, arg_hex, "Ok", "", "");
         fprintf(stdout, "[%s] ", verb ? verb : "info");
         for (i = 0; i < nargs; i++) {
             KzKirObj *t = kz_as_obj(kz_kir_to_text(args[i]));
@@ -1855,9 +2192,82 @@ KzKirVal kz_kir_builtin(const char *name, int64_t nargs, KzKirVal *args)
         kz_kir_prop_report(kz_kir_as_cstr(args[0]), kz_kir_as_i64(args[1]), args[2], args[3], kz_kir_as_cstr(args[4]));
         return KZ_KIR_TAG_UNIT;
     }
+    if (strcmp(name, "ack_irreversible") == 0) return KZ_KIR_TAG_UNIT;
     if (strcmp(name, "__kz_now_ms") == 0) {
-        return kz_kir_i64(kz_kir_now_ms());
+        char rv[128];
+        int rc = kz_kir_trace_replay("clock", "now_ms", rv, sizeof rv);
+        if (rc == 1) return kz_kir_i64(strtoll(rv, NULL, 10));
+        if (rc == -1) return kz_kir_i64(0);
+        {
+            int64_t ms = kz_kir_now_ms();
+            snprintf(rv, sizeof rv, "%lld", (long long)ms);
+            kz_kir_trace_record("clock", "now_ms", rv);
+            return kz_kir_i64(ms);
+        }
     }
+    if (strcmp(name, "ct_eq") == 0 && nargs >= 2) {
+        return kz_kir_ct_eq(args[0], args[1]);
+    }
+    if (strcmp(name, "ct_select") == 0 && nargs >= 3) {
+        return kz_kir_ct_select(args[0], args[1], args[2]);
+    }
+    if (strcmp(name, "declassify_for_wire") == 0 && nargs >= 1) {
+        return args[0];
+    }
+    /* Plan 33 R1/R2/R3 builtins */
+    if (strcmp(name, "i64_add") == 0 && nargs >= 2) return kz_kir_iadd_checked(args[0], args[1], 0);
+    if (strcmp(name, "i64_sub") == 0 && nargs >= 2) return kz_kir_isub_checked(args[0], args[1], 0);
+    if (strcmp(name, "i64_mul") == 0 && nargs >= 2) return kz_kir_imul_checked(args[0], args[1], 0);
+    if (strcmp(name, "i64_div") == 0 && nargs >= 2) return kz_kir_idiv_checked(args[0], args[1], 0);
+    if (strcmp(name, "i64_mod") == 0 && nargs >= 2) return kz_kir_imod_checked(args[0], args[1], 0);
+    if (strcmp(name, "add_wrap") == 0 && nargs >= 2) return kz_kir_iadd_wrap(args[0], args[1]);
+    if (strcmp(name, "sub_wrap") == 0 && nargs >= 2) return kz_kir_isub_wrap(args[0], args[1]);
+    if (strcmp(name, "mul_wrap") == 0 && nargs >= 2) return kz_kir_imul_wrap(args[0], args[1]);
+    if (strcmp(name, "add_sat") == 0 && nargs >= 2) return kz_kir_iadd_sat(args[0], args[1]);
+    if (strcmp(name, "sub_sat") == 0 && nargs >= 2) return kz_kir_isub_sat(args[0], args[1]);
+    if (strcmp(name, "mul_sat") == 0 && nargs >= 2) return kz_kir_imul_sat(args[0], args[1]);
+    if (strcmp(name, "i64_and") == 0 && nargs >= 2) return kz_kir_bit_and(args[0], args[1]);
+    if (strcmp(name, "i64_or") == 0 && nargs >= 2) return kz_kir_bit_or(args[0], args[1]);
+    if (strcmp(name, "i64_xor") == 0 && nargs >= 2) return kz_kir_bit_xor(args[0], args[1]);
+    if (strcmp(name, "i64_not") == 0 && nargs >= 1) return kz_kir_bit_not(args[0]);
+    if (strcmp(name, "i64_shl") == 0 && nargs >= 2) return kz_kir_bit_shl_checked(args[0], args[1], 0);
+    if (strcmp(name, "i64_shr") == 0 && nargs >= 2) return kz_kir_bit_shr_checked(args[0], args[1], 0);
+    if (strcmp(name, "i64_max") == 0) return kz_kir_i64(INT64_MAX);
+    if (strcmp(name, "i64_min") == 0) return kz_kir_i64(INT64_MIN);
+    if (strcmp(name, "f64_nan") == 0) return kz_box_f64(0.0 / 0.0);
+    if (strcmp(name, "f64_inf") == 0) return kz_box_f64(1.0 / 0.0);
+    if (strcmp(name, "to_f64") == 0 && nargs >= 1) return kz_kir_to_f64(args[0]);
+    if (strcmp(name, "floor_i64") == 0 && nargs >= 1) return kz_kir_floor_i64(args[0], 0);
+    if (strcmp(name, "round_i64") == 0 && nargs >= 1) return kz_kir_round_i64(args[0], 0);
+    if (strcmp(name, "trunc_i64") == 0 && nargs >= 1) return kz_kir_trunc_i64(args[0], 0);
+    if (strcmp(name, "is_finite") == 0 && nargs >= 1) return kz_kir_is_finite(args[0]);
+    if (strcmp(name, "assert_finite") == 0 && nargs >= 1) { kz_kir_fassert_finite(args[0], 0); return args[0]; }
+    if (strcmp(name, "Option_Some") == 0 && nargs >= 1) return kz_kir_option_some(args[0]);
+    if (strcmp(name, "Option_None") == 0) return kz_kir_option_none();
+    if (strcmp(name, "Result_Ok") == 0 && nargs >= 1) return kz_kir_result_ok_val(args[0]);
+    if (strcmp(name, "Result_Err") == 0 && nargs >= 2) return kz_kir_result_err_val(args[0], args[1]);
+    if (strcmp(name, "is_some") == 0 && nargs >= 1) {
+        const char *tg = kz_kir_as_cstr(kz_kir_field_get(args[0], "tag"));
+        return kz_kir_bool(strcmp(tg, "Some") == 0);
+    }
+    if (strcmp(name, "is_none") == 0 && nargs >= 1) {
+        const char *tg = kz_kir_as_cstr(kz_kir_field_get(args[0], "tag"));
+        return kz_kir_bool(strcmp(tg, "None") == 0);
+    }
+    if (strcmp(name, "is_ok") == 0 && nargs >= 1) {
+        const char *tg = kz_kir_as_cstr(kz_kir_field_get(args[0], "tag"));
+        return kz_kir_bool(strcmp(tg, "Ok") == 0);
+    }
+    if (strcmp(name, "is_err") == 0 && nargs >= 1) {
+        const char *tg = kz_kir_as_cstr(kz_kir_field_get(args[0], "tag"));
+        return kz_kir_bool(strcmp(tg, "Err") == 0);
+    }
+    if (strcmp(name, "unwrap_or") == 0 && nargs >= 2) {
+        const char *tg = kz_kir_as_cstr(kz_kir_field_get(args[0], "tag"));
+        if (strcmp(tg, "Some") == 0 || strcmp(tg, "Ok") == 0) return kz_kir_field_get(args[0], "value");
+        return args[1];
+    }
+    if (strcmp(name, "clone_into") == 0 && nargs >= 1) return kz_kir_clone_into(args[0]);
     if (strcmp(name, "__kz_json_get_str") == 0 && nargs >= 2) {
         const char *json = kz_kir_as_cstr(args[0]);
         const char *key = kz_kir_as_cstr(args[1]);
@@ -2140,7 +2550,19 @@ KzKirVal kz_kir_builtin(const char *name, int64_t nargs, KzKirVal *args)
         return kz_kir_i64(0);
     }
     /* Env / exit / scratch / source */
-    if (strcmp(name, "env_text") == 0 && nargs >= 2) { const char *ev = getenv(kz_kir_as_cstr(args[0])); return ev ? kz_kir_str(ev) : args[1]; }
+    if (strcmp(name, "env_text") == 0 && nargs >= 2) {
+        const char *ek = kz_kir_as_cstr(args[0]);
+        char rv[4096];
+        int rc = kz_kir_trace_replay("env", ek, rv, sizeof rv);
+        if (rc == 1) return kz_kir_str(rv);
+        if (rc == -1) return args[1];
+        {
+            const char *ev = getenv(ek);
+            KzKirVal res = ev ? kz_kir_str(ev) : args[1];
+            kz_kir_trace_record("env", ek, kz_kir_as_cstr(res));
+            return res;
+        }
+    }
     if (strcmp(name, "env_num") == 0 && nargs >= 2) {
         const char *ev = getenv(kz_kir_as_cstr(args[0]));
         if (ev && ev[0]) { char *ep = NULL; double d = strtod(ev, &ep); if (ep != ev && ep && *ep == '\0') return kz_kir_f64(d); }

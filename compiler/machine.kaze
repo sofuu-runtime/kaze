@@ -165,6 +165,8 @@ action emit_expr_machine(e: AstNode):
         return ("(named " + quoted((e).name) + " " + emit_expr_machine(child_at(e, 0)) + ")")
     if k == "RECEIVE":
         return ("(receive " + emit_expr_machine(child_at(e, 0)) + ")")
+    if k == "TRY_PROP":
+        return ("(try_prop " + emit_expr_machine(child_at(e, 0)) + ")")
     if k == "JOIN":
         return ("(join " + emit_expr_machine(child_at(e, 0)) + ")")
     return "(unknown)"
@@ -206,6 +208,14 @@ action emit_stmt_machine(s: AstNode):
         if (s).name != "":
             with_part = (" (with " + quoted((s).name) + ")")
         return ("(try (body" + emit_stmts_machine(kids_of(child_at(s, 0))) + ") (otherwise" + with_part + emit_stmts_machine(kids_of(child_at(s, 1))) + "))")
+    if k == "MATCH":
+        let ap = ""
+        let ai = 1
+        while ai < len((s).children) bounded 256:
+            let arm = node_at((s).children, ai)
+            ap = (ap + " (arm " + quoted((arm).name) + " " + quoted((arm).val_str) + " (body" + emit_stmts_machine(kids_of(child_at(arm, 0))) + "))")
+            ai += 1
+        return ("(match " + emit_expr_machine(child_at(s, 0)) + ap + ")")
     # phase 13: the concurrency statements
 
     if k == "SPAWN":
@@ -404,6 +414,8 @@ action lower_expr(form: AstNode):
         return make_named_arg(m_text(m_arg(form, 0)), lower_expr(m_arg(form, 1)), (form).line)
     if h == "receive":
         return make_receive(lower_expr(m_arg(form, 0)), (form).line)
+    if h == "try_prop":
+        return make_try_prop(lower_expr(m_arg(form, 0)), (form).line)
     if h == "join":
         return make_join(lower_expr(m_arg(form, 0)), (form).line)
     return make_unknown((form).line)
@@ -465,6 +477,16 @@ action lower_stmt(form: AstNode):
                 body_forms = drop_first(inner)
         let other = make_block("otherwise", lower_stmts(body_forms), (form).line)
         return make_try(err, body, other, (form).line)
+    if h == "match":
+        let subj = lower_expr(m_arg(form, 0))
+        let arms = []
+        let ai = 1
+        let n = (len((form).children) - 1)
+        while ai < n bounded 256:
+            let af = m_arg(form, ai)
+            arms += [make_match_arm(m_text(m_arg(af, 0)), m_text(m_arg(af, 1)), make_block("body", lower_block(m_arg(af, 2)), (af).line), (af).line)]
+            ai += 1
+        return make_match(subj, arms, (form).line)
     if h == "spawn":
         let args = []
         let args_form = m_arg(form, 1)
@@ -938,6 +960,8 @@ action emit_expr_m2(e: AstNode):
         return ("(" + m2_atom((e).name) + ": " + emit_expr_m2(child_at(e, 0)) + ")")
     if k == "RECEIVE":
         return ("(receive " + emit_expr_m2(child_at(e, 0)) + ")")
+    if k == "TRY_PROP":
+        return ("(try_prop " + emit_expr_m2(child_at(e, 0)) + ")")
     if k == "JOIN":
         return ("(join " + emit_expr_m2(child_at(e, 0)) + ")")
     if k == "UNKNOWN":
@@ -1040,6 +1064,16 @@ action emit_stmt_m2(s: AstNode, depth):
             else_head = (else_head + " (with " + m2_atom((s).name) + ")")
         let else_text = emit_stmts_m2(other, (depth + 2))
         return (head + "\n" + body_text + else_head + "\n" + m2_close_last(else_text, "))"))
+    if k == "MATCH":
+        let out = (ind + "(match " + emit_expr_m2(child_at(s, 0)) + "\n")
+        let ai = 1
+        while ai < len((s).children) bounded 256:
+            let arm = node_at((s).children, ai)
+            let ab = emit_stmts_m2(kids_of(child_at(arm, 0)), (depth + 2))
+            let aind = m2_pad((depth + 1))
+            out = (out + aind + "(arm " + m2_atom((arm).name) + " " + m2_atom((arm).val_str) + "\n" + m2_close_last(ab, ")"))
+            ai += 1
+        return (m2_close_last(out, ")"))
     if k == "SPAWN":
         let args = ""
         for a in (s).children:
@@ -1521,6 +1555,8 @@ action lower_expr2(form: AstNode):
         return make_list_expr(items, (form).line)
     if h == "receive":
         return make_receive(lower_expr2(m2_arg(form, 0)), (form).line)
+    if h == "try_prop":
+        return make_try_prop(lower_expr2(m2_arg(form, 0)), (form).line)
     if h == "join":
         return make_join(lower_expr2(m2_arg(form, 0)), (form).line)
     if h == "hole":
@@ -1765,6 +1801,20 @@ action lower_stmt2(form: AstNode):
                 other += [lower_stmt2(part)]
             i += 1
         return make_try(err, make_block("body", body, (form).line), make_block("otherwise", other, (form).line), (form).line)
+    if h == "match":
+        let subj = lower_expr2(m2_arg(form, 0))
+        let arms = []
+        let ai = 1
+        let n = (len((form).children) - 1)
+        while ai < n bounded 256:
+            let af = m2_arg(form, ai)
+            let afs = drop_first(drop_first(drop_first((af).children)))
+            let ab = []
+            for st in afs:
+                ab += [lower_stmt2(st)]
+            arms += [make_match_arm(m_text(m2_arg(af, 0)), m_text(m2_arg(af, 1)), make_block("body", ab, (af).line), (af).line)]
+            ai += 1
+        return make_match(subj, arms, (form).line)
     if h == "spawn":
         let args = []
         let args_form = m2_arg(form, 1)
@@ -2578,6 +2628,8 @@ action emit_expr_human(e: AstNode):
         return ((e).name + ": " + emit_expr_human(child_at(e, 0)))
     if k == "RECEIVE":
         return ("receive from " + emit_expr_human(child_at(e, 0)))
+    if k == "TRY_PROP":
+        return (emit_expr_human(child_at(e, 0)) + "?")
     if k == "JOIN":
         return ("join " + emit_expr_human(child_at(e, 0)))
     if k == "UNKNOWN":
@@ -2732,6 +2784,17 @@ action emit_stmt_human(s: AstNode, depth, ctx: FmtCtx):
             out = (out + " with " + (s).name)
         out = (out + ":" + f_trail(ctx, (child_at(s, 1)).line) + "\n")
         out += emit_block_human(child_at(s, 1), (depth + 1), ctx)
+        return out
+    if k == "MATCH":
+        let out = (led + ind + "match " + emit_expr_human(child_at(s, 0)) + ":" + tc + "\n")
+        let ai = 1
+        while ai < len((s).children) bounded 256:
+            let arm = node_at((s).children, ai)
+            let hdr = (h_pad((depth + 1)) + (arm).name)
+            if (arm).val_str != "":
+                hdr = (hdr + "(" + (arm).val_str + ")")
+            out = (out + hdr + ":\n" + emit_block_human(child_at(arm, 0), (depth + 2), ctx))
+            ai += 1
         return out
     if k == "SPAWN":
         let args = ""

@@ -407,6 +407,23 @@ action pure_builtin(name):
         return 1
     if name == "mock_calls":
         return 1
+    if (name == "ct_eq") or (name == "ct_select") or (name == "declassify_for_wire"):
+        return 1
+    # Plan 33 R1/R2/R3 builtins (exact i64, wrap/sat, shift, finite, Option/Result, clone_into)
+    if (name == "i64_add") or (name == "i64_sub") or (name == "i64_mul") or (name == "i64_div") or (name == "i64_mod"):
+        return 1
+    if (name == "add_wrap") or (name == "sub_wrap") or (name == "mul_wrap") or (name == "add_sat") or (name == "sub_sat") or (name == "mul_sat"):
+        return 1
+    if (name == "i64_and") or (name == "i64_or") or (name == "i64_xor") or (name == "i64_not") or (name == "i64_shl") or (name == "i64_shr"):
+        return 1
+    if (name == "i64_max") or (name == "i64_min") or (name == "f64_nan") or (name == "f64_inf"):
+        return 1
+    if (name == "to_f64") or (name == "floor_i64") or (name == "round_i64") or (name == "trunc_i64") or (name == "is_finite") or (name == "assert_finite"):
+        return 1
+    if (name == "Option_Some") or (name == "Option_None") or (name == "Result_Ok") or (name == "Result_Err"):
+        return 1
+    if (name == "is_some") or (name == "is_none") or (name == "is_ok") or (name == "is_err") or (name == "unwrap_or") or (name == "clone_into") or (name == "ack_irreversible"):
+        return 1
     if (name == "__kz_prop_seed") or (name == "__kz_prop_gen_num") or (name == "__kz_prop_gen_bool") or (name == "__kz_prop_gen_text") or (name == "__kz_prop_gen_list"):
         return 1
     if (name == "__kz_prop_shrink_num") or (name == "__kz_prop_shrink_text") or (name == "__kz_prop_shrink_list") or (name == "__kz_prop_report"):
@@ -1002,8 +1019,28 @@ action check_expr_g(e: AstNode, names, facts, items, needs, open, diags, guard):
             let op = ((ops)[i] otherwise "")
             out = check_expr(right, names, facts, items, needs, open, out)
             if (op == "/") or (op == "%"):
+                if (secret_of_expr(cur, facts) == 1) or (secret_of_expr(right, facts) == 1):
+                    out += [diag("E_KAZE_SECRET_BRANCH", (right).line, ("constant-time violation: '" + op + "' may not operate on a secret<T> value"))]
                 if nonzero_literal(right) == 0:
                     out += [diag("E_KAZE_MISSING_FALLBACK", (right).line, ("this '" + op + "' can divide by zero and has no fallback; write '<value> " + op + " <divisor> otherwise <fallback>'"))]
+            if (op == "and") or (op == "or"):
+                if (secret_of_expr(cur, facts) == 1) or (secret_of_expr(right, facts) == 1):
+                    out += [diag("E_KAZE_SECRET_BRANCH", (right).line, ("constant-time violation: short-circuit '" + op + "' may not branch on a secret<T> value; use ct_eq/ct_select"))]
+            if (op == "+"):
+                if (secret_of_expr(cur, facts) == 1) or (secret_of_expr(right, facts) == 1):
+                    if ((cur).kind == "STR") or ((right).kind == "STR"):
+                        out += [diag("E_KAZE_SECRET_LEAK", (right).line, "secret<T> may not be concatenated into text; use declassify_for_wire(s) only at an authorized crypto/wire sink")]
+            # Plan 33 R1: shift range check on constant shift counts (<<, >>).
+            if ((op == "<<") or (op == ">>")) and (is_constant(right) == 1):
+                let sh = constant_value(right)
+                if (sh < 0) or (sh > 63):
+                    out += [diag("E_KAZE_SHIFT_RANGE", (right).line, ("shift count " + num_text_of(sh) + " is outside 0..63"))]
+            # Plan 33 R1 (--edition=2027): forbid implicit i64 <-> f64 mixing.
+            if (list_has(facts, "edition_2027") == 1) and ((op == "+") or (op == "-") or (op == "*") or (op == "/") or (op == "%")):
+                let lt = scalar_kind_of(cur, facts)
+                let rt = scalar_kind_of(right, facts)
+                if ((lt == "i64") and (rt == "f64")) or ((lt == "f64") and (rt == "i64")):
+                    out += [diag("E_KAZE_TYPE", (e).line, ("edition 2027 forbids implicit " + lt + " / " + rt + " mixing; convert explicitly with to_f64() or floor_i64()/round_i64()/trunc_i64()"))]
             i -= 1
         return out
     if k == "FALLBACK":
@@ -1017,6 +1054,8 @@ action check_expr_g(e: AstNode, names, facts, items, needs, open, diags, guard):
         if ((inner).kind == "BIN") and (((inner).name == "/") or ((inner).name == "%")):
             let out = check_expr(child_at(inner, 0), names, facts, items, needs, open, diags)
             out = check_expr(child_at(inner, 1), names, facts, items, needs, open, out)
+            if (secret_of_expr(child_at(inner, 0), facts) == 1) or (secret_of_expr(child_at(inner, 1), facts) == 1):
+                out += [diag("E_KAZE_SECRET_BRANCH", (inner).line, ("constant-time violation: '" + (inner).name + "' may not operate on a secret<T> value"))]
             return check_expr(fb, names, facts, items, needs, open, out)
         let out = check_expr_g(inner, names, facts, items, needs, open, diags, 1)
         out = check_expr(fb, names, facts, items, needs, open, out)
@@ -1037,6 +1076,8 @@ action check_expr_g(e: AstNode, names, facts, items, needs, open, diags, guard):
         if guard == 0:
             out += [diag("E_KAZE_MISSING_FALLBACK", (e).line, "this 'receive from' fails when the channel is empty and has no fallback; write 'receive from <channel> otherwise <fallback>'")]
         return out
+    if k == "TRY_PROP":
+        return check_expr(child_at(e, 0), names, facts, items, needs, open, diags)
     return diags
 
 action check_index(e: AstNode, names, facts, items, needs, open, diags):
@@ -1045,6 +1086,8 @@ action check_index(e: AstNode, names, facts, items, needs, open, diags):
     let idx = child_at(e, 1)
     let out = check_expr(coll, names, facts, items, needs, open, diags)
     out = check_expr(idx, names, facts, items, needs, open, out)
+    if secret_of_expr(idx, facts) == 1:
+        out += [diag("E_KAZE_SECRET_BRANCH", (idx).line, "constant-time violation: indexing with a secret<T> value leaks cache timing; use ct_select")]
     let ck = key_of(coll)
     if is_constant(idx) == 1:
         # A literal collection is checked against its own length.
@@ -1186,10 +1229,18 @@ action taint_of_expr(e: AstNode, facts: list, items: list) -> num:
         let callee = routine_named(items, (e).name)
         if (callee).kind == "FILTER":
             return 0
+        if (callee).kind != "NONE":
+            if starts_with((callee).val_str, "validated<") == 1:
+                return 0
+            if routine_propagates_taint(callee, items, 0) == 1:
+                return 1
         if is_taint_source((e).name) == 1:
             return 1
         for c in (e).children:
-            if taint_of_expr(c, facts, items) == 1:
+            if (c).kind == "NAMED_ARG":
+                if taint_of_expr(child_at(c, 0), facts, items) == 1:
+                    return 1
+            elif taint_of_expr(c, facts, items) == 1:
                 return 1
         return 0
     for c in (e).children:
@@ -1221,9 +1272,55 @@ action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
             out = check_expr(child_at(a, 0), names, facts, items, needs, open, out)
         else:
             out = check_expr(a, names, facts, items, needs, open, out)
-    if (list_has(facts, "strict_taint") == 1) and (is_taint_sink(name) == 1):
-        if taint_in_args(e, facts, items) == 1:
-            out += [diag("E_KAZE_TAINT_FLOW", (e).line, ("tainted data flows into '" + name + "'; validate it through a filter before a safety-critical effect"))]
+    if is_secret_leak_sink(name) == 1:
+        for a in (e).children:
+            let av = a
+            if (a).kind == "NAMED_ARG":
+                av = child_at(a, 0)
+            if secret_of_expr(av, facts) == 1:
+                out += [diag("E_KAZE_SECRET_LEAK", (e).line, ("secret<T> may not flow into '" + name + "'; use declassify_for_wire(s) only at an authorized crypto/wire sink"))]
+    let sink_kind = taint_sink_kind(name)
+    # Plan 33 R1: constant shift range check on i64_shl / i64_shr.
+    if ((name == "i64_shl") or (name == "i64_shr")) and (len((e).children) >= 2):
+        let sh_arg = child_at(e, 1)
+        if is_constant(sh_arg) == 1:
+            let shv = constant_value(sh_arg)
+            if (shv < 0) or (shv > 63):
+                out += [diag("E_KAZE_SHIFT_RANGE", (sh_arg).line, (name + " shift count " + num_text_of(shv) + " is outside 0..63"))]
+    # Plan 33 R1: refuse NaN/Inf passed directly to finite/unit-checked routines.
+    if list_has(facts, "edition_2027") == 1:
+        let rc = routine_named(items, name)
+        if (rc).kind != "NONE":
+            let rprms = (child_at(rc, 0)).children
+            let ai = 0
+            while (ai < len((e).children)) and (ai < len(rprms)) bounded 32:
+                let pty = (node_at(rprms, ai)).val_str
+                let avf = child_at(e, ai)
+                if ((pty == "finite") or (pty == "percent") or (pty == "meter") or (pty == "second")) and (is_nonfinite_expr(avf) == 1):
+                    out += [diag("E_KAZE_NONFINITE", (avf).line, ("non-finite value passed to '" + name + "' parameter expecting '" + pty + "'"))]
+                if (pty == "percent") and ((avf).kind == "NUM"):
+                    let pv = text_to_num((avf).val_str)
+                    if (pv < 0) or (pv > 100):
+                        out += [diag("E_KAZE_RANGE", (avf).line, ("percent literal " + (avf).val_str + " is outside [0, 100]"))]
+                ai += 1
+    if (sink_kind != "") and ((list_has(facts, "strict_taint") == 1) or (list_has(facts, "has_typed_taint") == 1)):
+        for a in (e).children:
+            let av = a
+            if (a).kind == "NAMED_ARG":
+                av = child_at(a, 0)
+            if (taint_of_expr(av, facts, items) == 1) and (expr_validated_for(av, sink_kind, facts, items) == 0):
+                out += [diag("E_KAZE_TAINT_FLOW", (e).line, ("tainted data flows into " + sink_kind + " sink '" + name + "'; validate it through a matching filter or validated<" + sink_kind + ", T>"))]
+            elif (av).kind == "IDENT":
+                if (list_has(facts, ("validated:Path:" + (av).name)) == 1) or (list_has(facts, ("validated:Url:" + (av).name)) == 1) or (list_has(facts, ("validated:Cmd:" + (av).name)) == 1) or (list_has(facts, ("validated:Effector:" + (av).name)) == 1) or (list_has(facts, ("validated:Policy:" + (av).name)) == 1):
+                    if expr_validated_for(av, sink_kind, facts, items) == 0:
+                        out += [diag("E_KAZE_TAINT_FLOW", (e).line, ("wrong validator sink kind for '" + name + "'; expected validated<" + sink_kind + ", T>"))]
+    if (list_has(facts, "exp_effect_gates") == 1) and (is_irreversible_op(name) == 1):
+        if list_has(facts, "in_loop") == 1:
+            out += [diag("E_KAZE_IRREVERSIBLE_GATE", (e).line, ("irreversible op '" + name + "' (Irreversible) inside loop risks blind retry after OutcomeUnknown; move outside loop or handle explicitly"))]
+        elif (list_has(facts, "in_guard") == 0) and (list_has(facts, "in_ack_irr") == 0):
+            out += [diag("E_KAZE_IRREVERSIBLE_GATE", (e).line, ("irreversible op '" + name + "' (Irreversible) requires a preceding 'guard' approval check or ack_irreversible(...)"))]
+        elif (list_has(facts, "in_try") == 0) and (guarded == 0) and (list_has(facts, "in_ack_irr") == 0):
+            out += [diag("E_KAZE_IRREVERSIBLE_GATE", (e).line, ("irreversible op '" + name + "' (Irreversible) requires an explicit try/otherwise (Denied/OutcomeUnknown) safe-state handler"))]
     if has_dot(name) == 1:
         let head = head_words(name)
         let op = tail_words(name)
@@ -1242,6 +1339,8 @@ action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
             out += [diag("E_KAZE_CAP_OP", (e).line, ("'" + family + "." + op + "' is not an operation Kaze knows"))]
         if (guarded == 0) and (list_has(facts, "in_try") == 0) and (list_has(needs, family) == 1) and (needs_fallback_cap(family, op) == 1):
             out += [diag("E_KAZE_MISSING_FALLBACK", (e).line, ("this reads " + family + "." + op + " and needs a fallback; write '<read> otherwise <fallback>'"))]
+        return out
+    if (name == "Option_Some") or (name == "Option_None") or (name == "Result_Ok") or (name == "Result_Err"):
         return out
     if is_upper(name) == 1:
         # An uppercase routine is a casing error reported at its declaration.
@@ -1352,12 +1451,19 @@ action check_stmt(s: AstNode, names, facts, items, needs, open, diags):
         return out
     if k == "RETURN":
         if len((s).children) > 0:
-            return check_expr(child_at(s, 0), names, facts, items, needs, open, diags)
+            let rv = child_at(s, 0)
+            let out = check_expr(rv, names, facts, items, needs, open, diags)
+            if (rv).kind == "IDENT":
+                if list_has(facts, ("region_scratch:" + (rv).name)) == 1:
+                    out += [diag("E_KAZE_REGION_ESCAPE", (s).line, ("binding '" + (rv).name + "' belongs to a scratch/inner region and cannot escape; promote with clone_into(" + (rv).name + ")"))]
+            return out
         return diags
     if k == "EXPR":
         return check_expr(child_at(s, 0), names, facts, items, needs, open, diags)
     if k == "GUARD":
         let out = check_expr(child_at(s, 0), names, facts, items, needs, open, diags)
+        if secret_of_expr(child_at(s, 0), facts) == 1:
+            out += [diag("E_KAZE_SECRET_BRANCH", (s).line, "constant-time violation: 'guard' may not branch on a secret<T> value")]
         if len((s).children) > 1:
             let exit_stmt = child_at(s, 1)
             if ((exit_stmt).kind == "RETURN") and (len((exit_stmt).children) > 0):
@@ -1375,6 +1481,12 @@ action check_stmt(s: AstNode, names, facts, items, needs, open, diags):
         let cond = child_at(s, 0)
         let inner_facts = (facts + facts_from_cond(cond, facts))
         let out = check_expr(cond, names, facts, items, needs, open, diags)
+        if secret_of_expr(cond, facts) == 1:
+            out += [diag("E_KAZE_SECRET_BRANCH", (cond).line, "constant-time violation: 'if' may not branch on a secret<T> value; use ct_eq/ct_select")]
+        # Plan 33 R2 (--edition=2027): Option/Result tag checks must handle both variants.
+        if (list_has(facts, "edition_2027") == 1) and (is_option_result_check(cond) == 1):
+            if len(kids_of(child_at(s, 2))) == 0:
+                out += [diag("E_KAZE_NON_EXHAUSTIVE", (s).line, ("non-exhaustive check on '" + (cond).name + "(...)': handle the complementary variant in an else branch"))]
         out = check_stmts(kids_of(child_at(s, 1)), names, inner_facts, items, needs, open, out)
         out = check_stmts(kids_of(child_at(s, 2)), names, facts, items, needs, open, out)
         return out
@@ -1382,11 +1494,13 @@ action check_stmt(s: AstNode, names, facts, items, needs, open, diags):
         let cond = child_at(s, 0)
         let bound = child_at(s, 2)
         let out = check_expr(cond, names, facts, items, needs, open, diags)
+        if secret_of_expr(cond, facts) == 1:
+            out += [diag("E_KAZE_SECRET_BRANCH", (cond).line, "constant-time violation: 'while' may not branch on a secret<T> value")]
         if ((bound).val_str == "") or ((bound).val_str == "?"):
             out += [diag("E_KAZE_LOOP_UNBOUNDED", (s).line, "this while loop declares no fuel ceiling; write a bounded form")]
         elif text_to_num((bound).val_str) < 1:
             out += [diag("E_KAZE_LOOP_UNBOUNDED", (s).line, "this while loop needs a whole number of iterations from 1 up")]
-        let inner_facts = (facts + facts_from_cond(cond, facts))
+        let inner_facts = (facts + ["in_loop"] + facts_from_cond(cond, facts))
         out = check_stmts(kids_of(child_at(s, 1)), names, inner_facts, items, needs, open, out)
         return out
     if k == "FOR_EACH":
@@ -1420,6 +1534,45 @@ action check_stmt(s: AstNode, names, facts, items, needs, open, diags):
         # that: refuse try anywhere inside a fiber body
         if list_has(facts, "in_fiber") == 1:
             out += [diag("E_KAZE_FIBER_TRY", (s).line, "a fiber may suspend across a yield, so a setjmp-based try cannot live inside it")]
+        return out
+    if k == "MATCH":
+        let out = check_expr(child_at(s, 0), names, facts, items, needs, open, diags)
+        let has_wild = 0
+        let has_ok = 0
+        let has_err = 0
+        let has_some = 0
+        let has_none = 0
+        let ai = 1
+        while ai < len((s).children) bounded 256:
+            let arm = node_at((s).children, ai)
+            let tg = (arm).name
+            if tg == "_":
+                has_wild = 1
+            elif tg == "Ok":
+                has_ok = 1
+            elif tg == "Err":
+                has_err = 1
+            elif tg == "Some":
+                has_some = 1
+            elif tg == "None":
+                has_none = 1
+            let anames = names
+            if (arm).val_str != "":
+                anames = (names + [(arm).val_str])
+            out = check_stmts(kids_of(child_at(arm, 0)), anames, facts, items, needs, open, out)
+            ai += 1
+        if has_wild == 0:
+            let complete = 0
+            if (has_ok == 1) and (has_err == 1):
+                complete = 1
+            if (has_some == 1) and (has_none == 1):
+                complete = 1
+            if ((has_ok == 1) or (has_err == 1)) and ((has_ok == 0) or (has_err == 0)):
+                complete = 0
+            if ((has_some == 1) or (has_none == 1)) and ((has_some == 0) or (has_none == 0)):
+                complete = 0
+            if complete == 0:
+                out += [diag("E_KAZE_NON_EXHAUSTIVE", (s).line, "non-exhaustive match: cover all Option (Some/None) or Result (Ok/Err) variants or add a '_' arm")]
         return out
     if k == "FAIL_STMT":
         let out = diags
@@ -1483,10 +1636,44 @@ action check_stmts(stmts, names, facts, items, needs, open, diags):
                 let n = promised_length(callee)
                 if n > 0:
                     cur_facts += [("len:" + (s).name + ":" + n)]
-            if list_has(cur_facts, "strict_taint") == 1:
+            if (list_has(cur_facts, "strict_taint") == 1) or (list_has(cur_facts, "has_typed_taint") == 1):
                 cur_facts = without_taint(cur_facts, (s).name)
                 if taint_of_expr(v, cur_facts, items) == 1:
                     cur_facts += [("tainted:" + (s).name)]
+                if (v).kind == "CALL":
+                    let cal = routine_named(items, (v).name)
+                    if (cal).kind == "FILTER":
+                        cur_facts += [("validated:*:" + (s).name)]
+                    elif ((cal).kind != "NONE") and (starts_with((cal).val_str, "validated<") == 1):
+                        let sk = ""
+                        let vi = 10
+                        while (vi < len((cal).val_str)) and ((((cal).val_str)[vi] otherwise "") != ",") and ((((cal).val_str)[vi] otherwise "") != ">") bounded 32:
+                            sk += (((cal).val_str)[vi] otherwise "")
+                            vi += 1
+                        if sk != "":
+                            cur_facts += [("validated:" + sk + ":" + (s).name)]
+            if secret_of_expr(v, cur_facts) == 1:
+                cur_facts += [("secret:" + (s).name)]
+            if starts_with((s).val_str, "region<scratch>") == 1:
+                cur_facts += [("region_scratch:" + (s).name)]
+            elif (v).kind == "CALL":
+                if (v).name == "clone_into":
+                    let ck_ok = 1
+                    ck_ok = 1
+                elif list_has(cur_facts, "in_scratch_region") == 1:
+                    cur_facts += [("region_scratch:" + (s).name)]
+            if ((s).val_str == "i64") or (((v).kind == "CALL") and (starts_with((v).name, "i64_") == 1)):
+                cur_facts += [("ty_i64:" + (s).name)]
+            elif (s).val_str == "f64":
+                cur_facts += [("ty_f64:" + (s).name)]
+            elif (s).val_str == "finite":
+                cur_facts += [("ty_finite:" + (s).name)]
+                if is_nonfinite_expr(v) == 1:
+                    out += [diag("E_KAZE_NONFINITE", (s).line, ("non-finite value assigned to finite binding '" + (s).name + "'"))]
+            if (list_has(cur_facts, "edition_2027") == 1) and ((s).val_str == "percent") and ((v).kind == "NUM"):
+                let pv2 = text_to_num((v).val_str)
+                if (pv2 < 0) or (pv2 > 100):
+                    out += [diag("E_KAZE_RANGE", (s).line, ("percent literal " + (v).val_str + " is outside [0, 100]"))]
         if (s).kind == "LET":
             let v2 = child_at(s, 0)
             if (v2).kind == "LEN":
@@ -1506,7 +1693,11 @@ action check_stmts(stmts, names, facts, items, needs, open, diags):
                 if taint_of_expr(child_at(s, 0), cur_facts, items) == 1:
                     cur_facts += [("tainted:" + (s).name)]
         if (s).kind == "GUARD":
-            cur_facts += facts_from_cond(child_at(s, 0), cur_facts)
+            cur_facts += (["in_guard"] + facts_from_cond(child_at(s, 0), cur_facts))
+        if (s).kind == "EXPR":
+            let ex = child_at(s, 0)
+            if ((ex).kind == "CALL") and ((ex).name == "ack_irreversible"):
+                cur_facts += ["in_ack_irr"]
         i += 1
     return out
 
@@ -2037,6 +2228,8 @@ action contract_diags(item: AstNode):
         if (c).kind == "CONTRACT":
             if is_boolean_expr(child_at(c, 0)) == 0:
                 out += [diag("E_KAZE_CONTRACT_NOT_BOOL", (c).line, ("this '" + (c).name + "' clause is not true-or-false; a contract must compare or combine conditions"))]
+            elif is_vacuous_contract(child_at(c, 0)) == 1:
+                out += [diag("E_KAZE_VACUOUS_CONTRACT", (c).line, ("this '" + (c).name + "' clause is tautological/vacuous; state a meaningful invariant"))]
         if (c).kind == "RECURSION_BOUND":
             let n = text_to_num((c).val_str)
             if (n < 1) or (n > 256):
@@ -2342,8 +2535,33 @@ action check_item(item: AstNode, module_needs, items, names_all, cyclic, open):
         facts += ["has_fails_decl"]
         for fc in routine_fails(item):
             facts += [("fails:" + fc)]
+    for prm in (child_at(item, 0)).children:
+        if starts_with((prm).val_str, "secret<") == 1:
+            facts += [("secret:" + (prm).name)]
+        if (prm).val_str == "i64":
+            facts += [("ty_i64:" + (prm).name)]
+        if (prm).val_str == "f64":
+            facts += [("ty_f64:" + (prm).name)]
+        if (prm).val_str == "finite":
+            facts += [("ty_finite:" + (prm).name)]
+        if starts_with((prm).val_str, "region<scratch>") == 1:
+            facts += [("region_scratch:" + (prm).name)]
+        if starts_with((prm).val_str, "tainted<") == 1:
+            facts += ["has_typed_taint", ("tainted:" + (prm).name)]
+        if starts_with((prm).val_str, "validated<") == 1:
+            let vsk = ""
+            let vsi = 10
+            while (vsi < len((prm).val_str)) and ((((prm).val_str)[vsi] otherwise "") != ",") and ((((prm).val_str)[vsi] otherwise "") != ">") bounded 32:
+                vsk += (((prm).val_str)[vsi] otherwise "")
+                vsi += 1
+            if vsk != "":
+                facts += ["has_typed_taint", ("validated:" + vsk + ":" + (prm).name)]
     if strict_flag_on("KAZE_STRICT_FAILS") == 1:
         facts += ["strict_fails"]
+    if strict_flag_on("KAZE_EDITION_2027") == 1:
+        facts += ["edition_2027"]
+    if strict_flag_on("KAZE_EXP_EFFECT_GATES") == 1:
+        facts += ["exp_effect_gates"]
     if strict_flag_on("KAZE_STRICT_FAULTS") == 1:
         facts += ["strict_faults"]
         for nf in needs:
@@ -3480,6 +3698,12 @@ action check_program_impl(prog: AstNode):
             let code = "E_KAZE_PARSE"
             if starts_with(msg, "E_KAZE_STATIC_GRAD") == 1:
                 code = "E_KAZE_STATIC_GRAD"
+            elif starts_with(msg, "E_KAZE_HOSTILE_CHAR") == 1:
+                code = "E_KAZE_HOSTILE_CHAR"
+            elif starts_with(msg, "E_KAZE_INDENT_MIX") == 1:
+                code = "E_KAZE_INDENT_MIX"
+            elif starts_with(msg, "E_KAZE_LIMIT") == 1:
+                code = "E_KAZE_LIMIT"
             out += [diag(code, (item).line, msg)]
         if ((item).kind == "WHEN") or ((item).kind == "EVERY"):
             let body = child_at(item, 1)

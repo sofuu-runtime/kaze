@@ -49,6 +49,12 @@ action token_kind_code(k):
         return 9
     if k == "BAD_NUM":
         return 10
+    if k == "HOSTILE_CHAR":
+        return 12
+    if k == "INDENT_MIX":
+        return 13
+    if k == "LIMIT_ERR":
+        return 14
     return 11
 
 action token_kind_name(c):
@@ -72,6 +78,12 @@ action token_kind_name(c):
         return "SYM"
     if c == 10:
         return "BAD_NUM"
+    if c == 12:
+        return "HOSTILE_CHAR"
+    if c == 13:
+        return "INDENT_MIX"
+    if c == 14:
+        return "LIMIT_ERR"
     return "EOF"
 
 # A token whose text is a window into the source at (at, at + len(t)).

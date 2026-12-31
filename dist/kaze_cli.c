@@ -5827,13 +5827,272 @@ static void kz_store_put_kind(const char *store_dir, const char *key_hex, const 
                               const char *file, const Buf *out_buf);
 static void kz_emit_routines_json(FILE *fp, const char *file);
 
+static void kz_sha256_bytes_hex(const void *data, size_t len, char out_hex[65]);
+static int  kz_svec_has(const StrVec *v, const char *s);
+
+static void kz_write_sanitized_diag(FILE *fp, const char *data, size_t len) {
+    size_t i = 0;
+    while (i < len) {
+        unsigned char b = (unsigned char)data[i];
+        if (b == 0x1bu) {
+            fputs("\\x1b", fp); i++;
+        } else if (b < 0x20u && b != '\n' && b != '\t') {
+            fprintf(fp, "\\x%02x", (unsigned)b); i++;
+        } else if (b == 0x7fu) {
+            fputs("\\x7f", fp); i++;
+        } else if (b == 0xd8u && i + 1 < len && (unsigned char)data[i + 1] == 0x9cu) {
+            fputs("\\u061c", fp); i += 2;
+        } else if (b == 0xe2u && i + 2 < len &&
+                   (unsigned char)data[i + 1] == 0x80u &&
+                   (((unsigned char)data[i + 2] >= 0x8bu && (unsigned char)data[i + 2] <= 0x8fu) ||
+                    ((unsigned char)data[i + 2] >= 0xaau && (unsigned char)data[i + 2] <= 0xaeu))) {
+            fprintf(fp, "\\u20%02x", (unsigned)((unsigned char)data[i + 2] - 0x80u)); i += 3;
+        } else if (b == 0xe2u && i + 2 < len &&
+                   (unsigned char)data[i + 1] == 0x81u &&
+                   (unsigned char)data[i + 2] >= 0xa6u && (unsigned char)data[i + 2] <= 0xa9u) {
+            fprintf(fp, "\\u20%02x", (unsigned)((unsigned char)data[i + 2] - 0x40u)); i += 3;
+        } else if (b == 0xefu && i + 2 < len &&
+                   (unsigned char)data[i + 1] == 0xbbu && (unsigned char)data[i + 2] == 0xbfu) {
+            fputs("\\ufeff", fp); i += 3;
+        } else {
+            fputc((int)b, fp); i++;
+        }
+    }
+}
+
+static int kz_read_once_fd_check(const char *path, char **out_buf, size_t *out_len, char out_hex[65]) {
+    int flags = O_RDONLY;
+    int fd;
+    struct stat st;
+    char *buf;
+    size_t got = 0;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    if (out_buf) *out_buf = NULL;
+    if (out_len) *out_len = 0;
+    fd = open(path, flags);
+    if (fd < 0) return -1;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return -2;
+    }
+    if ((uint64_t)st.st_size > 4194304ULL) {
+        close(fd);
+        return -3; /* E_KAZE_LIMIT */
+    }
+    buf = (char *)xmalloc((size_t)st.st_size + 1u);
+    while (got < (size_t)st.st_size) {
+        ssize_t r = read(fd, buf + got, (size_t)st.st_size - got);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        got += (size_t)r;
+    }
+    close(fd);
+    buf[got] = '\0';
+    if (out_hex != NULL) {
+        kz_sha256_bytes_hex(buf, got, out_hex);
+    }
+    if (out_buf != NULL) *out_buf = buf;
+    else free(buf);
+    if (out_len != NULL) *out_len = got;
+    return 0;
+}
+
+static void kz_emit_boundaries_manifest(FILE *fp, const char *path, const char *src, const char *sha_hex, int json) {
+    static const char *const irrev[] = { "drone.arm", "drone.takeoff", "drone.land", "drone.rtl", "drone.disarm", "device.pulse", "device.fire", NULL };
+    StrVec needs, filters, declass, irrev_hits;
+    const char *p;
+    size_t i;
+    vec_init(&needs); vec_init(&filters); vec_init(&declass); vec_init(&irrev_hits);
+    p = src;
+    while (p && *p) {
+        const char *eol = strchr(p, '\n');
+        const char *ls = p;
+        size_t ln = eol ? (size_t)(eol - ls) : strlen(ls);
+        while (ln > 0 && (*ls == ' ' || *ls == '\t')) { ls++; ln--; }
+        if (strncmp(ls, "needs:", 6) == 0 || strncmp(ls, "needs ", 6) == 0) {
+            char tmp[256];
+            size_t cl = ln - 6;
+            if (cl >= sizeof tmp) cl = sizeof tmp - 1;
+            memcpy(tmp, ls + 6, cl); tmp[cl] = '\0';
+            {
+                char *tok = strtok(tmp, ", \t\r");
+                while (tok) {
+                    if (!kz_svec_has(&needs, tok)) svec_push(&needs, xstrdup(tok));
+                    tok = strtok(NULL, ", \t\r");
+                }
+            }
+        }
+        if (strncmp(ls, "filter ", 7) == 0 || strncmp(ls, "pub filter ", 11) == 0) {
+            const char *np = strstr(ls, "filter ") + 7;
+            const char *ne = np;
+            while (*ne && (isalnum((unsigned char)*ne) || *ne == '_')) ne++;
+            if (ne > np) {
+                char nm[128];
+                size_t nl = (size_t)(ne - np);
+                if (nl >= sizeof nm) nl = sizeof nm - 1;
+                memcpy(nm, np, nl); nm[nl] = '\0';
+                if (!kz_svec_has(&filters, nm)) svec_push(&filters, xstrdup(nm));
+            }
+        }
+        {
+            const char *dh = strstr(ls, "declassify_for_wire(");
+            if (dh != NULL && (!eol || dh < eol)) {
+                svec_push(&declass, xasprintf("%.*s", (int)(ln < 80 ? ln : 80), ls));
+            }
+        }
+        for (i = 0; irrev[i] != NULL; i++) {
+            const char *hit = strstr(ls, irrev[i]);
+            if (hit != NULL && (!eol || hit < eol) && !kz_svec_has(&irrev_hits, irrev[i])) {
+                svec_push(&irrev_hits, xstrdup(irrev[i]));
+            }
+        }
+        if (!eol) break;
+        p = eol + 1;
+    }
+    if (json) {
+        fputs("{\"file\":", fp); json_escape_fp(fp, path);
+        fputs(",\"sha256\":", fp); json_escape_fp(fp, sha_hex);
+        fputs(",\"needs\":[", fp);
+        for (i = 0; i < needs.len; i++) { if (i) fputc(',', fp); json_escape_fp(fp, needs.items[i]); }
+        fputs("],\"validators\":[", fp);
+        for (i = 0; i < filters.len; i++) { if (i) fputc(',', fp); json_escape_fp(fp, filters.items[i]); }
+        fputs("],\"declassify_for_wire\":[", fp);
+        for (i = 0; i < declass.len; i++) { if (i) fputc(',', fp); json_escape_fp(fp, declass.items[i]); }
+        fputs("],\"irreversible_ops\":[", fp);
+        for (i = 0; i < irrev_hits.len; i++) { if (i) fputc(',', fp); json_escape_fp(fp, irrev_hits.items[i]); }
+        fputs("],\"lock_present\":", fp);
+        fputs(is_regular("kaze.lock") ? "true" : "false", fp);
+        fputs("}\n", fp);
+    } else {
+        fprintf(fp, "kaze audit: %s (sha256=%s)\n", path, sha_hex);
+        fprintf(fp, "  needs (%zu):", needs.len);
+        for (i = 0; i < needs.len; i++) fprintf(fp, " %s", needs.items[i]);
+        fputc('\n', fp);
+        fprintf(fp, "  validators/filters (%zu):", filters.len);
+        for (i = 0; i < filters.len; i++) fprintf(fp, " %s", filters.items[i]);
+        fputc('\n', fp);
+        fprintf(fp, "  declassify_for_wire (%zu):\n", declass.len);
+        for (i = 0; i < declass.len; i++) fprintf(fp, "    - %s\n", declass.items[i]);
+        fprintf(fp, "  irreversible_ops (%zu):", irrev_hits.len);
+        for (i = 0; i < irrev_hits.len; i++) fprintf(fp, " %s", irrev_hits.items[i]);
+        fputc('\n', fp);
+        fprintf(fp, "  kaze.lock: %s\n", is_regular("kaze.lock") ? "present" : "absent");
+    }
+    vec_free(&needs); vec_free(&filters); vec_free(&declass); vec_free(&irrev_hits);
+}
+
+static int cmd_audit(int argc, char **argv) {
+    const char *file = NULL;
+    int json = 0, i;
+    char *src = NULL;
+    size_t slen = 0;
+    char sha[65];
+    int rrc;
+    for (i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--json") == 0) json = 1;
+        else if (argv[i][0] == '-' && argv[i][1] != 0) {
+            fprintf(stderr, "kaze audit: unknown option %s\n", argv[i]);
+            return KAZE_EXIT_USAGE;
+        } else if (file == NULL) file = argv[i];
+        else {
+            fprintf(stderr, "kaze audit: unexpected argument %s\n", argv[i]);
+            return KAZE_EXIT_USAGE;
+        }
+    }
+    if (file == NULL) {
+        fputs("usage: kaze audit [--json] <file.kaze>\n", stderr);
+        return KAZE_EXIT_USAGE;
+    }
+    if (file[0] == '-') {
+        fprintf(stderr, "E_KAZE_LIMIT: refusing filename starting with '-'\n");
+        return KAZE_EXIT_DIAG;
+    }
+    rrc = kz_read_once_fd_check(file, &src, &slen, sha);
+    if (rrc == -3) {
+        fprintf(stderr, "E_KAZE_LIMIT: %s exceeds 4 MiB limit\n", file);
+        return KAZE_EXIT_DIAG;
+    }
+    if (rrc != 0) {
+        fprintf(stderr, "kaze audit: cannot safely open regular file %s (symlinks refused)\n", file);
+        return KAZE_EXIT_DIAG;
+    }
+    kz_emit_boundaries_manifest(stdout, file, src, sha, json);
+    free(src);
+    return KAZE_EXIT_OK;
+}
+
+static int cmd_migrate(int argc, char **argv) {
+    int edition2 = 0;
+    const char *path = NULL;
+    int i;
+    char *src = NULL;
+    size_t len = 0;
+    char sha[65];
+    int hints = 0;
+    int lineno = 1;
+    const char *p;
+    for (i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--edition=2027") == 0 || strcmp(argv[i], "--edition=2") == 0) edition2 = 1;
+        else if (argv[i][0] == '-' && argv[i][1] != 0) {
+            fprintf(stderr, "kaze migrate: unknown option %s\n", argv[i]);
+            return KAZE_EXIT_USAGE;
+        } else {
+            path = argv[i];
+        }
+    }
+    if (!edition2 || path == NULL || !is_regular(path)) {
+        fputs("usage: kaze migrate --edition=2027 <file.kaze>\n", stderr);
+        return KAZE_EXIT_USAGE;
+    }
+    if (kz_read_once_fd_check(path, &src, &len, sha) != 0 || src == NULL) {
+        free(src);
+        return KAZE_EXIT_DIAG;
+    }
+    p = src;
+    while (*p) {
+        const char *eol = strchr(p, '\n');
+        size_t ll = eol ? (size_t)(eol - p) : strlen(p);
+        char line[2048];
+        size_t cp = ll < sizeof(line) - 1 ? ll : sizeof(line) - 1;
+        memcpy(line, p, cp);
+        line[cp] = '\0';
+        if (strstr(line, ": num") || strstr(line, "-> num")) {
+            printf("%s:%d: hint[edition-2027]: replace 'num' with explicit 'i64' or 'f64'\n", path, lineno);
+            hints++;
+        }
+        if (strstr(line, " << ") || strstr(line, " >> ") || strstr(line, " | ") || strstr(line, " & ")) {
+            printf("%s:%d: hint[edition-2027]: consider exact i64_shl/i64_shr/i64_or/i64_and (shift range 0..63)\n", path, lineno);
+            hints++;
+        }
+        if (strstr(line, "otherwise 0") && (strstr(line, "sensor.") || strstr(line, "device.") || strstr(line, "http.") || strstr(line, "file_"))) {
+            printf("%s:%d: hint[edition-2027]: avoid bare 'otherwise 0' on external read; return Result<T, Fault> or use try/otherwise\n", path, lineno);
+            hints++;
+        }
+        if ((strstr(line, "if is_ok(") || strstr(line, "if is_some(")) && !strstr(line, "else")) {
+            printf("%s:%d: hint[edition-2027]: ensure complementary variant is handled in an else branch (E_KAZE_NON_EXHAUSTIVE)\n", path, lineno);
+            hints++;
+        }
+        if (!eol) break;
+        p = eol + 1;
+        lineno++;
+    }
+    printf("migrate: %d hint(s) for edition 2027 in %s\n", hints, path);
+    free(src);
+    return KAZE_EXIT_OK;
+}
+
 static int cmd_check(int argc, char **argv) {
     int json = 0;
     int holes = 0;
     int strict_faults = 0;
     int strict_taint = 0;
     int strict_fails = 0;
+    int edition_2027 = 0;
     int no_cache = 0;
+    int show_ast_hash = 0;
+    int show_boundaries = 0;
     char compiler_hex[65];
     const char *store_dir = ".kaze-cache/store";
     const char *backend = NULL;
@@ -5846,9 +6105,19 @@ static int cmd_check(int argc, char **argv) {
     for (i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--json") == 0) json = 1;
         else if (strcmp(argv[i], "--holes") == 0) holes = 1;
+        else if (strcmp(argv[i], "--strict") == 0) {
+            strict_faults = 1;
+            strict_taint = 1;
+            strict_fails = 1;
+        }
         else if (strcmp(argv[i], "--strict-faults") == 0) strict_faults = 1;
         else if (strcmp(argv[i], "--strict-taint") == 0) strict_taint = 1;
+        else if (strcmp(argv[i], "--taint=error") == 0) strict_taint = 1;
         else if (strcmp(argv[i], "--strict-fails") == 0) strict_fails = 1;
+        else if (strcmp(argv[i], "--experimental-effect-gates") == 0) setenv("KAZE_EXP_EFFECT_GATES", "1", 1);
+        else if (strcmp(argv[i], "--edition=2027") == 0 || strcmp(argv[i], "--edition=2") == 0) edition_2027 = 1;
+        else if (strcmp(argv[i], "--ast-hash") == 0) show_ast_hash = 1;
+        else if (strcmp(argv[i], "--show-boundaries") == 0) show_boundaries = 1;
         else if (strcmp(argv[i], "--no-cache") == 0 || strcmp(argv[i], "--fresh") == 0) no_cache = 1;
         else if (strncmp(argv[i], "--backend=", 10) == 0) backend = argv[i] + 10;
         else if (strcmp(argv[i], "--backend") == 0 && i + 1 < argc) backend = argv[++i];
@@ -5874,6 +6143,7 @@ static int cmd_check(int argc, char **argv) {
     if (strict_faults) setenv("KAZE_STRICT_FAULTS", "1", 1);
     if (strict_taint) setenv("KAZE_STRICT_TAINT", "1", 1);
     if (strict_fails) setenv("KAZE_STRICT_FAILS", "1", 1);
+    if (edition_2027) setenv("KAZE_EDITION_2027", "1", 1);
     if (backend != NULL && strcmp(backend, "c99") != 0 && strcmp(backend, "native") != 0 &&
         strcmp(backend, "bytecode") != 0) {
         fprintf(stderr, "kaze check: unknown backend '%s' (expected c99, native or bytecode)\n", backend);
@@ -5884,11 +6154,41 @@ static int cmd_check(int argc, char **argv) {
      * compiler's own check command reports "check: ok" for a file it never
      * opened, which hides typos in scripts and editor integrations. */
     for (i = 0; i < (int)files.len; i++) {
+        char *rsrc = NULL;
+        size_t rlen = 0;
+        char rsha[65];
+        int rrc;
         if (!is_regular(files.items[i])) {
             fprintf(stderr, "kaze: no such file: %s\n", files.items[i]);
             vec_free(&files);
             return KAZE_EXIT_USAGE;
         }
+        rrc = kz_read_once_fd_check(files.items[i], show_boundaries ? &rsrc : NULL, &rlen, rsha);
+        if (rrc == -3) {
+            fprintf(stderr, "%s:1: E_KAZE_LIMIT: source file exceeds 4 MiB ceiling\n", files.items[i]);
+            free(rsrc);
+            vec_free(&files);
+            return KAZE_EXIT_DIAG;
+        }
+        if (show_boundaries && rrc == 0 && rsrc != NULL) {
+            kz_emit_boundaries_manifest(stdout, files.items[i], rsrc, rsha, json);
+            free(rsrc);
+            vec_free(&files);
+            return KAZE_EXIT_OK;
+        }
+        free(rsrc);
+    }
+    if (show_ast_hash) {
+        for (i = 0; i < (int)files.len; i++) {
+            char ah[64];
+            if (compiler_ast_hash(files.items[i], ah, sizeof ah) == 0) {
+                printf("%s  %s\n", ah, files.items[i]);
+            } else {
+                any_bad = 1;
+            }
+        }
+        vec_free(&files);
+        return any_bad ? KAZE_EXIT_DIAG : KAZE_EXIT_OK;
     }
     if (holes) {
         for (i = 0; i < (int)files.len; i++) {
@@ -5940,10 +6240,10 @@ static int cmd_check(int argc, char **argv) {
         }
         if (bad) parse_diagnostics(out.data, &diags);
         if (!json) {
-            if (out.len) fwrite(out.data, 1, out.len, stdout);
+            if (out.len) kz_write_sanitized_diag(stdout, out.data, out.len);
         }
         if (json) {
-            size_t d;
+            size_t d, dlim = diags.len < 256 ? diags.len : 256;
             if (!first) fputs(",", stdout);
             first = 0;
             fputs("{\"file\":", stdout);
@@ -6095,9 +6395,200 @@ static int cmd_fmt(int argc, char **argv) {
     return bad ? KAZE_EXIT_DIAG : KAZE_EXIT_OK;
 }
 
+/* Plan 32 K-EXP-1: Proof-carrying capability certificates (kaze-cert-v1). */
+static void kz_exp_hex_enc(const uint8_t *in, size_t n, char *out) {
+    static const char hx[] = "0123456789abcdef";
+    size_t i;
+    for (i = 0; i < n; i++) {
+        out[i * 2u] = hx[(in[i] >> 4) & 0xfu];
+        out[i * 2u + 1u] = hx[in[i] & 0xfu];
+    }
+    out[n * 2u] = '\0';
+}
+static int kz_exp_hex_dec(const char *hex, uint8_t *out, size_t want) {
+    size_t i;
+    if (hex == NULL || strlen(hex) != want * 2u) return -1;
+    for (i = 0; i < want; i++) {
+        unsigned hi = 0, lo = 0;
+        char c1 = hex[i * 2u], c2 = hex[i * 2u + 1u];
+        if (c1 >= '0' && c1 <= '9') hi = (unsigned)(c1 - '0');
+        else if (c1 >= 'a' && c1 <= 'f') hi = (unsigned)(c1 - 'a' + 10);
+        else if (c1 >= 'A' && c1 <= 'F') hi = (unsigned)(c1 - 'A' + 10);
+        else return -1;
+        if (c2 >= '0' && c2 <= '9') lo = (unsigned)(c2 - '0');
+        else if (c2 >= 'a' && c2 <= 'f') lo = (unsigned)(c2 - 'a' + 10);
+        else if (c2 >= 'A' && c2 <= 'F') lo = (unsigned)(c2 - 'A' + 10);
+        else return -1;
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return 0;
+}
+static int kz_exp_json_field(const char *json, const char *key, char *out, size_t cap) {
+    char pat[128];
+    const char *p;
+    size_t bi = 0;
+    snprintf(pat, sizeof pat, "\"%s\":\"", key);
+    p = strstr(json, pat);
+    if (!p) return -1;
+    p += strlen(pat);
+    while (*p && *p != '"' && bi + 1 < cap) out[bi++] = *p++;
+    out[bi] = '\0';
+    return 0;
+}
+static int kz_exp_emit_cert(const char *source, const char *out_path, const char *key_hex, const char *compiler_hex) {
+    char *src = NULL;
+    size_t slen = 0;
+    char sha[65], bc_sha[65], proof_sha[65], man_buf[4096];
+    char payload[12288];
+    int plen, check_rc;
+    FILE *fp;
+    if (kz_read_once_fd_check(source, &src, &slen, sha) != 0 || src == NULL) {
+        free(src);
+        return KAZE_EXIT_DIAG;
+    }
+    /* Run the real compiler checker — never emit check_ok:true without checking. */
+    {
+        char *cav[4];
+        Buf cout;
+        cav[0] = (char *)"kaze";
+        cav[1] = (char *)"check";
+        cav[2] = (char *)source;
+        cav[3] = NULL;
+        buf_init(&cout);
+        check_rc = run_compiler(cav, &cout);
+        buf_free(&cout);
+        if (check_rc != 0) {
+            free(src);
+            fprintf(stderr, "E_KAZE_CERT_CHECK_FAILED: refusing to emit certificate for failing source %s\n", source);
+            return KAZE_EXIT_DIAG;
+        }
+    }
+    /* Hash compiled bytecode when compilable to .kazebc. */
+    bc_sha[0] = '\0';
+    {
+        char *bav[4];
+        Buf bout;
+        bav[0] = (char *)"kaze";
+        bav[1] = (char *)"compile";
+        bav[2] = (char *)source;
+        bav[3] = NULL;
+        buf_init(&bout);
+        if (run_compiler(bav, &bout) == 0 && bout.data != NULL && bout.len > 0) {
+            kz_sha256_bytes_hex(bout.data, bout.len, bc_sha);
+        }
+        buf_free(&bout);
+    }
+    /* Collect real boundary manifest (needs, validators, declassify_for_wire, irreversible_ops). */
+    man_buf[0] = '\0';
+    {
+        FILE *mp = tmpfile();
+        if (mp != NULL) {
+            size_t mn;
+            kz_emit_boundaries_manifest(mp, source, src, sha, 1);
+            fflush(mp);
+            fseek(mp, 0, SEEK_SET);
+            mn = fread(man_buf, 1, sizeof(man_buf) - 1, mp);
+            while (mn > 0 && (man_buf[mn - 1] == '\n' || man_buf[mn - 1] == '\r')) mn--;
+            man_buf[mn] = '\0';
+            fclose(mp);
+        }
+    }
+    /* Hash deterministic proof digest over source + boundaries + bytecode. */
+    {
+        char dig_in[8192];
+        int dn = snprintf(dig_in, sizeof dig_in, "%s|%s|%s", sha, bc_sha, man_buf);
+        kz_sha256_bytes_hex(dig_in, dn > 0 ? (size_t)dn : 0u, proof_sha);
+    }
+    plen = snprintf(payload, sizeof payload,
+                    "{\"schema\":\"kaze-cert-v1\",\"source_sha256\":\"%s\",\"compiler_sha256\":\"%s\",\"bytecode_sha256\":\"%s\",\"proof_sha256\":\"%s\",\"check_ok\":true,\"boundaries\":%s}",
+                    sha, compiler_hex, bc_sha, proof_sha, man_buf[0] ? man_buf : "{}");
+    if (plen <= 0 || (size_t)plen >= sizeof payload) {
+        free(src);
+        fprintf(stderr, "E_KAZE_LIMIT: certificate payload exceeds buffer\n");
+        return KAZE_EXIT_DIAG;
+    }
+    fp = fopen(out_path, "w");
+    if (!fp) { free(src); fprintf(stderr, "kaze verify: cannot write cert %s\n", out_path); return KAZE_EXIT_USAGE; }
+    if (key_hex != NULL && key_hex[0] != '\0') {
+        uint8_t seed[32], pk[32], sig[64];
+        char pk_hex[65], sig_hex[129];
+        if (kz_exp_hex_dec(key_hex, seed, 32) != 0) {
+            fclose(fp); free(src);
+            fprintf(stderr, "kaze verify: --key expects 64 hex chars (32-byte Ed25519 seed)\n");
+            return KAZE_EXIT_USAGE;
+        }
+        kz_ed_ed25519_public_key(seed, pk);
+        kz_ed_ed25519_sign_seed(seed, (const uint8_t *)payload, (size_t)plen, sig);
+        kz_exp_hex_enc(pk, 32, pk_hex);
+        kz_exp_hex_enc(sig, 64, sig_hex);
+        fprintf(fp, "{\"payload\":%s,\"pubkey_hex\":\"%s\",\"signature_hex\":\"%s\"}\n", payload, pk_hex, sig_hex);
+    } else {
+        fprintf(fp, "{\"payload\":%s}\n", payload);
+    }
+    fclose(fp);
+    free(src);
+    return KAZE_EXIT_OK;
+}
+static int kz_exp_check_cert(const char *source, const char *cert_path) {
+    char *src = NULL, *cert = NULL;
+    size_t slen = 0, clen = 0;
+    char sha[65], csha[65], want_sha[128], pk_hex[128], sig_hex[256];
+    const char *ps;
+    if (kz_read_once_fd_check(source, &src, &slen, sha) != 0 || src == NULL) {
+        free(src); return KAZE_EXIT_DIAG;
+    }
+    if (kz_read_once_fd_check(cert_path, &cert, &clen, csha) != 0 || cert == NULL) {
+        free(src); free(cert);
+        fprintf(stderr, "E_KAZE_PKG_CHECKSUM_MISMATCH: cannot read certificate %s\n", cert_path);
+        return KAZE_EXIT_DIAG;
+    }
+    if (kz_exp_json_field(cert, "source_sha256", want_sha, sizeof want_sha) != 0 || strcmp(want_sha, sha) != 0) {
+        free(src); free(cert);
+        fprintf(stderr, "E_KAZE_PKG_CHECKSUM_MISMATCH: certificate source_sha256 does not match %s\n", source);
+        return KAZE_EXIT_DIAG;
+    }
+    if (kz_exp_json_field(cert, "pubkey_hex", pk_hex, sizeof pk_hex) == 0 &&
+        kz_exp_json_field(cert, "signature_hex", sig_hex, sizeof sig_hex) == 0) {
+        uint8_t pk[32], sig[64];
+        const char *q;
+        int depth = 0, in_str = 0, esc = 0;
+        const char *pe = NULL;
+        ps = strstr(cert, "\"payload\":");
+        if (ps != NULL) {
+            q = ps + 10;
+            while (*q) {
+                if (in_str) {
+                    if (esc) esc = 0;
+                    else if (*q == '\\') esc = 1;
+                    else if (*q == '"') in_str = 0;
+                } else {
+                    if (*q == '"') in_str = 1;
+                    else if (*q == '{') depth++;
+                    else if (*q == '}') {
+                        depth--;
+                        if (depth == 0) { pe = q; break; }
+                    }
+                }
+                q++;
+            }
+        }
+        if (!ps || !pe || kz_exp_hex_dec(pk_hex, pk, 32) != 0 || kz_exp_hex_dec(sig_hex, sig, 64) != 0 ||
+            !kz_ed_ed25519_verify(pk, (const uint8_t *)(ps + 10), (size_t)((pe + 1) - (ps + 10)), sig)) {
+            free(src); free(cert);
+            fprintf(stderr, "E_KAZE_PKG_CHECKSUM_MISMATCH: certificate Ed25519 signature invalid\n");
+            return KAZE_EXIT_DIAG;
+        }
+    }
+    free(src); free(cert);
+    return KAZE_EXIT_OK;
+}
+
 static int cmd_verify(int argc, char **argv) {
     const char *source = NULL;
     const char *mode = "report";
+    const char *cert_out = NULL;
+    const char *cert_key = NULL;
+    const char *cert_check = NULL;
     int no_cache = 0;
     char compiler_hex[65];
     char vkey[65];
@@ -6117,6 +6608,12 @@ static int cmd_verify(int argc, char **argv) {
         else if (strcmp(argv[i], "--horn") == 0) mode = "horn";
         else if (strcmp(argv[i], "--proof") == 0) mode = "proof";
         else if (strcmp(argv[i], "--no-cache") == 0 || strcmp(argv[i], "--fresh") == 0) no_cache = 1;
+        else if (strcmp(argv[i], "--cert") == 0 && i + 1 < argc) cert_out = argv[++i];
+        else if (strncmp(argv[i], "--cert=", 7) == 0) cert_out = argv[i] + 7;
+        else if (strcmp(argv[i], "--key") == 0 && i + 1 < argc) cert_key = argv[++i];
+        else if (strncmp(argv[i], "--key=", 6) == 0) cert_key = argv[i] + 6;
+        else if (strcmp(argv[i], "--verify-cert") == 0 && i + 1 < argc) cert_check = argv[++i];
+        else if (strncmp(argv[i], "--verify-cert=", 14) == 0) cert_check = argv[i] + 14;
         else if (strncmp(argv[i], "--mode=", 7) == 0) mode = argv[i] + 7;
         else if (argv[i][0] == '-' && argv[i][1] != 0) {
             fprintf(stderr, "kaze verify: unknown option %s\n", argv[i]);
@@ -6136,6 +6633,12 @@ static int cmd_verify(int argc, char **argv) {
         return KAZE_EXIT_USAGE;
     }
     kz_compiler_fingerprint_hex(compiler_hex);
+    if (cert_check != NULL) {
+        return kz_exp_check_cert(source, cert_check);
+    }
+    if (cert_out != NULL) {
+        return kz_exp_emit_cert(source, cert_out, cert_key, compiler_hex);
+    }
     if (!no_cache && kz_store_key_for_file("verify-v1", source, compiler_hex, mode, vkey, &v_ok) == 0) {
         Buf cached_v;
         v_have = 1;
@@ -6429,100 +6932,152 @@ static int build_source_kir(const char *source, const BuildOpts *opts,
             fprintf(stderr, "kaze: cannot materialize KIR HTTP bridge\n");
             free(rt_dir);
             free(c_path);
+            buf_free(&kir_c);
             return KAZE_EXIT_TRAP;
         }
     }
 
-    cc = (opts->cc != NULL && opts->cc[0] != 0) ? opts->cc : getenv("KAZE_CC");
-    if (cc == NULL || cc[0] == 0) cc = getenv("CC");
-    if (cc == NULL || cc[0] == 0) cc = "cc";
-
-    vec_init(&cmd);
-    svec_push(&cmd, cc);
-    svec_push(&cmd, "-std=c99");
-    if (opts->release) svec_push(&cmd, "-O3");
-    else if (opts->debug) svec_push(&cmd, "-O0");
-    else svec_push(&cmd, "-O2");
-    if (opts->debug) svec_push(&cmd, "-g");
-    if (opts->asan) {
-        svec_push(&cmd, "-fsanitize=address,undefined");
-        svec_push(&cmd, "-fno-omit-frame-pointer");
-    }
-    svec_push(&cmd, "-w");
-    svec_push(&cmd, "-I");
-    svec_push(&cmd, rt_dir);
-    if (need_ext) svec_push(&cmd, "-DKAZE_KIR_HAVE_EXT");
-    if (need_ml) svec_push(&cmd, "-DKAZE_KIR_HAVE_ML");
-    if (need_http) svec_push(&cmd, "-DKAZE_KIR_HAVE_HTTP");
-    svec_push(&cmd, c_path);
     {
-        char *p = path_join(rt_dir, "kaze_kir_rt.c");
-        vec_push_owned(&cmd, p);
-        p = path_join(rt_dir, "kaze_rt.c");
-        vec_push_owned(&cmd, p);
-        if (need_ext) {
-            vec_push_owned(&cmd, path_join(rt_dir, "kaze_kir_ext.c"));
-            vec_push_owned(&cmd, path_join(rt_dir, "kaze_fs.c"));
-            vec_push_owned(&cmd, path_join(rt_dir, "kaze_bitfield.c"));
-            vec_push_owned(&cmd, path_join(rt_dir, "kaze_ioq.c"));
+        KzCliExtSet extset;
+        char boot_c[PATH_MAX];
+        int ext_rc = ext_prepare(source, kir_c.data, opts, tmpdir, rt_dir, &extset, boot_c, sizeof boot_c);
+        buf_free(&kir_c);
+        if (ext_rc != 0 && ext_rc != 1) {
+            free(rt_dir);
+            free(c_path);
+            return ext_rc;
         }
-        if (need_ml) {
-            vec_push_owned(&cmd, path_join(rt_dir, "kaze_kir_ml.c"));
-            if (!need_ext) vec_push_owned(&cmd, path_join(rt_dir, "kaze_fs.c"));
+        cc = compiler_cc(opts);
+
+        if (getenv("SOURCE_DATE_EPOCH") == NULL) setenv("SOURCE_DATE_EPOCH", "0", 1);
+        vec_init(&cmd);
+        svec_push(&cmd, cc);
+        svec_push(&cmd, "-std=c99");
+        if (opts->release) svec_push(&cmd, "-O3");
+        else if (opts->debug) svec_push(&cmd, "-O0");
+        else svec_push(&cmd, "-O2");
+        if (opts->debug) svec_push(&cmd, "-g");
+        if (opts->asan) {
+            svec_push(&cmd, "-fsanitize=address,undefined");
+            svec_push(&cmd, "-fno-omit-frame-pointer");
         }
-        if (need_http) {
-            vec_push_owned(&cmd, path_join(rt_dir, "kaze_kir_http.c"));
+        if (!is_wasm_target(opts)) {
+            svec_push(&cmd, "-fstack-protector-strong");
+            svec_push(&cmd, "-fPIE");
+            svec_push(&cmd, "-Werror=format-security");
+            svec_push(&cmd, "-Werror=implicit-function-declaration");
+#if defined(__linux__)
+            svec_push(&cmd, "-Wl,-z,relro,-z,now");
+#elif defined(__APPLE__)
+            if (getenv("SOURCE_DATE_EPOCH") != NULL) svec_push(&cmd, "-Wl,-no_uuid");
+#endif
         }
-    }
-    if (need_ml) {
-        char *libdir = find_lib_dir();
-        char *tensor_a = libdir != NULL ? path_join(libdir, "libkaze_tensor.a") : NULL;
-        if (tensor_a != NULL && is_regular(tensor_a)) {
-            vec_push_owned(&cmd, tensor_a);
-        } else {
-            free(tensor_a);
-            if (embedded_write(rt_dir, "kaze_tensor.c") == 0 &&
-                embedded_write(rt_dir, "kaze_quant.c") == 0 &&
-                embedded_write(rt_dir, "kaze_gguf.c") == 0 &&
-                embedded_write(rt_dir, "kaze_llama.c") == 0 &&
-                embedded_write(rt_dir, "kaze_tokenizer.c") == 0 &&
-                embedded_write(rt_dir, "kaze_autograd.c") == 0 &&
-                embedded_write(rt_dir, "kaze_gemm_avx2.c") == 0 &&
-                embedded_write(rt_dir, "kaze_gpu.c") == 0 &&
-                embedded_write(rt_dir, "kaze_wgpu.c") == 0 &&
-                embedded_write(rt_dir, "kaze_vulkan.c") == 0 &&
-                embedded_write(rt_dir, "kaze_image.c") == 0 &&
-                embedded_write(rt_dir, "kaze_dataset.c") == 0 &&
-                embedded_write(rt_dir, "kaze_safetensors.c") == 0) {
-                vec_push_owned(&cmd, path_join(rt_dir, "kaze_tensor.c"));
-                vec_push_owned(&cmd, path_join(rt_dir, "kaze_quant.c"));
-                vec_push_owned(&cmd, path_join(rt_dir, "kaze_gguf.c"));
-                vec_push_owned(&cmd, path_join(rt_dir, "kaze_llama.c"));
-                vec_push_owned(&cmd, path_join(rt_dir, "kaze_tokenizer.c"));
-                vec_push_owned(&cmd, path_join(rt_dir, "kaze_autograd.c"));
-                vec_push_owned(&cmd, path_join(rt_dir, "kaze_gemm_avx2.c"));
-                vec_push_owned(&cmd, path_join(rt_dir, "kaze_gpu.c"));
-                vec_push_owned(&cmd, path_join(rt_dir, "kaze_wgpu.c"));
-                vec_push_owned(&cmd, path_join(rt_dir, "kaze_vulkan.c"));
-                vec_push_owned(&cmd, path_join(rt_dir, "kaze_image.c"));
-                vec_push_owned(&cmd, path_join(rt_dir, "kaze_dataset.c"));
-                vec_push_owned(&cmd, path_join(rt_dir, "kaze_safetensors.c"));
+        svec_push(&cmd, "-w");
+        svec_push(&cmd, "-I");
+        svec_push(&cmd, rt_dir);
+        if (need_ext) svec_push(&cmd, "-DKAZE_KIR_HAVE_EXT");
+        if (need_ml) svec_push(&cmd, "-DKAZE_KIR_HAVE_ML");
+        if (need_http) svec_push(&cmd, "-DKAZE_KIR_HAVE_HTTP");
+        if (is_wasm_target(opts)) {
+            const char *mem = getenv("KAZE_WASM_MEMORY_BYTES");
+            const char *pool = getenv("KAZE_WASM_POOL_BYTES");
+            unsigned long long mem_bytes = 64ull * 1024ull * 1024ull;
+            unsigned long long pool_bytes = 32ull * 1024ull * 1024ull;
+            if (mem != NULL && mem[0] != 0) mem_bytes = strtoull(mem, NULL, 10);
+            if (pool != NULL && pool[0] != 0) pool_bytes = strtoull(pool, NULL, 10);
+            svec_push(&cmd, "-DKAZE_NO_HEAP");
+            svec_push(&cmd, "-DKAZE_WASM");
+            svec_push(&cmd, "-DKAZE_USE_DOUBLE");
+            svec_push(&cmd, "-DKAZE_NO_SIGNALS");
+            svec_push(&cmd, "-D_POSIX_C_SOURCE=200809L");
+            svec_push(&cmd, "-sSTANDALONE_WASM=1");
+            svec_push(&cmd, "-sALLOW_MEMORY_GROWTH=0");
+            svec_push(&cmd, "-sERROR_ON_UNDEFINED_SYMBOLS=1");
+            vec_push_owned(&cmd, xasprintf("-sINITIAL_MEMORY=%llu", mem_bytes));
+            svec_push(&cmd, "-sSTACK_SIZE=1048576");
+            vec_push_owned(&cmd, xasprintf("-DKAZE_STATIC_POOL_BYTES=%llu", pool_bytes));
+        }
+        svec_push(&cmd, c_path);
+        {
+            char *p = path_join(rt_dir, "kaze_kir_rt.c");
+            vec_push_owned(&cmd, p);
+            p = path_join(rt_dir, "kaze_rt.c");
+            vec_push_owned(&cmd, p);
+            if (is_wasm_target(opts)) {
+                if (embedded_write(rt_dir, "kaze_wasm.c") != 0) {
+                    fprintf(stderr, "kaze: cannot materialize wasm runtime\n");
+                    free(rt_dir);
+                    free(c_path);
+                    return KAZE_EXIT_TRAP;
+                }
+                vec_push_owned(&cmd, path_join(rt_dir, "kaze_wasm.c"));
+            }
+            if (need_ext) {
+                vec_push_owned(&cmd, path_join(rt_dir, "kaze_kir_ext.c"));
+                vec_push_owned(&cmd, path_join(rt_dir, "kaze_fs.c"));
+                vec_push_owned(&cmd, path_join(rt_dir, "kaze_bitfield.c"));
+                vec_push_owned(&cmd, path_join(rt_dir, "kaze_ioq.c"));
+            }
+            if (need_ml) {
+                vec_push_owned(&cmd, path_join(rt_dir, "kaze_kir_ml.c"));
+                if (!need_ext) vec_push_owned(&cmd, path_join(rt_dir, "kaze_fs.c"));
+            }
+            if (need_http) {
+                vec_push_owned(&cmd, path_join(rt_dir, "kaze_kir_http.c"));
             }
         }
-        free(libdir);
-        svec_push(&cmd, "-pthread");
+        if (ext_rc == 1) ext_append_compile(&cmd, &extset, rt_dir, boot_c);
+        if (need_ml) {
+            char *libdir = find_lib_dir();
+            char *tensor_a = libdir != NULL ? path_join(libdir, "libkaze_tensor.a") : NULL;
+            if (tensor_a != NULL && is_regular(tensor_a)) {
+                vec_push_owned(&cmd, tensor_a);
+            } else {
+                free(tensor_a);
+                if (embedded_write(rt_dir, "kaze_tensor.c") == 0 &&
+                    embedded_write(rt_dir, "kaze_quant.c") == 0 &&
+                    embedded_write(rt_dir, "kaze_gguf.c") == 0 &&
+                    embedded_write(rt_dir, "kaze_llama.c") == 0 &&
+                    embedded_write(rt_dir, "kaze_tokenizer.c") == 0 &&
+                    embedded_write(rt_dir, "kaze_autograd.c") == 0 &&
+                    embedded_write(rt_dir, "kaze_gemm_avx2.c") == 0 &&
+                    embedded_write(rt_dir, "kaze_gpu.c") == 0 &&
+                    embedded_write(rt_dir, "kaze_wgpu.c") == 0 &&
+                    embedded_write(rt_dir, "kaze_vulkan.c") == 0 &&
+                    embedded_write(rt_dir, "kaze_image.c") == 0 &&
+                    embedded_write(rt_dir, "kaze_dataset.c") == 0 &&
+                    embedded_write(rt_dir, "kaze_safetensors.c") == 0) {
+                    vec_push_owned(&cmd, path_join(rt_dir, "kaze_tensor.c"));
+                    vec_push_owned(&cmd, path_join(rt_dir, "kaze_quant.c"));
+                    vec_push_owned(&cmd, path_join(rt_dir, "kaze_gguf.c"));
+                    vec_push_owned(&cmd, path_join(rt_dir, "kaze_llama.c"));
+                    vec_push_owned(&cmd, path_join(rt_dir, "kaze_tokenizer.c"));
+                    vec_push_owned(&cmd, path_join(rt_dir, "kaze_autograd.c"));
+                    vec_push_owned(&cmd, path_join(rt_dir, "kaze_gemm_avx2.c"));
+                    vec_push_owned(&cmd, path_join(rt_dir, "kaze_gpu.c"));
+                    vec_push_owned(&cmd, path_join(rt_dir, "kaze_wgpu.c"));
+                    vec_push_owned(&cmd, path_join(rt_dir, "kaze_vulkan.c"));
+                    vec_push_owned(&cmd, path_join(rt_dir, "kaze_image.c"));
+                    vec_push_owned(&cmd, path_join(rt_dir, "kaze_dataset.c"));
+                    vec_push_owned(&cmd, path_join(rt_dir, "kaze_safetensors.c"));
+                }
+            }
+            free(libdir);
+            svec_push(&cmd, "-pthread");
+        }
+        if (need_http) svec_push(&cmd, "-lcurl");
+        if (need_ext && !need_ml && !is_wasm_target(opts)) svec_push(&cmd, "-pthread");
+        if (ext_rc == 1) ext_append_link(&cmd, &extset);
+        svec_push(&cmd, "-lm");
+        svec_push(&cmd, "-o");
+        svec_push(&cmd, output);
+        vec_push_owned(&cmd, NULL);
+        rc = run_child(cmd.items);
+        vec_free(&cmd);
+        free(rt_dir);
+        free(c_path);
+        return rc;
     }
-    if (need_http) svec_push(&cmd, "-lcurl");
-    if (need_ext && !need_ml) svec_push(&cmd, "-pthread");
-    svec_push(&cmd, "-lm");
-    svec_push(&cmd, "-o");
-    svec_push(&cmd, output);
-    vec_push_owned(&cmd, NULL);
-    rc = run_child(cmd.items);
-    vec_free(&cmd);
-    free(rt_dir);
-    free(c_path);
-    return rc;
 }
 
 static int validate_target(const BuildOpts *opts) {
@@ -6655,9 +7210,12 @@ static int cmd_run(int argc, char **argv) {
     if (rc != 0) {
         free(output);
         vec_free(&rest);
+        free(filtered);
         if (g_keep_temps) fprintf(stderr, "kaze: temporary files: %s\n", tmpdir);
         return rc;
     }
+    if (record_trace != NULL) setenv("KAZE_RECORD_TRACE", record_trace, 1);
+    if (replay_trace != NULL) setenv("KAZE_REPLAY_TRACE", replay_trace, 1);
     {
         StrVec run;
         size_t i;
@@ -9978,6 +10536,8 @@ int main(int argc, char **argv) {
         return cmd_version();
     }
     if (strcmp(cmd, "check") == 0) rc = cmd_check(rest_argc, rest_argv);
+    else if (strcmp(cmd, "audit") == 0) rc = cmd_audit(rest_argc, rest_argv);
+    else if (strcmp(cmd, "migrate") == 0) rc = cmd_migrate(rest_argc, rest_argv);
     else if (strcmp(cmd, "fmt") == 0) rc = cmd_fmt(rest_argc, rest_argv);
     else if (strcmp(cmd, "emit-c") == 0) rc = cmd_emit_c(rest_argc, rest_argv);
     else if (strcmp(cmd, "compile") == 0) rc = cmd_compile_like("compile", rest_argc, rest_argv);

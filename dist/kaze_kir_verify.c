@@ -809,6 +809,13 @@ int kz_kir_verify_arena(const char *kir, size_t len,
                 return kv_fail(out_diag, 7, lineno, fn_name,
                                "forbidden non-local jump primitive '%s' in KIR", op);
             }
+            /* Rule 8 (Plan 33 R5): reject stripped/raw unchecked integer div/mod/add/sub/mul. */
+            if (strcmp(op, "idiv") == 0 || strcmp(op, "imod") == 0 ||
+                strcmp(op, "iadd") == 0 || strcmp(op, "isub") == 0 || strcmp(op, "imul") == 0) {
+                if (used_arena) kaze_arena_rewind(arena, mark);
+                return kv_fail(out_diag, 8, lineno, fn_name,
+                               "unchecked integer opcode '%s' forbidden in KIR; use *_checked/*_wrap/*_sat", op);
+            }
             if (!kv_is_opcode(op)) {
                 if (used_arena) kaze_arena_rewind(arena, mark);
                 return kv_fail(out_diag, 1, lineno, fn_name,

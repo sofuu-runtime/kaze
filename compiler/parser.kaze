@@ -297,6 +297,9 @@ action parse_postfix(tokens: TokenStream, pos):
             let u = tok_text(tokens, (p + 1))
             node = make_in_unit(u, node, tok_line(tokens, p))
             p += 2
+        elif is_sym(tokens, p, "?"):
+            node = make_try_prop(node, tok_line(tokens, p))
+            p += 1
         else:
             done = 1
     vbuf_clear((tokens).work)
@@ -1111,6 +1114,43 @@ action parse_stmt(tokens: TokenStream, pos):
             vbuf_clear((tokens).work)
             vbuf_add((tokens).work, q2)
             return make_try(err, b, other, l)
+        # match expr: INDENT (Tag[(bind)]: block)+ DEDENT (Plan 33 R2)
+        if w == "match":
+            let subj = parse_or(tokens, (p + 1))
+            let q = skip_nl(tokens, vbuf_at((tokens).work, 0))
+            if is_sym(tokens, q, ":"):
+                q += 1
+            q = skip_nl(tokens, q)
+            let arms = []
+            if is_kind(tokens, q, "INDENT"):
+                q += 1
+                let adone = 0
+                while adone == 0 bounded 256:
+                    q = skip_nl(tokens, q)
+                    if is_kind(tokens, q, "DEDENT") or (at_end(tokens, q) == 1):
+                        if is_kind(tokens, q, "DEDENT"):
+                            q += 1
+                        adone = 1
+                    else:
+                        let al = tok_line(tokens, q)
+                        let tag = tok_text(tokens, q)
+                        q += 1
+                        let bname = ""
+                        if is_sym(tokens, q, "("):
+                            q += 1
+                            if is_kind(tokens, q, "IDENT"):
+                                bname = tok_text(tokens, q)
+                                q += 1
+                            if is_sym(tokens, q, ")"):
+                                q += 1
+                        if is_sym(tokens, q, ":"):
+                            q += 1
+                        let ab = parse_block(tokens, q)
+                        q = vbuf_at((tokens).work, 0)
+                        arms += [make_match_arm(tag, bname, ab, al)]
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, q)
+            return make_match(subj, arms, l)
         # spawn worker(1) as w1 — a child fiber task.
         if w == "spawn":
             if is_kind(tokens, (p + 1), "IDENT"):
@@ -2080,13 +2120,25 @@ action parse_program(tokens: TokenStream):
     let p = 0
     let len = tok_count(tokens)
     let pdepth = 0
+    let use_count = 0
     let di = 0
     while di < len bounded 100000000000:
-        if ((tok_kind(tokens, di) == "SYM") and ((tok_text(tokens, di) == "(") or (tok_text(tokens, di) == "["))):
+        let dk = tok_kind(tokens, di)
+        if dk == "HOSTILE_CHAR":
+            return make_program(uses, needs, [make_node("UNKNOWN_ITEM", "lexer", ("E_KAZE_HOSTILE_CHAR: " + tok_text(tokens, di)), 0, [none_node(), none_node(), make_node("BLOCK", "", "", 0, [], tok_line(tokens, di))], tok_line(tokens, di))], config)
+        if dk == "INDENT_MIX":
+            return make_program(uses, needs, [make_node("UNKNOWN_ITEM", "lexer", ("E_KAZE_INDENT_MIX: " + tok_text(tokens, di)), 0, [none_node(), none_node(), make_node("BLOCK", "", "", 0, [], tok_line(tokens, di))], tok_line(tokens, di))], config)
+        if dk == "LIMIT_ERR":
+            return make_program(uses, needs, [make_node("UNKNOWN_ITEM", "lexer", ("E_KAZE_LIMIT: " + tok_text(tokens, di)), 0, [none_node(), none_node(), make_node("BLOCK", "", "", 0, [], tok_line(tokens, di))], tok_line(tokens, di))], config)
+        if (dk == "IDENT") and (tok_text(tokens, di) == "use"):
+            use_count += 1
+            if use_count > 128:
+                return make_program(uses, needs, [make_node("UNKNOWN_ITEM", "imports", "E_KAZE_LIMIT: more than 128 imports in one file", 0, [none_node(), none_node(), make_node("BLOCK", "", "", 0, [], tok_line(tokens, di))], tok_line(tokens, di))], config)
+        if (dk == "SYM") and ((tok_text(tokens, di) == "(") or (tok_text(tokens, di) == "[")):
             pdepth += 1
-            if pdepth > 256:
-                return make_program(uses, needs, [make_node("UNKNOWN_ITEM", "expression", "nested more than 256 levels", 0, [none_node(), none_node(), make_node("BLOCK", "", "", 0, [], tok_line(tokens, di))], tok_line(tokens, di))], config)
-        elif ((tok_kind(tokens, di) == "SYM") and ((tok_text(tokens, di) == ")") or (tok_text(tokens, di) == "]")) and (pdepth > 0)):
+            if pdepth > 64:
+                return make_program(uses, needs, [make_node("UNKNOWN_ITEM", "expression", "E_KAZE_LIMIT: nested more than 64 levels", 0, [none_node(), none_node(), make_node("BLOCK", "", "", 0, [], tok_line(tokens, di))], tok_line(tokens, di))], config)
+        elif (dk == "SYM") and ((tok_text(tokens, di) == ")") or (tok_text(tokens, di) == "]")) and (pdepth > 0):
             pdepth -= 1
         di += 1
     let done = 0

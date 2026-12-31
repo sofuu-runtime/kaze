@@ -55,9 +55,11 @@ action base64_result(ok, bytes, err, at) -> Base64Result:
     return Base64Result(ok: ok, bytes: bytes, err: err, at: at)
 
 action base64_ok(bytes) -> Base64Result:
+    ensure (result).ok == true
     return base64_result(true, bytes, "", 0)
 
 action base64_fail(err, at) -> Base64Result:
+    ensure (result).ok == false
     return base64_result(false, [], err, at)
 
 # The alphabet is produced arithmetically instead of from a table that would need

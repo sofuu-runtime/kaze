@@ -223,8 +223,23 @@ KzKirVal kz_kir_pow(KzKirVal a, KzKirVal b, int64_t line);
 KzKirVal kz_kir_bit_and(KzKirVal a, KzKirVal b);
 KzKirVal kz_kir_bit_or(KzKirVal a, KzKirVal b);
 KzKirVal kz_kir_bit_xor(KzKirVal a, KzKirVal b);
+KzKirVal kz_kir_bit_not(KzKirVal a);
 KzKirVal kz_kir_bit_shl(KzKirVal a, KzKirVal b);
 KzKirVal kz_kir_bit_shr(KzKirVal a, KzKirVal b);
+KzKirVal kz_kir_bit_shl_checked(KzKirVal a, KzKirVal b, int64_t line);
+KzKirVal kz_kir_bit_shr_checked(KzKirVal a, KzKirVal b, int64_t line);
+
+/* Plan 33 R1/R2/R3: explicit conversions, finiteness, Option/Result, clone_into */
+KzKirVal kz_kir_to_f64(KzKirVal a);
+KzKirVal kz_kir_floor_i64(KzKirVal a, int64_t line);
+KzKirVal kz_kir_round_i64(KzKirVal a, int64_t line);
+KzKirVal kz_kir_trunc_i64(KzKirVal a, int64_t line);
+KzKirVal kz_kir_is_finite(KzKirVal a);
+KzKirVal kz_kir_option_some(KzKirVal v);
+KzKirVal kz_kir_option_none(void);
+KzKirVal kz_kir_result_ok_val(KzKirVal v);
+KzKirVal kz_kir_result_err_val(KzKirVal code, KzKirVal msg);
+KzKirVal kz_kir_clone_into(KzKirVal v);
 
 /* Comparisons & truthiness */
 int64_t  kz_kir_truthy(KzKirVal v);
@@ -288,6 +303,11 @@ void     kz_kir_prop_report(const char *name, int64_t seed, KzKirVal orig, KzKir
 
 /* Monotonic clock helper (ms) for structured `within <duration>:` guards */
 int64_t  kz_kir_now_ms(void);
+
+/* Constant-time & volatile zeroization primitives (Plan 34 S4) */
+void     kz_kir_memzero(void *ptr, size_t n);
+KzKirVal kz_kir_ct_eq(KzKirVal a, KzKirVal b);
+KzKirVal kz_kir_ct_select(KzKirVal cond, KzKirVal a, KzKirVal b);
 
 /* Small helpers for entry printing / formatting / extension bridges */
 void        kz_kir_print_val(KzKirVal v);
