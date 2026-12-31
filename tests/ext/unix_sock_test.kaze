@@ -1,0 +1,19 @@
+use "./../../ext/unix_sock/unix_sock.kaze"
+use "./../../lib/assert.kaze"
+needs log, net
+
+action main() -> num:
+    let t = tally_new()
+    let path = "/tmp/kaze_unix_sock_test.sock"
+    let srv = unix_listen(path)
+    t = assert_true(t, "listen", srv > 0)
+    let cli = unix_connect(path)
+    t = assert_true(t, "connect", cli > 0)
+    let acc = unix_accept(srv)
+    t = assert_true(t, "accept", acc > 0)
+    t = assert_true(t, "send", unix_send(cli, "ping"))
+    t = assert_eq(t, "recv", unix_recv(acc), "ping")
+    t = assert_true(t, "close cli", unix_close(cli))
+    t = assert_true(t, "close acc", unix_close(acc))
+    t = assert_true(t, "close srv", unix_close(srv))
+    return tally_done(t, "unix_sock")

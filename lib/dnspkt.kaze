@@ -1,0 +1,51 @@
+# lib/dnspkt.kaze -- DNS header + question codec. No resolver.
+
+action dnspkt_encode_query(name: text, qtype: num) -> list:
+    let out = [18, 52, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+    let label = ""
+    let i = 0
+    while i <= len(name) bounded 256:
+        let c = ""
+        if i < len(name):
+            c = ((name)[i] otherwise "")
+        if (i == len(name)) or (c == "."):
+            if len(label) > 63:
+                return []
+            list_push(out, len(label))
+            let k = 0
+            while k < len(label) bounded 64:
+                list_push(out, code(((label)[k] otherwise "")))
+                k += 1
+            label = ""
+        else:
+            label += c
+        i += 1
+    list_push(out, 0)
+    list_push(out, ((qtype >> 8) & 255))
+    list_push(out, (qtype & 255))
+    list_push(out, 0)
+    list_push(out, 1)
+    return out
+
+action dnspkt_decode(pkt: list) -> text:
+    if len(pkt) < 12:
+        return ""
+    let i = 12
+    let name = ""
+    while i < len(pkt) bounded 256:
+        let n = ((pkt)[i] otherwise 0)
+        i += 1
+        if n == 0:
+            return name
+        if n > 63:
+            return ""
+        if len(name) > 0:
+            name += "."
+        let k = 0
+        while k < n bounded 64:
+            if i >= len(pkt):
+                return ""
+            name += character(((pkt)[i] otherwise 0))
+            i += 1
+            k += 1
+    return ""

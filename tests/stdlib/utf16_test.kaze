@@ -1,0 +1,14 @@
+use "./../../lib/utf16.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let be = utf16_encode("Hi", false)
+    t = assert_eq_num(t, "be len", len(be), 4)
+    t = assert_eq_num(t, "H", ((be)[1] otherwise 0), 72)
+    t = assert_eq(t, "round be", utf16_decode(be, false), "Hi")
+    let le = utf16_encode("Hi", true)
+    t = assert_eq_num(t, "i le", ((le)[2] otherwise 0), 105)
+    t = assert_eq(t, "round le", utf16_decode(le, true), "Hi")
+    return tally_done(t, "utf16")

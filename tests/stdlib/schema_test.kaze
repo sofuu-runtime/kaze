@@ -1,0 +1,14 @@
+use "./../../lib/schema.kaze"
+use "./../../lib/json.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let doc = json_parse("{\"name\":\"kaze\",\"n\":1}")
+    let ok = schema_check_json(doc, ["name", "n"], ["str", "num"])
+    t = assert_true(t, "ok", (ok).ok)
+    let bad = schema_check_json(doc, ["missing"], ["str"])
+    t = assert_false(t, "missing", (bad).ok)
+    t = assert_eq(t, "code", (bad).code, "E_SCHEMA_MISSING")
+    return tally_done(t, "schema")

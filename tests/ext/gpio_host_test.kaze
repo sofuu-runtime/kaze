@@ -1,0 +1,18 @@
+use "./../../ext/gpio_host/gpio_host.kaze"
+use "./../../lib/assert.kaze"
+needs log, regs
+
+action main() -> num:
+    let t = tally_new()
+    if gpio_available():
+        t = assert_true(t, "linux gpio", gpio_available())
+    else:
+        let denied = 0
+        try:
+            let ignored = gpio_export(17)
+            t = assert_true(t, "export should fail", ignored)
+        otherwise:
+            denied = 1
+        t = assert_eq_num(t, "unavailable refused", denied, 1)
+        t = assert_false(t, "not available", gpio_available())
+    return tally_done(t, "gpio_host")

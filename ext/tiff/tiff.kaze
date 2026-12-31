@@ -1,0 +1,2 @@
+# ext/tiff/tiff.kaze -- Plan 38 wrapper. C owns tiff_*.
+needs media

@@ -1,0 +1,12 @@
+use "./../../lib/bitset.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let b = bitset_new(8)
+    b = bitset_set(b, 3, true)
+    t = assert_true(t, "get", bitset_get(b, 3))
+    t = assert_false(t, "off", bitset_get(b, 2))
+    t = assert_eq_num(t, "pop", bitset_popcount(b), 1)
+    return tally_done(t, "bitset")

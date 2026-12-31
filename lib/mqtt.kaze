@@ -1,0 +1,67 @@
+# lib/mqtt.kaze -- MQTT 3.1.1 packet codec. No sockets.
+
+action mqttpkt_encode_connect(client_id: text) -> list:
+    let proto = [0, 4, 77, 81, 84, 84, 4, 2, 0, 60]
+    let id = [((len(client_id) >> 8) & 255), (len(client_id) & 255)]
+    let i = 0
+    while i < len(client_id) bounded 256:
+        list_push(id, code(((client_id)[i] otherwise "")))
+        i += 1
+    let payload = (proto + id)
+    let out = [16]
+    out = (out + mqttpkt_len(len(payload)))
+    return (out + payload)
+
+action mqttpkt_encode_publish(topic: text, payload: text) -> list:
+    let body = [((len(topic) >> 8) & 255), (len(topic) & 255)]
+    let i = 0
+    while i < len(topic) bounded 256:
+        list_push(body, code(((topic)[i] otherwise "")))
+        i += 1
+    i = 0
+    while i < len(payload) bounded 65536:
+        list_push(body, code(((payload)[i] otherwise "")))
+        i += 1
+    let out = [48]
+    out = (out + mqttpkt_len(len(body)))
+    return (out + body)
+
+action mqttpkt_len(n: num) -> list:
+    let out = []
+    let v = n
+    let more = 1
+    while more == 1 bounded 4:
+        let b = ((v % 128) otherwise 0)
+        v = mqttpkt_idiv(v, 128)
+        if v > 0:
+            b = (b | 128)
+        else:
+            more = 0
+        list_push(out, b)
+    return out
+
+action mqttpkt_idiv(a: num, b: num) -> num:
+    if b <= 0:
+        return 0
+    let q = 0
+    let r = a
+    while r >= b bounded 1000000:
+        r = (r - b)
+        q += 1
+    return q
+
+action mqttpkt_decode(pkt: list) -> text:
+    if len(pkt) < 2:
+        return ""
+    let kind = (((pkt)[0] otherwise 0) >> 4)
+    if kind == 1:
+        return "connect"
+    if kind == 2:
+        return "connack"
+    if kind == 3:
+        return "publish"
+    if kind == 12:
+        return "pingreq"
+    if kind == 13:
+        return "pingresp"
+    return "other"

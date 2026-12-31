@@ -1,0 +1,30 @@
+use "./../../ext/bzip2/bzip2.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action bytes_of(s: text) -> list:
+    let out = []
+    let i = 0
+    while i < len(s) bounded 100000:
+        list_push(out, byte_at(s, i))
+        i += 1
+    return out
+
+action text_of(bs: list) -> text:
+    let out = ""
+    let i = 0
+    while i < len(bs) bounded 100000:
+        out += character(((bs)[i] otherwise 0))
+        i += 1
+    return out
+
+action main() -> num:
+    let t = tally_new()
+    if bzip2_available():
+        let raw = bytes_of("hello-bzip2-hello-bzip2")
+        let packed = bzip2_compress(raw)
+        t = assert_true(t, "packed", len(packed) > 0)
+        t = assert_eq(t, "roundtrip", text_of(bzip2_decompress(packed, 1024)), "hello-bzip2-hello-bzip2")
+    else:
+        t = assert_false(t, "absent", bzip2_available())
+    return tally_done(t, "bzip2")

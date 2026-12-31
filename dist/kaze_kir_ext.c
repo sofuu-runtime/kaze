@@ -250,7 +250,11 @@ static int kz_kir_ext_dispatch(const char *name, int64_t nargs, KzKirVal *args, 
     if (strcmp(name, "ioq_queue_poll") == 0 && nargs >= 1) { *out = kz_kir_i64(kaze_ioq_poll(kaze_ioq_handle_get((int)kz_kir_as_i64(args[0])))); return 1; }
     if (strcmp(name, "ioq_queue_wait") == 0 && nargs >= 2) { *out = kz_kir_bool(kaze_ioq_wait(kaze_ioq_handle_get((int)kz_kir_as_i64(args[0])), (int)kz_kir_as_i64(args[1]))); return 1; }
     if (strcmp(name, "ioq_queue_ok") == 0 && nargs >= 2) { *out = kz_kir_bool(kaze_ioq_ok(kaze_ioq_handle_get((int)kz_kir_as_i64(args[0])), (int)kz_kir_as_i64(args[1]))); return 1; }
-    if (strcmp(name, "ioq_queue_close") == 0 && nargs >= 1) { *out = kz_kir_bool(kaze_ioq_handle_free((int)kz_kir_as_i64(args[0]))); return 1; }
+    if (strcmp(name, "ioq_queue_close") == 0 && nargs >= 1) {
+        /* handle_free drains, joins, and releases the queue. */
+        *out = kz_kir_bool(kaze_ioq_handle_free((int)kz_kir_as_i64(args[0])));
+        return 1;
+    }
     if (strcmp(name, "ioq_queue_ready") == 0 && nargs >= 1) { *out = kz_kir_i64(kaze_ioq_ready(kaze_ioq_handle_get((int)kz_kir_as_i64(args[0])))); return 1; }
     if (strcmp(name, "ioq_queue_inflight") == 0 && nargs >= 1) { *out = kz_kir_i64(kaze_ioq_inflight(kaze_ioq_handle_get((int)kz_kir_as_i64(args[0])))); return 1; }
     return 0;

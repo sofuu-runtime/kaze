@@ -1,0 +1,12 @@
+use "./../../lib/bigint.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let a = bigint_from_text("12345678901234567890")
+    let b = bigint_from_text("9")
+    t = assert_eq(t, "round", bigint_to_text(a), "12345678901234567890")
+    t = assert_eq(t, "add", bigint_to_text(bigint_add(a, b)), "12345678901234567899")
+    t = assert_eq_num(t, "cmp", bigint_cmp(a, b), 1)
+    return tally_done(t, "bigint")

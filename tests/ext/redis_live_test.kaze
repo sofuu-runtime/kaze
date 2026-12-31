@@ -1,0 +1,17 @@
+use "./../../ext/redis/redis.kaze"
+use "./../../lib/assert.kaze"
+use "./../../lib/env.kaze"
+use "./../../lib/text.kaze"
+needs log, net
+
+action main() -> num:
+    let t = tally_new()
+    let port = text_to_num(env_get("KAZE_REDIS_PORT", "0"))
+    t = assert_true(t, "live port is set", port > 1)
+    let h = redis_connect("127.0.0.1", port, 2000)
+    t = assert_true(t, "connect", h > 0)
+    t = assert_true(t, "ping", redis_ping(h))
+    t = assert_true(t, "set", redis_set(h, "kaze39", "hello"))
+    t = assert_eq(t, "get", redis_get(h, "kaze39"), "hello")
+    t = assert_true(t, "close", redis_close(h))
+    return tally_done(t, "redis_live")

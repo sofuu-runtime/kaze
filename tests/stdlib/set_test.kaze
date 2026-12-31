@@ -1,0 +1,20 @@
+use "./../../lib/set.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let s = set_new()
+    s = set_add(s, "a")
+    s = set_add(s, "b")
+    s = set_add(s, "a")
+    t = assert_eq_num(t, "size", set_size(s), 2)
+    t = assert_true(t, "has a", set_has(s, "a"))
+    t = assert_false(t, "missing", set_has(s, "z"))
+    s = set_delete(s, "a")
+    t = assert_false(t, "deleted", set_has(s, "a"))
+    let u = set_union(["a", "b"], ["b", "c"])
+    t = assert_eq_num(t, "union", set_size(u), 3)
+    let i = set_intersect(["a", "b", "c"], ["b", "c", "d"])
+    t = assert_eq_num(t, "intersect", set_size(i), 2)
+    return tally_done(t, "set")

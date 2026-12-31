@@ -1,0 +1,2 @@
+# ext/kv/kv.kaze -- Plan 37 wrapper. C owns kv_*.
+needs storage

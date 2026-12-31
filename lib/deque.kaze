@@ -1,0 +1,66 @@
+# lib/deque.kaze -- bounded double-ended queue over a list.
+
+record Deque:
+    items: list
+    cap: num
+
+action deque_new(cap: num) -> Deque:
+    let c = cap
+    if c < 0:
+        c = 0
+    return Deque(items: [], cap: c)
+
+action deque_size(d: Deque) -> num:
+    return len((d).items)
+
+action deque_full(d: Deque) -> bool:
+    return len((d).items) >= (d).cap
+
+action deque_push_back(d: Deque, x) -> Deque:
+    if deque_full(d):
+        return d
+    let xs = (d).items
+    list_push(xs, x)
+    return Deque(items: xs, cap: (d).cap)
+
+action deque_push_front(d: Deque, x) -> Deque:
+    if deque_full(d):
+        return d
+    let out = [x]
+    let i = 0
+    while i < len((d).items) bounded 100000:
+        list_push(out, (((d).items)[i] otherwise 0))
+        i += 1
+    return Deque(items: out, cap: (d).cap)
+
+action deque_pop_front(d: Deque) -> Deque:
+    if len((d).items) == 0:
+        return d
+    let out = []
+    let i = 1
+    while i < len((d).items) bounded 100000:
+        list_push(out, (((d).items)[i] otherwise 0))
+        i += 1
+    return Deque(items: out, cap: (d).cap)
+
+action deque_pop_back(d: Deque) -> Deque:
+    if len((d).items) == 0:
+        return d
+    let out = []
+    let i = 0
+    let last = (len((d).items) - 1)
+    while i < last bounded 100000:
+        list_push(out, (((d).items)[i] otherwise 0))
+        i += 1
+    return Deque(items: out, cap: (d).cap)
+
+action deque_peek_front(d: Deque, fallback):
+    if len((d).items) == 0:
+        return fallback
+    return (((d).items)[0] otherwise fallback)
+
+action deque_peek_back(d: Deque, fallback):
+    let n = len((d).items)
+    if n == 0:
+        return fallback
+    return (((d).items)[(n - 1)] otherwise fallback)

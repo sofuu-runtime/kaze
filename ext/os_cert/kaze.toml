@@ -1,0 +1,15 @@
+[package]
+name = "kaze-os-cert"
+version = "0.1.0"
+entry = "os_cert.kaze"
+
+[capabilities]
+allow = ["memory"]
+
+[extensions.os_cert]
+path = "."
+header = "kaze_ext_os_cert.h"
+sources = ["kaze_ext_os_cert.c"]
+system_libs = []
+needs = ["memory"]
+targets = ["native"]

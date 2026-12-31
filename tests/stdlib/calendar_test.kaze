@@ -1,0 +1,13 @@
+use "./../../lib/calendar.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq_num(t, "epoch thu", cal_weekday(1970, 1, 1), 4)
+    t = assert_eq_num(t, "2023-11-14 tue", cal_weekday(2023, 11, 14), 2)
+    t = assert_eq_num(t, "iso week", cal_iso_week(2023, 11, 14), 46)
+    let nxt = cal_add_days(2023, 11, 14, 1)
+    t = assert_eq_num(t, "add day", (nxt).day, 15)
+    t = assert_eq_num(t, "add month", (nxt).month, 11)
+    return tally_done(t, "calendar")

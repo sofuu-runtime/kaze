@@ -1,0 +1,10 @@
+use "./../../lib/html.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq(t, "escape", html_escape("a<b>&c"), "a&lt;b&gt;&amp;c")
+    t = assert_eq(t, "unescape", html_unescape("a&lt;b&gt;&amp;c"), "a<b>&c")
+    t = assert_eq(t, "quote", html_escape("\""), "&quot;")
+    return tally_done(t, "html")

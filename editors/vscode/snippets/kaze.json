@@ -109,5 +109,24 @@
       "$0"
     ],
     "description": "Declare capability families."
+  },
+  "Kaze std import": {
+    "prefix": "usestd",
+    "body": [
+      "use \"std/${1:json}\"",
+      "$0"
+    ],
+    "description": "Import a standard-library module."
+  },
+  "Kaze try otherwise": {
+    "prefix": "try",
+    "body": [
+      "try:",
+      "    ${1:work()}",
+      "otherwise:",
+      "    ${2:log.info(\"failed\")}",
+      "$0"
+    ],
+    "description": "Recover from a recoverable failure."
   }
 }

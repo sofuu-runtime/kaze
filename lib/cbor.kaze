@@ -1,0 +1,98 @@
+# lib/cbor.kaze -- CBOR subset matching lib/msgpack.kaze value kinds.
+
+use "./msgpack.kaze"
+
+action cbor_encode(v: MpVal) -> list:
+    recursion bounded 64
+    if (v).kind == "nil":
+        return [246]
+    if (v).kind == "bool":
+        if (v).num == 0:
+            return [244]
+        return [245]
+    if (v).kind == "int":
+        let n = (v).num
+        if (n >= 0) and (n <= 23):
+            return [n]
+        return [24, (n & 255)]
+    if (v).kind == "str":
+        let out = [96 + len((v).str)]
+        if len((v).str) > 23:
+            out = [120, len((v).str)]
+        let i = 0
+        while i < len((v).str) bounded 100000:
+            list_push(out, code((((v).str)[i] otherwise "")))
+            i += 1
+        return out
+    if (v).kind == "bin":
+        let out = [64 + len((v).bytes)]
+        if len((v).bytes) > 23:
+            out = [88, len((v).bytes)]
+        let i = 0
+        while i < len((v).bytes) bounded 100000:
+            list_push(out, (((v).bytes)[i] otherwise 0))
+            i += 1
+        return out
+    if (v).kind == "arr":
+        let out = [128 + len((v).items)]
+        if len((v).items) > 23:
+            out = [152, len((v).items)]
+        let i = 0
+        while i < len((v).items) bounded 10000:
+            let part = cbor_encode((((v).items)[i] otherwise mp_nil()))
+            let k = 0
+            while k < len(part) bounded 100000:
+                list_push(out, ((part)[k] otherwise 0))
+                k += 1
+            i += 1
+        return out
+    return [246]
+
+action cbor_decode(xs: list) -> MpVal:
+    let parsed = cbor_decode_at(xs, 0)
+    return ((parsed)[0] otherwise mp_nil())
+
+action cbor_decode_at(xs: list, start: num) -> list:
+    recursion bounded 64
+    if start >= len(xs):
+        return [mp_nil(), start]
+    let b = ((xs)[start] otherwise 0)
+    if b == 246:
+        return [mp_nil(), (start + 1)]
+    if b == 244:
+        return [mp_bool(false), (start + 1)]
+    if b == 245:
+        return [mp_bool(true), (start + 1)]
+    if b <= 23:
+        return [mp_int(b), (start + 1)]
+    if (b == 24) and ((start + 1) < len(xs)):
+        return [mp_int(((xs)[(start + 1)] otherwise 0)), (start + 2)]
+    if (b >= 96) and (b <= 119):
+        let n = (b - 96)
+        return [mp_str(mp_text_at(xs, (start + 1), n)), ((start + 1) + n)]
+    if (b >= 64) and (b <= 87):
+        let n = (b - 64)
+        return [mp_bin(cbor_bytes_at(xs, (start + 1), n)), ((start + 1) + n)]
+    if (b >= 128) and (b <= 151):
+        return cbor_decode_arr(xs, (start + 1), (b - 128))
+    return [mp_nil(), (start + 1)]
+
+action cbor_bytes_at(xs: list, start: num, n: num) -> list:
+    let out = []
+    let i = 0
+    while i < n bounded 100000:
+        list_push(out, ((xs)[(start + i)] otherwise 0))
+        i += 1
+    return out
+
+action cbor_decode_arr(xs: list, start: num, n: num) -> list:
+    recursion bounded 64
+    let items = []
+    let pos = start
+    let i = 0
+    while i < n bounded 10000:
+        let parsed = cbor_decode_at(xs, pos)
+        list_push(items, ((parsed)[0] otherwise mp_nil()))
+        pos = ((parsed)[1] otherwise pos)
+        i += 1
+    return [mp_arr(items), pos]

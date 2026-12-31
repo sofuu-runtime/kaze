@@ -13,10 +13,11 @@ text and wire-format modules are used by both missions and ordinary programs.
 
 ### Data, text and wire formats
 
-These modules are self-contained (`needs:` is empty). Each has a suite under
-`tests/stdlib/`; `bash scripts/stdlib-test.sh` runs every suite in that
-directory (thirty today) through the C path. The format-5 bytecode writer
-is a separate surface and is not claimed here.
+These modules are self-contained (`needs:` is empty, except `lib/assert.kaze`
+which needs `log`). Each has a suite under `tests/stdlib/`;
+`bash scripts/stdlib-test.sh` runs every suite in that directory (one hundred
+twenty-two today) on C99, native QBE, and KAZEBC2. The format-5 bytecode
+writer is a separate surface and is not claimed here.
 
 | Module | Provides | Notes |
 | :--- | :--- | :--- |
@@ -30,10 +31,114 @@ is a separate surface and is not claimed here.
 | `lib/mavlink.kaze` | `mavlink2_frame`, `mavlink2_parse` | MAVLink 2.0, unsigned frames |
 | `lib/sha256.kaze` | `sha256`, `sha256_hex`, `sha256_of_bytes` | FIPS 180-4 |
 | `lib/sha512.kaze` | `sha512`, `sha512_hex` | 64-bit words as `[hi, lo]` pairs |
-| `lib/hmac.kaze` | `hmac_sha256`, `hmac_sha256_hex` | RFC 2104, 64-byte block |
-| `lib/ed25519.kaze` | `ed25519_verify`, `ed25519_verify_bytes` | RFC 8032 verification only |
+| `lib/hmac.kaze` | `hmac_sha256`, `hmac_sha256_hex`, `hmac_sha256_bytes` | RFC 2104, 64-byte block; byte form feeds HKDF/PBKDF2 |
+| `lib/ed25519.kaze` | `ed25519_verify`, `ed25519_verify_bytes` | RFC 8032 verification only; signing lives in `ext/crypto` |
 | `lib/regex.kaze` | `regex_full_match`, `regex_search`, `regex_find_all`, `regex_replace`, `regex_group*` | bounded subset with capture groups, extraction & replacement |
 | `lib/http.kaze` | `http_get`, `http_post`, `http_head`, `http_header`, `http_header_map`, `HttpResponse` | C path only; needs `KAZE_HTTP=1` and allowlist |
+| `lib/path.kaze` | `path_join/dirname/basename/ext/stem/normalize/is_abs` | pure string math; no filesystem syscalls |
+| `lib/csv.kaze` | `csv_parse`, `csv_parse_row`, `csv_format_row`, `csv_format` | RFC 4180; bounded rows/cols; unclosed quote is a record |
+| `lib/toml.kaze` | `toml_parse`, `toml_get_str/num/bool/list` | practical subset: tables, inline tables, multiline strings, datetime text, arrays of tables |
+| `lib/uuid.kaze` | `uuid_v4`, `uuid_v7`, `uuid_from_seed`, `uuid_is_valid`, `uuid_parse`, `uuid_format` | `uuid_v4`/`uuid_v7` use `os_random_bytes` and fail closed without a CSPRNG |
+| `lib/datetime.kaze` | `dt_from_unix/to_unix/format_iso/parse_iso/with_offset/parse_iso_offset/format_offset` | UTC Gregorian math on `lib/time.kaze`; offsets are explicit `+HH:MM` / `-HH:MM` |
+| `lib/cli.kaze` | `cli_has_flag`, `cli_flag_text/num`, `cli_subcommand`, `cli_usage` | `--arg` then `AGENT_<PARAM>` |
+| `lib/assert.kaze` | `assert_eq/true/false/near`, `tally_new`, `tally_done` | needs `log`; shared stdlib test tally |
+
+Opt-in native packages live under [`ext/`](../ext/README.md): Plan 36 `kaze-sqlite`, `kaze-compress`, `kaze-media`, optional `kaze-ffmpeg`; the Plan 37 packages (`kv`, `archive`, `watch`, `tls`, `http_server`, `websocket`, `dns`, `unix_sock`, `process`, `signal`, `term`, `user`, `crypto`, `os_cert`, `serial`, `gpio_host`, `font`); and the Plan 38 packages (`tcp`, `udp`, `osinfo`, `flock`, `rlimit`, `syslog`, `netiface`, `disk`, `pty`, `xattr`, `lz4`, `brotli`, `lzma`, `bzip2`, `tiff`, `mqtt`, `redis`). Plan 39 made every stdlib suite run on C99, native QBE, and KAZEBC2, and wired `lib/option.kaze` and `lib/result.kaze` to language tagged sums. They are not part of core `lib/` and never link into `bin/kaze`.
+
+### Plan 37 pure-Kaze modules
+
+| Module | Provides | Notes |
+| :--- | :--- | :--- |
+| `lib/set.kaze` | `set_new/add/has/delete/union/intersect/items/size` | deterministic text keys |
+| `lib/queue.kaze` | `queue_new/push/pop/peek/size/empty` | bounded FIFO |
+| `lib/deque.kaze` | `deque_new/push_front/push_back/pop_front/pop_back/size` | bounded |
+| `lib/sort.kaze` | `sort_nums`, `sort_texts`, `binary_search_num/text`, `unique_texts`, `reverse_list` | stable insertion sort |
+| `lib/iter.kaze` | `iter_map_num`, `iter_filter_num`, `iter_fold_num`, `iter_zip`, `iter_enumerate`, `iter_take`, `iter_drop` | explicit bounds |
+| `lib/cmp.kaze` | `cmp_num`, `cmp_text`, `cmp_bool` | `-1/0/1` |
+| `lib/unicode.kaze` | `unicode_nfc`, `unicode_casefold`, `unicode_grapheme_count`, `unicode_is_letter` | bounded Latin + combining marks; no locale |
+| `lib/fmt.kaze` | `fmt_apply`, `fmt_pad`, `fmt_hex` | `{name}` replacement |
+| `lib/bytes.kaze` | `bytes_from_text`, `bytes_to_text`, `bytes_concat`, `bytes_slice`, `bytes_eq`, `bytes_hex` | NUL-safe byte lists |
+| `lib/jsonl.kaze` | `jsonl_parse`, `jsonl_format` | one JSON value per line |
+| `lib/ini.kaze` | `ini_parse`, `ini_get` | sections, keys, comments |
+| `lib/yaml.kaze` | `yaml_parse`, `yaml_get_str/num/bool` | maps, lists, scalars, comments |
+| `lib/xml.kaze` | `xml_parse`, `xml_text`, `xml_attr` | no DTD; limited entities |
+| `lib/msgpack.kaze` | `msgpack_encode/decode` | nil/bool/int/text/bin/array/map |
+| `lib/cbor.kaze` | `cbor_encode/decode` | same value set as msgpack |
+| `lib/pdf.kaze` | `pdf_extract_text` | uncompressed streams; fail closed if encrypted |
+| `lib/rand.kaze` | `rand_bytes`, `rand_int`, `rand_shuffle` | CSPRNG; fail closed without OS RNG |
+| `lib/hkdf.kaze` | `hkdf_sha256`, `crypto_eq` | RFC 5869; `crypto_eq` wraps `ct_eq` |
+| `lib/pbkdf2.kaze` | `pbkdf2_hmac_sha256` | RFC 8018; iteration cap |
+| `lib/pem.kaze` | `pem_decode`, `pem_encode` | PEM blocks; no TLS |
+| `lib/stats.kaze` | `stats_mean/variance/percentile/histogram` | finite inputs only |
+| `lib/bits.kaze` | `bits_popcount`, `bits_rotl/rotr`, `bits_pack_u16/u32`, `bits_unpack_u16/u32` | pure values |
+| `lib/result.kaze` | `result_ok/err/is_ok/unwrap_or/error` | language `Result` tagged sums |
+| `lib/log.kaze` | `log_info/warn/error/debug`, `log_redact` | structured fields; secret redaction |
+| `lib/testing.kaze` | `testing_temp_dir`, `testing_golden` | on top of `assert` + `fs` |
+| `lib/bench.kaze` | `bench_start/stop/report` | monotonic timers |
+| `lib/schema.kaze` | `schema_check_json` | required keys, types, max depth |
+| `lib/semver.kaze` | `semver_parse/compare/satisfies` | `MAJOR.MINOR.PATCH` |
+| `lib/glob.kaze` | `glob_match` | `*` and `?`; no filesystem walk |
+| `lib/mime.kaze` | `mime_of_ext`, `mime_ext_of` | extension map |
+| `lib/env.kaze` | `env_get`, `env_has` | allowlisted names |
+| `lib/stdio.kaze` | `stdio_read_line`, `stdio_write_err`, `stdio_isatty` | `needs: memory` |
+
+### Plan 38 pure-Kaze modules
+
+| Module | Provides | Notes |
+| :--- | :--- | :--- |
+| `lib/ascii.kaze` | `ascii_is_digit/alpha/alnum/space/upper/lower`, `ascii_to_upper/lower` | byte-oriented; no locale |
+| `lib/base32.kaze` | `base32_encode/decode` | RFC 4648; padding required on decode |
+| `lib/base58.kaze` | `base58_encode/decode` | Bitcoin alphabet; bounded input |
+| `lib/html.kaze` | `html_escape/unescape` | `& < > " '`; no tag soup parser |
+| `lib/qp.kaze` | `qp_encode/decode` | quoted-printable; soft line breaks |
+| `lib/punycode.kaze` | `punycode_encode/decode` | RFC 3492; bounded labels |
+| `lib/utf16.kaze` | `utf16_encode/decode` | UTF-16BE/LE byte lists; surrogate pairs |
+| `lib/template.kaze` | `template_apply` | `{{name}}` replacement |
+| `lib/slug.kaze` | `slugify` | ASCII slug |
+| `lib/wrap.kaze` | `wrap_text` | word wrap at a column |
+| `lib/ansi.kaze` | `ansi_fg/bg/reset/strip` | SGR codes |
+| `lib/table.kaze` | `table_render` | ASCII table |
+| `lib/diff.kaze` | `diff_lines` | unified-style line diff |
+| `lib/edit.kaze` | `edit_distance` | Levenshtein; bounded lengths |
+| `lib/crc32.kaze` | `crc32`, `crc32_hex` | IEEE CRC-32; `"123456789"` is `cbf43926` |
+| `lib/sha1.kaze` | `sha1`, `sha1_hex` | checksum/legacy only |
+| `lib/md5.kaze` | `md5`, `md5_hex` | checksum only; never a password hash |
+| `lib/fnv.kaze` | `fnv1a32`, `fnv1a64` | FNV-1a |
+| `lib/hmac512.kaze` | `hmac_sha512`, `hmac_sha512_hex` | RFC 2104 over SHA-512 |
+| `lib/jwt.kaze` | `jwt_sign_hs256`, `jwt_verify_hs256`, `jwt_payload` | HS256 only |
+| `lib/totp.kaze` | `totp_sha1` | RFC 6238; explicit unix time |
+| `lib/ulid.kaze` | `ulid_make`, `ulid_is_valid` | Crockford Base32; CSPRNG |
+| `lib/httpparse.kaze` | `http_parse_request/response` | no sockets |
+| `lib/cookie.kaze` | `cookie_parse`, `cookie_get`, `cookie_format` | Cookie / Set-Cookie subset |
+| `lib/form.kaze` | `form_parse`, `form_get`, `form_encode` | `application/x-www-form-urlencoded` |
+| `lib/multipart.kaze` | `multipart_parse` | mandatory boundary |
+| `lib/ip.kaze` | `ip_parse_v4/v6`, `ip_in_cidr` | text in, record out |
+| `lib/dnspkt.kaze` | `dnspkt_encode_query`, `dnspkt_decode` | no resolver |
+| `lib/wsframe.kaze` | `wsframe_encode/decode` | RFC 6455 frame codec |
+| `lib/mqtt.kaze` | `mqttpkt_encode_connect/publish`, `mqttpkt_decode` | MQTT 3.1.1 codec; no sockets |
+| `lib/nmea.kaze` | `nmea_parse`, `nmea_checksum_ok` | GGA/RMC |
+| `lib/lru.kaze` | `lru_new/get/put/size` | bounded capacity |
+| `lib/bloom.kaze` | `bloom_new/add/has` | FNV double hash |
+| `lib/counter.kaze` | `counter_new/add/get/items` | text keys |
+| `lib/bag.kaze` | `bag_new/add/count/items` | multiset |
+| `lib/bitset.kaze` | `bitset_new/set/get/popcount` | pure bit list |
+| `lib/graph.kaze` | `graph_new/add_edge/bfs/has_edge` | unweighted |
+| `lib/num.kaze` | `num_gcd/lcm/clamp/parse_int/mod` | integer helpers |
+| `lib/bigint.kaze` | `bigint_from_text/to_text/add/cmp` | base-10000 limbs |
+| `lib/decimal.kaze` | `decimal_parse/format/add` | fixed scale |
+| `lib/geo.kaze` | `geo_haversine_m` | metres |
+| `lib/dotenv.kaze` | `dotenv_parse`, `dotenv_get` | no ambient env dump |
+| `lib/props.kaze` | `props_parse`, `props_get` | Java `.properties` subset |
+| `lib/ignore.kaze` | `ignore_match` | gitignore subset |
+| `lib/calendar.kaze` | `cal_weekday`, `cal_iso_week`, `cal_add_days` | UTC civil math |
+| `lib/cron.kaze` | `cron_parse`, `cron_matches` | five-field |
+| `lib/markdown.kaze` | `md_to_html` | headings, paragraphs, code, links |
+| `lib/rss.kaze` | `rss_parse` | channel + items |
+| `lib/plist.kaze` | `plist_parse` | XML plist subset |
+| `lib/robots.kaze` | `robots_parse`, `robots_allowed` | Allow/Disallow |
+| `lib/email.kaze` | `email_parse` | `local@domain` |
+| `lib/color.kaze` | `color_parse_hex`, `color_format_hex` | `#RRGGBB` |
+| `lib/option.kaze` | `option_some/none/is_some/unwrap_or` | language `Option` tagged sums |
 
 `lib/regex.kaze` evaluates reachable state sets without backtracking. It supports
 literals, `.`, classes (`[a-z]`, `[^...]`), `\d \w \s \D \W \S \n \t \r`, hex
@@ -60,7 +165,7 @@ error status is data (`ok` is true, `status` is 404), not a transport failure.
 
 | Module | Provides | Needs |
 | :--- | :--- | :--- |
-| `lib/fs.kaze` | `read_file`, `write_file`, `append_file`, `exists`, `size_bytes`, `mkdir_p`, `fs_error` | `memory` |
+| `lib/fs.kaze` | `read_file`, `write_file`, `append_file`, `exists`, `size_bytes`, `mkdir_p`, `fs_error`, `list_dir`, `walk`, `stat_kind`, `mtime`, `remove_file`, `rename_path`, `copy_file`, `cwd`, `chdir`, `temp_dir`, `mode`, `chmod`, `symlink`, `readlink`, `temp_file`, `rmdir` | `memory`; walk is bounded and does not follow symlinks |
 | `lib/data.kaze` | `csv_open`, `csv_named_open`, `csv_set_scaler`, `csv_prepare_split`, `tokens_open`, `jsonl_open`, `next_batch`, `batch_x`, `batch_y` | `memory` |
 
 `write_file` stages `<path>.tmp.<pid>` and renames into place; `mkdir_p` is a

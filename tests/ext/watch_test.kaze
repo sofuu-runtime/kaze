@@ -1,0 +1,22 @@
+use "./../../ext/watch/watch.kaze"
+use "./../../lib/assert.kaze"
+use "./../../lib/fs.kaze"
+needs log, memory
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_true(t, "mkdir", mkdir_p("/tmp/kaze_watch_suite"))
+    remove_file("/tmp/kaze_watch_suite/fresh.txt")
+    let h = watch_open("/tmp/kaze_watch_suite")
+    t = assert_true(t, "open", h > 0)
+    t = assert_false(t, "idle", watch_poll(h))
+    t = assert_true(t, "write", write_file("/tmp/kaze_watch_suite/fresh.txt", "x"))
+    let seen = false
+    let tries = 0
+    while tries < 8 bounded 8:
+        if watch_poll(h):
+            seen = true
+        tries += 1
+    t = assert_true(t, "changed", seen)
+    t = assert_true(t, "close", watch_close(h))
+    return tally_done(t, "watch")

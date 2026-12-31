@@ -1,0 +1,69 @@
+# lib/ulid.kaze -- Crockford Base32 ULID. Fail closed without entropy.
+
+action ulid_alphabet() -> text:
+    return "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+action ulid_make(unix_ms: num) -> text:
+    let raw = os_random_bytes(10)
+    if len(raw) != 10:
+        return ""
+    let ts = unix_ms
+    if ts < 0:
+        ts = 0
+    let time_chars = []
+    let i = 0
+    while i < 10 bounded 10:
+        list_push(time_chars, ((ts % 32) otherwise 0))
+        ts = (ts >> 5)
+        i += 1
+    let out = ""
+    let a = ulid_alphabet()
+    i = 9
+    while i >= 0 bounded 10:
+        out += ((a)[((time_chars)[i] otherwise 0)] otherwise "0")
+        i = (i - 1)
+    # 80 bits of entropy -> 16 Crockford characters.
+    let bits = 0
+    let nbits = 0
+    i = 0
+    let produced = 0
+    while i < 10 bounded 10:
+        bits = ((bits << 8) | ((raw)[i] otherwise 0))
+        nbits += 8
+        while nbits >= 5 bounded 8:
+            nbits = (nbits - 5)
+            out += ((a)[((bits >> nbits) & 31)] otherwise "0")
+            produced += 1
+        i += 1
+    while produced < 16 bounded 16:
+        out += "0"
+        produced += 1
+    return out
+
+action ulid_idiv(a: num, b: num) -> num:
+    if b <= 0:
+        return 0
+    let q = 0
+    let r = a
+    while r >= b bounded 10000000:
+        r = (r - b)
+        q += 1
+    return q
+
+action ulid_is_valid(s: text) -> bool:
+    if len(s) != 26:
+        return false
+    let a = ulid_alphabet()
+    let i = 0
+    while i < 26 bounded 26:
+        let c = ((s)[i] otherwise "")
+        let ok = 0
+        let j = 0
+        while j < 32 bounded 32:
+            if ((a)[j] otherwise "") == c:
+                ok = 1
+            j += 1
+        if ok == 0:
+            return false
+        i += 1
+    return true

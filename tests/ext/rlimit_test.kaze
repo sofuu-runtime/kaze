@@ -1,0 +1,10 @@
+use "./../../ext/rlimit/rlimit.kaze"
+use "./../../lib/assert.kaze"
+needs log, memory
+
+action main() -> num:
+    let t = tally_new()
+    let n = rlimit_get("nofile")
+    t = assert_true(t, "nofile", (n > 0) or (n == (0 - 1)))
+    t = assert_eq_num(t, "bad", rlimit_get("nope"), (0 - 1))
+    return tally_done(t, "rlimit")

@@ -1,0 +1,109 @@
+use "./../../ext/media/media.kaze"
+use "./../../lib/assert.kaze"
+# tests/ext/media_test.kaze -- PNG/JPEG/WAV roundtrip and header-bomb refusal.
+needs log, media
+
+action solid(w: num, h: num, c: num) -> list:
+    ensure len(result) == ((w * h) * c)
+    let out = []
+    let i = 0
+    let n = ((w * h) * c)
+    while i < n bounded 1000000:
+        out += [((i * 13) % 256)]
+        i += 1
+    return out
+
+action main() -> num:
+    let t = tally_new()
+    let pix = solid(4, 3, 3)
+    let png = media_png_encode(4, 3, 3, pix)
+    t = assert_true(t, "png encoded", len(png) > 8)
+    let img = media_png_decode(png)
+    t = assert_eq_num(t, "png width", (img).width, 4)
+    t = assert_eq_num(t, "png height", (img).height, 3)
+    let jpg = media_jpeg_encode(4, 3, 3, pix)
+    t = assert_true(t, "jpeg encoded", len(jpg) > 8)
+    let jimg = media_jpeg_decode(jpg)
+    t = assert_eq_num(t, "jpeg width", (jimg).width, 4)
+    t = assert_eq_num(t, "jpeg height", (jimg).height, 3)
+    let pcm = [0, 0, 10, 0, 20, 0, 30, 0]
+    let wav = media_wav_encode(1, 8000, 16, pcm)
+    t = assert_true(t, "wav encoded", len(wav) > 44)
+    let w = media_wav_decode(wav)
+    t = assert_eq_num(t, "wav channels", (w).channels, 1)
+    t = assert_eq_num(t, "wav rate", (w).sample_rate, 8000)
+    t = assert_eq_num(t, "wav bits", (w).bits, 16)
+    let tensor = media_tensor(img)
+    t = assert_eq_num(t, "tensor chw", len(tensor), ((4 * 3) * 4))
+    let small = media_resize(img, 2, 2)
+    t = assert_eq_num(t, "resize width", (small).width, 2)
+    let cropped = media_crop(img, 1, 1, 2, 2)
+    t = assert_eq_num(t, "crop width", (cropped).width, 2)
+    let gray = media_grayscale(img)
+    t = assert_eq_num(t, "gray channels", (gray).channels, 1)
+    let frames = media_wav_frames((w).pcm, 2, 2)
+    t = assert_true(t, "wav frames", len(frames) >= 1)
+    let resampled = media_resample((w).pcm, 8000, 16000)
+    t = assert_true(t, "wav resample", len(resampled) >= len((w).pcm))
+    let bomb = 0
+    try:
+        let ignored = media_png_decode([137, 80, 78, 71, 13, 10, 26, 10])
+        t = assert_eq_num(t, "short png", (ignored).width, 0)
+    otherwise:
+        bomb = 1
+    t = assert_eq_num(t, "truncated png refused", bomb, 1)
+    let jbomb = 0
+    try:
+        let ignoredj = media_jpeg_decode([255, 216, 255, 224])
+        t = assert_eq_num(t, "short jpeg", (ignoredj).width, 0)
+    otherwise:
+        jbomb = 1
+    t = assert_eq_num(t, "truncated jpeg refused", jbomb, 1)
+    let wbomb = 0
+    try:
+        let ignoredw = media_wav_decode([82, 73, 70, 70])
+        t = assert_eq_num(t, "short wav", (ignoredw).channels, 0)
+    otherwise:
+        wbomb = 1
+    t = assert_eq_num(t, "truncated wav refused", wbomb, 1)
+    let pcm8 = [0, 128, 255, 64]
+    let wav8 = media_wav_encode(1, 8000, 8, pcm8)
+    t = assert_true(t, "wav8 encoded", len(wav8) > 44)
+    let w8 = media_wav_decode(wav8)
+    t = assert_eq_num(t, "wav8 bits", (w8).bits, 8)
+    t = assert_eq_num(t, "wav8 pcm0", (((w8).pcm)[0] otherwise (0 - 1)), 0)
+    t = assert_eq_num(t, "wav8 pcm2", (((w8).pcm)[2] otherwise (0 - 1)), 255)
+    let pcm24 = [1, 2, 3, 4, 5, 6]
+    let wav24 = media_wav_encode(1, 8000, 24, pcm24)
+    t = assert_true(t, "wav24 encoded", len(wav24) > 44)
+    let w24 = media_wav_decode(wav24)
+    t = assert_eq_num(t, "wav24 bits", (w24).bits, 24)
+    t = assert_eq_num(t, "wav24 pcm", len((w24).pcm), 6)
+    t = assert_eq_num(t, "wav24 pcm5", (((w24).pcm)[5] otherwise (0 - 1)), 6)
+    # WAVE_FORMAT_EXTENSIBLE PCM, 16-bit mono, two samples.
+    let ext_head = [82, 73, 70, 70, 64, 0, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32, 40, 0, 0, 0, 254, 255, 1, 0]
+    let ext_fmt = [64, 31, 0, 0, 128, 62, 0, 0, 2, 0, 16, 0, 22, 0, 16, 0, 4, 0, 0, 0]
+    let ext_guid = [1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]
+    let ext_data = [100, 97, 116, 97, 4, 0, 0, 0, 10, 0, 20, 0]
+    let we = media_wav_decode((ext_head + ext_fmt + ext_guid + ext_data))
+    t = assert_eq_num(t, "extensible bits", (we).bits, 16)
+    t = assert_eq_num(t, "extensible pcm", len((we).pcm), 4)
+    t = assert_eq_num(t, "extensible sample", (((we).pcm)[0] otherwise (0 - 1)), 10)
+    let huge = [82, 73, 70, 70, 36, 0, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32, 16, 0, 0, 0, 1, 0, 1, 0, 64, 31, 0, 0, 128, 62, 0, 0, 2, 0, 16, 0, 100, 97, 116, 97, 1, 0, 0, 4]
+    let hlim = 0
+    try:
+        let ignoredhugew = media_wav_decode(huge)
+        t = assert_eq_num(t, "huge wav channels", (ignoredhugew).channels, 0)
+    otherwise:
+        hlim = 1
+    t = assert_eq_num(t, "oversized wav data refused", hlim, 1)
+    # 65536x65536 IHDR bomb: signature + IHDR length/type/dims, no pixel payload.
+    let header_bomb = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 1, 0, 0, 0, 1, 0, 0, 8, 2, 0, 0, 0]
+    let hb = 0
+    try:
+        let ignoredh = media_png_decode(header_bomb)
+        t = assert_eq_num(t, "header bomb width", (ignoredh).width, 0)
+    otherwise:
+        hb = 1
+    t = assert_eq_num(t, "65536 header bomb refused", hb, 1)
+    return tally_done(t, "media")

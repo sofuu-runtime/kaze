@@ -1,0 +1,16 @@
+use "./../../lib/bytes.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let b = bytes_from_text("AB")
+    t = assert_eq_num(t, "len", len(b), 2)
+    t = assert_eq_num(t, "A", ((b)[0] otherwise 0), 65)
+    t = assert_eq(t, "hex", bytes_hex(b), "4142")
+    t = assert_eq(t, "round", bytes_to_text(b), "AB")
+    t = assert_true(t, "eq", bytes_eq(b, bytes_from_text("AB")))
+    t = assert_eq_num(t, "slice", len(bytes_slice(b, 1, 1)), 1)
+    t = assert_eq_num(t, "concat", len(bytes_concat(b, b)), 4)
+    t = assert_true(t, "nul", bytes_has_nul([65, 0, 66]))
+    return tally_done(t, "bytes")

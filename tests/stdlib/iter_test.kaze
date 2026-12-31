@@ -1,0 +1,14 @@
+use "./../../lib/iter.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq_num(t, "take", len(iter_take([1, 2, 3, 4], 2)), 2)
+    t = assert_eq_num(t, "drop", len(iter_drop([1, 2, 3, 4], 2)), 2)
+    t = assert_eq_num(t, "fold", iter_fold_num([1, 2, 3], 0), 6)
+    t = assert_eq_num(t, "zip", len(iter_zip([1, 2], [3])), 1)
+    t = assert_eq_num(t, "enum", len(iter_enumerate(["a", "b"])), 2)
+    t = assert_eq_num(t, "filter", len(iter_filter_positive([1, (0 - 1), 2])), 2)
+    t = assert_eq_num(t, "map", ((iter_map_double([2]))[0] otherwise 0), 4)
+    return tally_done(t, "iter")

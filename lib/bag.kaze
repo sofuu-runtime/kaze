@@ -1,0 +1,15 @@
+# lib/bag.kaze -- multiset over text keys.
+
+use "./counter.kaze"
+
+action bag_new() -> list:
+    return counter_new()
+
+action bag_add(b: list, key: text) -> list:
+    return counter_add(b, key, 1)
+
+action bag_count(b: list, key: text) -> num:
+    return counter_get(b, key)
+
+action bag_items(b: list) -> list:
+    return counter_items(b)

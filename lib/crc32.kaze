@@ -1,0 +1,30 @@
+# lib/crc32.kaze -- IEEE CRC-32. "123456789" is cbf43926.
+
+action crc32(t: text) -> num:
+    let crc = 4294967295
+    let i = 0
+    while i < len(t) bounded 1000000:
+        crc = (crc ^ code(((t)[i] otherwise "")))
+        let b = 0
+        while b < 8 bounded 8:
+            if (crc & 1) == 1:
+                crc = ((crc >> 1) ^ 3988292384)
+            else:
+                crc = (crc >> 1)
+            b += 1
+        i += 1
+    return ((crc ^ 4294967295) & 4294967295)
+
+action crc32_hex_digit(n: num) -> text:
+    if n < 10:
+        return character((48 + n))
+    return character((87 + n))
+
+action crc32_hex(t: text) -> text:
+    let v = crc32(t)
+    let out = ""
+    let i = 28
+    while i >= 0 bounded 8:
+        out += crc32_hex_digit(((v >> i) & 15))
+        i = (i - 4)
+    return out

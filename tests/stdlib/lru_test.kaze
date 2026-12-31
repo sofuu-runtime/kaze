@@ -1,0 +1,15 @@
+use "./../../lib/lru.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let c = lru_new(2)
+    c = lru_put(c, "a", "1")
+    c = lru_put(c, "b", "2")
+    c = lru_put(c, "c", "3")
+    t = assert_eq(t, "gone", lru_get(c, "a"), "")
+    t = assert_eq(t, "b", lru_get(c, "b"), "2")
+    t = assert_eq(t, "c", lru_get(c, "c"), "3")
+    t = assert_eq_num(t, "size", lru_size(c), 2)
+    return tally_done(t, "lru")

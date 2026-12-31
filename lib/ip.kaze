@@ -1,0 +1,116 @@
+# lib/ip.kaze -- IPv4/IPv6 parse and CIDR membership. No DNS.
+
+record IpAddr:
+    ok: bool
+    family: num
+    text: text
+    a: num
+    b: num
+    c: num
+    d: num
+
+action ip_fail() -> IpAddr:
+    return IpAddr(ok: false, family: 0, text: "", a: 0, b: 0, c: 0, d: 0)
+
+action ip_parse_v4(s: text) -> IpAddr:
+    let parts = [0, 0, 0, 0]
+    let idx = 0
+    let cur = 0
+    let digits = 0
+    let i = 0
+    while i <= len(s) bounded 32:
+        let c = ""
+        if i < len(s):
+            c = ((s)[i] otherwise "")
+        if (i == len(s)) or (c == "."):
+            if (digits == 0) or (cur > 255) or (idx > 3):
+                return ip_fail()
+            parts = ip_set(parts, idx, cur)
+            idx += 1
+            cur = 0
+            digits = 0
+        else:
+            let n = code(c)
+            if (n < 48) or (n > 57):
+                return ip_fail()
+            cur = ((cur * 10) + (n - 48))
+            digits += 1
+        i += 1
+    if idx != 4:
+        return ip_fail()
+    return IpAddr(ok: true, family: 4, text: s, a: ((parts)[0] otherwise 0), b: ((parts)[1] otherwise 0), c: ((parts)[2] otherwise 0), d: ((parts)[3] otherwise 0))
+
+action ip_set(xs: list, i: num, v: num) -> list:
+    let out = []
+    let k = 0
+    while k < len(xs) bounded 8:
+        if k == i:
+            list_push(out, v)
+        else:
+            list_push(out, ((xs)[k] otherwise 0))
+        k += 1
+    return out
+
+action ip_parse_v6(s: text) -> IpAddr:
+    if len(s) < 2:
+        return ip_fail()
+    let i = 0
+    let colons = 0
+    while i < len(s) bounded 64:
+        let c = ((s)[i] otherwise "")
+        let n = code(c)
+        if c == ":":
+            colons += 1
+        elif ((n >= 48) and (n <= 57)) or ((n >= 97) and (n <= 102)) or ((n >= 65) and (n <= 70)):
+            colons = colons
+        else:
+            return ip_fail()
+        i += 1
+    if colons < 2:
+        return ip_fail()
+    return IpAddr(ok: true, family: 6, text: s, a: 0, b: 0, c: 0, d: 0)
+
+action ip_v4_num(ip: IpAddr) -> num:
+    return ((((((ip).a * 16777216) + ((ip).b * 65536)) + ((ip).c * 256)) + (ip).d))
+
+action ip_in_cidr(addr: text, cidr: text) -> bool:
+    let slash = (0 - 1)
+    let i = 0
+    while i < len(cidr) bounded 64:
+        if ((cidr)[i] otherwise "") == "/":
+            slash = i
+        i += 1
+    if slash < 0:
+        return false
+    let net = ""
+    i = 0
+    while i < slash bounded 64:
+        net += ((cidr)[i] otherwise "")
+        i += 1
+    let bits_txt = ""
+    i = (slash + 1)
+    while i < len(cidr) bounded 8:
+        bits_txt += ((cidr)[i] otherwise "")
+        i += 1
+    let bits = 0
+    i = 0
+    while i < len(bits_txt) bounded 4:
+        let n = code(((bits_txt)[i] otherwise ""))
+        if (n < 48) or (n > 57):
+            return false
+        bits = ((bits * 10) + (n - 48))
+        i += 1
+    if (bits < 0) or (bits > 32):
+        return false
+    let a = ip_parse_v4(addr)
+    let naddr = ip_parse_v4(net)
+    if ((a).ok == false) or ((naddr).ok == false):
+        return false
+    let mask = 0
+    if bits == 0:
+        mask = 0
+    else:
+        mask = (4294967295 ^ ((1 << (32 - bits)) - 1))
+        if bits == 32:
+            mask = 4294967295
+    return ((ip_v4_num(a) & mask) == (ip_v4_num(naddr) & mask))

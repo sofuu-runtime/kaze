@@ -1,0 +1,13 @@
+# lib/option.kaze -- helpers over language-level Option.
+
+action option_some(value: text):
+    return Option_Some(value)
+
+action option_none():
+    return Option_None()
+
+action option_is_some(o) -> bool:
+    return is_some(o)
+
+action option_unwrap_or(o, fallback: text) -> text:
+    return unwrap_or(o, fallback)

@@ -1,0 +1,15 @@
+[package]
+name = "kaze-osinfo"
+version = "0.1.0"
+entry = "osinfo.kaze"
+
+[capabilities]
+allow = ["memory"]
+
+[extensions.osinfo]
+path = "."
+header = "kaze_ext_osinfo.h"
+sources = ["kaze_ext_osinfo.c"]
+system_libs = []
+needs = ["memory"]
+targets = ["native"]

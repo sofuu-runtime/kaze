@@ -1,0 +1,31 @@
+# lib/calendar.kaze -- UTC civil weekday, ISO week, and day arithmetic.
+
+use "./datetime.kaze"
+use "./time.kaze"
+
+action cal_weekday(year: num, month: num, day: num) -> num:
+    let days = dt_days_from_civil(year, month, day)
+    let wd = (((days + 4) % 7) otherwise 0)
+    if wd < 0:
+        wd = (wd + 7)
+    return wd
+
+action cal_iso_weekday(year: num, month: num, day: num) -> num:
+    let wd = cal_weekday(year, month, day)
+    if wd == 0:
+        return 7
+    return wd
+
+action cal_iso_week(year: num, month: num, day: num) -> num:
+    let days = dt_days_from_civil(year, month, day)
+    let iso = cal_iso_weekday(year, month, day)
+    let thu = (days + (4 - iso))
+    let civil = time_civil_from_days(thu)
+    let ty = ((civil)[0] otherwise year)
+    let jan1 = dt_days_from_civil(ty, 1, 1)
+    return (time_idiv((thu - jan1), 7) + 1)
+
+action cal_add_days(year: num, month: num, day: num, n: num) -> Dt:
+    let days = (dt_days_from_civil(year, month, day) + n)
+    let civil = time_civil_from_days(days)
+    return Dt(year: ((civil)[0] otherwise year), month: ((civil)[1] otherwise month), day: ((civil)[2] otherwise day), hour: 0, minute: 0, second: 0)

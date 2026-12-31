@@ -1,0 +1,14 @@
+use "./../../ext/serial/serial.kaze"
+use "./../../lib/assert.kaze"
+needs log, memory
+
+action main() -> num:
+    let t = tally_new()
+    let failed = 0
+    try:
+        let ignored = serial_open("/no/such/kaze-serial", 9600)
+        t = assert_true(t, "missing device should fail", ignored > 0)
+    otherwise:
+        failed = 1
+    t = assert_eq_num(t, "missing device refused", failed, 1)
+    return tally_done(t, "serial")

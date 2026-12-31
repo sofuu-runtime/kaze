@@ -1,0 +1,14 @@
+use "./../../ext/tiff/tiff.kaze"
+use "./../../lib/assert.kaze"
+needs log, media
+
+action main() -> num:
+    let t = tally_new()
+    if tiff_available():
+        let path = "/tmp/kaze_tiff_test.tif"
+        t = assert_true(t, "write", tiff_write_gray(path, 8, 4))
+        t = assert_eq_num(t, "w", tiff_width(path), 8)
+        t = assert_eq_num(t, "h", tiff_height(path), 4)
+    else:
+        t = assert_false(t, "absent", tiff_available())
+    return tally_done(t, "tiff")

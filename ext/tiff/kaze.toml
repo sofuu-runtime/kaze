@@ -1,0 +1,15 @@
+[package]
+name = "kaze-tiff"
+version = "0.1.0"
+entry = "tiff.kaze"
+
+[capabilities]
+allow = ["media"]
+
+[extensions.tiff]
+path = "."
+header = "kaze_ext_tiff.h"
+sources = ["kaze_ext_tiff.c"]
+system_libs = ["tiff"]
+needs = ["media"]
+targets = ["native"]

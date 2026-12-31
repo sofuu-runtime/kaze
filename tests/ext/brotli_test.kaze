@@ -1,0 +1,30 @@
+use "./../../ext/brotli/brotli.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action bytes_of(s: text) -> list:
+    let out = []
+    let i = 0
+    while i < len(s) bounded 100000:
+        list_push(out, byte_at(s, i))
+        i += 1
+    return out
+
+action text_of(bs: list) -> text:
+    let out = ""
+    let i = 0
+    while i < len(bs) bounded 100000:
+        out += character(((bs)[i] otherwise 0))
+        i += 1
+    return out
+
+action main() -> num:
+    let t = tally_new()
+    if brotli_available():
+        let raw = bytes_of("hello-brotli-hello-brotli")
+        let packed = brotli_compress(raw)
+        t = assert_true(t, "packed", len(packed) > 0)
+        t = assert_eq(t, "roundtrip", text_of(brotli_decompress(packed, 1024)), "hello-brotli-hello-brotli")
+    else:
+        t = assert_false(t, "absent", brotli_available())
+    return tally_done(t, "brotli")

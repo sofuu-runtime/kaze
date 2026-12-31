@@ -1,0 +1,10 @@
+use "./../../ext/os_cert/os_cert.kaze"
+use "./../../lib/assert.kaze"
+needs log, memory
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_true(t, "available", cert_available())
+    t = assert_true(t, "path", len(cert_bundle_path()) > 0)
+    t = assert_true(t, "count", cert_count_pem() > 0)
+    return tally_done(t, "os_cert")

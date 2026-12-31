@@ -1,0 +1,55 @@
+# lib/html.kaze -- escape and unescape the five XML entities.
+
+action html_escape(t: text) -> text:
+    let out = ""
+    let i = 0
+    while i < len(t) bounded 1000000:
+        let c = ((t)[i] otherwise "")
+        if c == "&":
+            out += "&amp;"
+        elif c == "<":
+            out += "&lt;"
+        elif c == ">":
+            out += "&gt;"
+        elif c == "\"":
+            out += "&quot;"
+        elif c == "'":
+            out += "&apos;"
+        else:
+            out += c
+        i += 1
+    return out
+
+action html_unescape(t: text) -> text:
+    let out = ""
+    let i = 0
+    while i < len(t) bounded 1000000:
+        if html_starts(t, i, "&amp;"):
+            out += "&"
+            i += 5
+        elif html_starts(t, i, "&lt;"):
+            out += "<"
+            i += 4
+        elif html_starts(t, i, "&gt;"):
+            out += ">"
+            i += 4
+        elif html_starts(t, i, "&quot;"):
+            out += "\""
+            i += 6
+        elif html_starts(t, i, "&apos;"):
+            out += "'"
+            i += 6
+        else:
+            out += ((t)[i] otherwise "")
+            i += 1
+    return out
+
+action html_starts(t: text, i: num, tok: text) -> bool:
+    if (i + len(tok)) > len(t):
+        return false
+    let k = 0
+    while k < len(tok) bounded 16:
+        if ((t)[(i + k)] otherwise "") != ((tok)[k] otherwise ""):
+            return false
+        k += 1
+    return true

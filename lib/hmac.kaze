@@ -47,3 +47,16 @@ action hmac_sha256(key, message) -> list:
 # HMAC-SHA-256 of message under key, as 64 lowercase hex characters.
 action hmac_sha256_hex(key, message) -> text:
     return sha256_hex_of_bytes(hmac_sha256(key, message))
+
+# HMAC-SHA-256 over byte lists. HKDF and PBKDF2 need this because their
+# keys and messages are arbitrary bytes, including 0.
+action hmac_key_block_bytes(key: list) -> list:
+    if len(key) > 64:
+        return sha256_of_bytes(key)
+    return key
+
+action hmac_sha256_bytes(key: list, message: list) -> list:
+    let block = hmac_key_block_bytes(key)
+    let inner = (hmac_pad_block(block, 54) + message)
+    let digest = sha256_of_bytes(inner)
+    return sha256_of_bytes((hmac_pad_block(block, 92) + digest))

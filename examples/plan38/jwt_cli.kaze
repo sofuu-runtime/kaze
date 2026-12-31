@@ -1,0 +1,14 @@
+# examples/plan38/jwt_cli.kaze -- sign and verify an HS256 JWT.
+use "std/jwt"
+needs log
+
+action main() -> num:
+    let tok = jwt_sign_hs256("{\"sub\":\"kaze\"}", "plan38-key")
+    if len(tok) == 0:
+        log.error("sign failed")
+        return 1
+    if jwt_verify_hs256(tok, "plan38-key") == false:
+        log.error("verify failed")
+        return 1
+    log.info(jwt_payload(tok))
+    return 0

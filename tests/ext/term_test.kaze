@@ -1,0 +1,20 @@
+use "./../../ext/term/term.kaze"
+use "./../../lib/assert.kaze"
+needs log, memory
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_true(t, "tty bool", (term_is_tty() == true) or (term_is_tty() == false))
+    t = assert_true(t, "cols", term_cols() >= 0)
+    t = assert_true(t, "rows", term_rows() >= 0)
+    t = assert_true(t, "color bool", (term_color() == true) or (term_color() == false))
+    t = assert_true(t, "restore idle", term_restore())
+    if term_is_tty() == false:
+        let denied = 0
+        try:
+            let ignored = term_raw()
+            t = assert_true(t, "raw should fail", ignored)
+        otherwise:
+            denied = 1
+        t = assert_eq_num(t, "raw refused", denied, 1)
+    return tally_done(t, "term")

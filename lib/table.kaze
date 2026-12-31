@@ -1,0 +1,49 @@
+# lib/table.kaze -- ASCII table from rows of text cells.
+
+action table_render(rows: list) -> text:
+    if len(rows) == 0:
+        return ""
+    let cols = 0
+    let i = 0
+    while i < len(rows) bounded 1024:
+        let row = ((rows)[i] otherwise [])
+        if len(row) > cols:
+            cols = len(row)
+        i += 1
+    let widths = []
+    let c = 0
+    while c < cols bounded 64:
+        let w = 0
+        i = 0
+        while i < len(rows) bounded 1024:
+            let row = ((rows)[i] otherwise [])
+            let cell = ""
+            if c < len(row):
+                cell = ((row)[c] otherwise "")
+            if len(cell) > w:
+                w = len(cell)
+            i += 1
+        list_push(widths, w)
+        c += 1
+    let out = ""
+    i = 0
+    while i < len(rows) bounded 1024:
+        let row = ((rows)[i] otherwise [])
+        c = 0
+        while c < cols bounded 64:
+            let cell = ""
+            if c < len(row):
+                cell = ((row)[c] otherwise "")
+            if c > 0:
+                out += " | "
+            out += cell
+            let pad = (((widths)[c] otherwise 0) - len(cell))
+            let p = 0
+            while p < pad bounded 256:
+                out += " "
+                p += 1
+            c += 1
+        if i + 1 < len(rows):
+            out += "\n"
+        i += 1
+    return out

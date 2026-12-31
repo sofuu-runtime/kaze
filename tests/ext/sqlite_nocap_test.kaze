@@ -1,0 +1,7 @@
+# tests/ext/sqlite_nocap_test.kaze -- missing needs: storage must fail closed.
+needs log
+
+action main() -> num:
+    let db = sqlite_open_memory()
+    log.info("should-not-run")
+    return db

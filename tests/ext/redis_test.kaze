@@ -1,0 +1,14 @@
+use "./../../ext/redis/redis.kaze"
+use "./../../lib/assert.kaze"
+needs log, net
+
+action main() -> num:
+    let t = tally_new()
+    let failed = 0
+    try:
+        let ignored = redis_connect("127.0.0.1", 1, 200)
+        t = assert_true(t, "missing server should fail", ignored > 0)
+    otherwise:
+        failed = 1
+    t = assert_eq_num(t, "missing server refused", failed, 1)
+    return tally_done(t, "redis")

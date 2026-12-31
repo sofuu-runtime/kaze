@@ -1,0 +1,12 @@
+# lib/stdio.kaze -- stdin, stderr, and tty checks. Needs memory.
+
+needs memory
+
+action stdio_read_line() -> text:
+    return stdin_read_line()
+
+action stdio_write_err(msg: text) -> bool:
+    return stderr_write(msg)
+
+action stdio_isatty() -> bool:
+    return stdio_is_tty()

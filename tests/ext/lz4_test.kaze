@@ -1,0 +1,37 @@
+use "./../../ext/lz4/lz4.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action bytes_of(s: text) -> list:
+    let out = []
+    let i = 0
+    while i < len(s) bounded 100000:
+        list_push(out, byte_at(s, i))
+        i += 1
+    return out
+
+action text_of(bs: list) -> text:
+    let out = ""
+    let i = 0
+    while i < len(bs) bounded 100000:
+        out += character(((bs)[i] otherwise 0))
+        i += 1
+    return out
+
+action main() -> num:
+    let t = tally_new()
+    if lz4_available():
+        let raw = bytes_of("hello-lz4-hello-lz4")
+        let packed = lz4_compress(raw)
+        t = assert_true(t, "packed", len(packed) > 0)
+        t = assert_eq(t, "roundtrip", text_of(lz4_decompress(packed, 1024)), "hello-lz4-hello-lz4")
+        let failed = 0
+        try:
+            let ignored = lz4_decompress(packed, 1)
+            t = assert_true(t, "limit should fail", len(ignored) > 0)
+        otherwise:
+            failed = 1
+        t = assert_eq_num(t, "limit", failed, 1)
+    else:
+        t = assert_false(t, "absent", lz4_available())
+    return tally_done(t, "lz4")

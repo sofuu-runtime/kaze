@@ -1,0 +1,33 @@
+# lib/jsonl.kaze -- JSON Lines: one JSON value per line.
+
+use "./json.kaze"
+use "./text.kaze"
+
+record JsonlDoc:
+    ok: bool
+    code: text
+    items: list
+
+action jsonl_parse(src: text) -> JsonlDoc:
+    let lines = text_split(src, "\n")
+    let items = []
+    let i = 0
+    while i < len(lines) bounded 100000:
+        let line = text_trim(((lines)[i] otherwise ""))
+        if line != "":
+            let doc = json_parse(line)
+            if (doc).ok == false:
+                return JsonlDoc(ok: false, code: "E_JSONL_PARSE", items: items)
+            list_push(items, (doc).val)
+        i += 1
+    return JsonlDoc(ok: true, code: "", items: items)
+
+action jsonl_format(items: list) -> text:
+    let out = ""
+    let i = 0
+    while i < len(items) bounded 100000:
+        if i > 0:
+            out += "\n"
+        out += json_stringify(((items)[i] otherwise json_null()))
+        i += 1
+    return out

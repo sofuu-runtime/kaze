@@ -1,0 +1,15 @@
+[package]
+name = "kaze-serial"
+version = "0.1.0"
+entry = "serial.kaze"
+
+[capabilities]
+allow = ["memory"]
+
+[extensions.serial]
+path = "."
+header = "kaze_ext_serial.h"
+sources = ["kaze_ext_serial.c"]
+system_libs = []
+needs = ["memory"]
+targets = ["native"]

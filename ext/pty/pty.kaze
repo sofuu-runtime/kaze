@@ -1,0 +1,2 @@
+# ext/pty/pty.kaze -- Plan 38 wrapper. C owns pty_*.
+needs memory

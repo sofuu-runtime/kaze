@@ -1,0 +1,122 @@
+# lib/robots.kaze -- User-agent / Allow / Disallow. First matching agent group.
+
+record Robots:
+    agents: list
+    kinds: list
+    paths: list
+
+action robots_parse(src: text) -> Robots:
+    let agents = []
+    let kinds = []
+    let paths = []
+    let agent = "*"
+    let line = ""
+    let i = 0
+    while i <= len(src) bounded 100000:
+        let c = ""
+        if i < len(src):
+            c = ((src)[i] otherwise "")
+        if (i == len(src)) or (c == "\n"):
+            let trimmed = robots_trim(line)
+            if (len(trimmed) > 0) and (((trimmed)[0] otherwise "") != "#"):
+                let key = robots_key(trimmed)
+                let val = robots_val(trimmed)
+                if key == "user-agent":
+                    agent = robots_lower(val)
+                elif key == "allow":
+                    list_push(agents, agent)
+                    list_push(kinds, "allow")
+                    list_push(paths, val)
+                elif key == "disallow":
+                    list_push(agents, agent)
+                    list_push(kinds, "disallow")
+                    list_push(paths, val)
+            line = ""
+        else:
+            line += c
+        i += 1
+    return Robots(agents: agents, kinds: kinds, paths: paths)
+
+action robots_allowed(r: Robots, agent: text, path: text) -> bool:
+    let want = robots_lower(agent)
+    let i = 0
+    let hit = 0
+    let allowed = 1
+    while i < len((r).agents) bounded 1024:
+        let a = (((r).agents)[i] otherwise "")
+        if (a == "*") or (a == want):
+            let p = (((r).paths)[i] otherwise "")
+            if (len(p) == 0) or robots_prefix(path, p):
+                hit = 1
+                if (((r).kinds)[i] otherwise "") == "allow":
+                    allowed = 1
+                else:
+                    if len(p) == 0:
+                        allowed = 1
+                    else:
+                        allowed = 0
+        i += 1
+    if hit == 0:
+        return true
+    return allowed == 1
+
+action robots_trim(t: text) -> text:
+    let i = 0
+    while (i < len(t)) and ((((t)[i] otherwise "") == " ") or (((t)[i] otherwise "") == "\r") or (((t)[i] otherwise "") == "\t")) bounded 4096:
+        i += 1
+    let j = (len(t) - 1)
+    while (j >= i) and ((((t)[j] otherwise "") == " ") or (((t)[j] otherwise "") == "\r") or (((t)[j] otherwise "") == "\t")) bounded 4096:
+        j = (j - 1)
+    let out = ""
+    while i <= j bounded 4096:
+        out += ((t)[i] otherwise "")
+        i += 1
+    return out
+
+action robots_key(t: text) -> text:
+    let out = ""
+    let i = 0
+    while (i < len(t)) and (((t)[i] otherwise "") != ":") bounded 64:
+        out += robots_lower_ch(((t)[i] otherwise ""))
+        i += 1
+    return robots_trim(out)
+
+action robots_val(t: text) -> text:
+    let i = 0
+    while (i < len(t)) and (((t)[i] otherwise "") != ":") bounded 64:
+        i += 1
+    if i < len(t):
+        i += 1
+    return robots_trim(robots_slice(t, i, len(t)))
+
+action robots_slice(t: text, start: num, stop: num) -> text:
+    let out = ""
+    let i = start
+    while (i < stop) and (i < len(t)) bounded 4096:
+        out += ((t)[i] otherwise "")
+        i += 1
+    return out
+
+action robots_lower(t: text) -> text:
+    let out = ""
+    let i = 0
+    while i < len(t) bounded 256:
+        out += robots_lower_ch(((t)[i] otherwise ""))
+        i += 1
+    return out
+
+action robots_lower_ch(c: text) -> text:
+    let n = code(c)
+    if (n >= 65) and (n <= 90):
+        return character((n + 32))
+    return c
+
+action robots_prefix(path: text, prefix: text) -> bool:
+    if len(prefix) > len(path):
+        return false
+    let i = 0
+    while i < len(prefix) bounded 4096:
+        if ((path)[i] otherwise "") != ((prefix)[i] otherwise ""):
+            return false
+        i += 1
+    return true

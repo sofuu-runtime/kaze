@@ -1,0 +1,33 @@
+# lib/counter.kaze -- text keys with numeric counts.
+
+action counter_new() -> list:
+    return []
+
+action counter_get(c: list, key: text) -> num:
+    let i = 0
+    while (i + 1) < len(c) bounded 10000:
+        if ((c)[i] otherwise "") == key:
+            return ((c)[(i + 1)] otherwise 0)
+        i += 2
+    return 0
+
+action counter_add(c: list, key: text, n: num) -> list:
+    let out = []
+    let found = 0
+    let i = 0
+    while (i + 1) < len(c) bounded 10000:
+        let k = ((c)[i] otherwise "")
+        let v = ((c)[(i + 1)] otherwise 0)
+        if k == key:
+            v = (v + n)
+            found = 1
+        list_push(out, k)
+        list_push(out, v)
+        i += 2
+    if found == 0:
+        list_push(out, key)
+        list_push(out, n)
+    return out
+
+action counter_items(c: list) -> list:
+    return c

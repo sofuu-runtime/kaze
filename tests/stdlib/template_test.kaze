@@ -1,0 +1,10 @@
+use "./../../lib/template.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq(t, "one", template_apply("hi {{name}}", ["name", "kaze"]), "hi kaze")
+    t = assert_eq(t, "miss", template_apply("{{x}}", ["y", "1"]), "")
+    t = assert_eq(t, "plain", template_apply("abc", []), "abc")
+    return tally_done(t, "template")

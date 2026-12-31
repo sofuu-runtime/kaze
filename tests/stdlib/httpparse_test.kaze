@@ -1,0 +1,13 @@
+use "./../../lib/httpparse.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let req = http_parse_request("GET /notes HTTP/1.1\r\nHost: local\r\n\r\n")
+    t = assert_true(t, "ok", (req).ok)
+    t = assert_eq(t, "start", (req).start, "GET /notes HTTP/1.1")
+    t = assert_eq(t, "host", http_header_value(req, "host"), "local")
+    let bad = http_parse_request("GET /")
+    t = assert_false(t, "truncated", (bad).ok)
+    return tally_done(t, "httpparse")

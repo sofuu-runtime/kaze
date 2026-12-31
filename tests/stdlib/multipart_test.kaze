@@ -1,0 +1,12 @@
+use "./../../lib/multipart.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let body = "--xyz\r\nhello\r\n--xyz\r\nworld\r\n--xyz--"
+    let parts = multipart_parse(body, "xyz")
+    t = assert_eq_num(t, "count", len(parts), 2)
+    t = assert_true(t, "first", multipart_at(((parts)[0] otherwise ""), 0, "hello"))
+    t = assert_eq_num(t, "no boundary", len(multipart_parse(body, "")), 0)
+    return tally_done(t, "multipart")

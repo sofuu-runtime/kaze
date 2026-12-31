@@ -1,0 +1,42 @@
+# lib/ini.kaze -- small INI reader: [sections], key=value, # and ; comments.
+
+use "./text.kaze"
+
+record IniDoc:
+    ok: bool
+    keys: list
+    vals: list
+
+action ini_parse(src: text) -> IniDoc:
+    let keys = []
+    let vals = []
+    let section = ""
+    let lines = text_split(src, "\n")
+    let i = 0
+    while i < len(lines) bounded 100000:
+        let line = text_trim(((lines)[i] otherwise ""))
+        if (line != "") and (text_starts_with(line, "#") == 0) and (text_starts_with(line, ";") == 0):
+            if text_starts_with(line, "[") == 1:
+                if text_ends_with(line, "]") == 0:
+                    return IniDoc(ok: false, keys: keys, vals: vals)
+                section = text_slice(line, 1, (len(line) - 2))
+            else:
+                let eq = text_index_of(line, "=")
+                if eq < 0:
+                    return IniDoc(ok: false, keys: keys, vals: vals)
+                let k = text_trim(text_slice(line, 0, eq))
+                let v = text_trim(text_slice(line, (eq + 1), (len(line) - eq - 1)))
+                if section != "":
+                    k = ((section + ".") + k)
+                list_push(keys, k)
+                list_push(vals, v)
+        i += 1
+    return IniDoc(ok: true, keys: keys, vals: vals)
+
+action ini_get(doc: IniDoc, key: text, fallback: text) -> text:
+    let i = 0
+    while i < len((doc).keys) bounded 100000:
+        if (((doc).keys)[i] otherwise "") == key:
+            return (((doc).vals)[i] otherwise fallback)
+        i += 1
+    return fallback

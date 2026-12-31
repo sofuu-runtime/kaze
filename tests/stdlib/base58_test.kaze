@@ -1,0 +1,10 @@
+use "./../../lib/base58.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq(t, "hello", base58_encode("hello"), "Cn8eVZg")
+    t = assert_eq(t, "decode", base58_decode("Cn8eVZg"), "hello")
+    t = assert_eq(t, "bad", base58_decode("0OIl"), "")
+    return tally_done(t, "base58")

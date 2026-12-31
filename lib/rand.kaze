@@ -1,0 +1,50 @@
+# lib/rand.kaze -- CSPRNG helpers. Fail closed without OS entropy.
+
+action rand_bytes(n: num) -> list:
+    let want = n
+    if want < 0:
+        want = 0
+    if want > 256:
+        want = 256
+    let raw = os_random_bytes(want)
+    if len(raw) != want:
+        return []
+    return raw
+
+action rand_int(lo: num, hi: num) -> num:
+    if hi < lo:
+        return lo
+    let span = ((hi - lo) + 1)
+    let raw = rand_bytes(4)
+    if len(raw) != 4:
+        return lo
+    let v = ((((((raw)[0] otherwise 0) * 16777216) + (((raw)[1] otherwise 0) * 65536)) + (((raw)[2] otherwise 0) * 256)) + ((raw)[3] otherwise 0))
+    let off = ((v % span) otherwise 0)
+    return (lo + off)
+
+action rand_shuffle(xs: list) -> list:
+    let out = []
+    let i = 0
+    while i < len(xs) bounded 100000:
+        list_push(out, ((xs)[i] otherwise 0))
+        i += 1
+    i = (len(out) - 1)
+    while i > 0 bounded 100000:
+        let j = rand_int(0, i)
+        let a = ((out)[i] otherwise 0)
+        let b = ((out)[j] otherwise 0)
+        out = rand_set(out, i, b)
+        out = rand_set(out, j, a)
+        i = (i - 1)
+    return out
+
+action rand_set(xs: list, i: num, v) -> list:
+    let out = []
+    let k = 0
+    while k < len(xs) bounded 100000:
+        if k == i:
+            list_push(out, v)
+        else:
+            list_push(out, ((xs)[k] otherwise 0))
+        k += 1
+    return out

@@ -1,0 +1,16 @@
+use "./../../lib/wsframe.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let frame = wsframe_encode(1, [104, 105], false)
+    let got = wsframe_decode(frame)
+    t = assert_true(t, "ok", (got).ok)
+    t = assert_eq_num(t, "op", (got).opcode, 1)
+    t = assert_eq_num(t, "len", len((got).payload), 2)
+    t = assert_eq_num(t, "h", (((got).payload)[0] otherwise 0), 104)
+    let masked = wsframe_decode(wsframe_encode(1, [104, 105], true))
+    t = assert_eq_num(t, "unmask", (((masked).payload)[1] otherwise 0), 105)
+    t = assert_false(t, "short", (wsframe_decode([1])).ok)
+    return tally_done(t, "wsframe")

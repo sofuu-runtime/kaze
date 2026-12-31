@@ -1,0 +1,63 @@
+# lib/utf16.kaze -- UTF-16BE/LE byte lists. Surrogate pairs included.
+
+use "./text.kaze"
+
+action utf16_encode(t: text, le: bool) -> list:
+    let out = []
+    let i = 0
+    while i < len(t) bounded 100000:
+        let cp = text_codepoint_at(t, i)
+        let w = 1
+        let b = code(((t)[i] otherwise ""))
+        if b >= 240:
+            w = 4
+        elif b >= 224:
+            w = 3
+        elif b >= 128:
+            w = 2
+        if cp < 0:
+            cp = 65533
+        if cp <= 65535:
+            out = utf16_push_unit(out, cp, le)
+        else:
+            let u = (cp - 65536)
+            out = utf16_push_unit(out, (55296 + (u >> 10)), le)
+            out = utf16_push_unit(out, (56320 + (u & 1023)), le)
+        i = (i + w)
+    return out
+
+action utf16_push_unit(out: list, unit: num, le: bool) -> list:
+    let hi = ((unit >> 8) & 255)
+    let lo = (unit & 255)
+    if le:
+        list_push(out, lo)
+        list_push(out, hi)
+    else:
+        list_push(out, hi)
+        list_push(out, lo)
+    return out
+
+action utf16_decode(xs: list, le: bool) -> text:
+    let out = ""
+    let i = 0
+    while (i + 1) < len(xs) bounded 100000:
+        let unit = utf16_unit(xs, i, le)
+        i += 2
+        if (unit >= 55296) and (unit <= 56319) and ((i + 1) < len(xs)):
+            let low = utf16_unit(xs, i, le)
+            if (low >= 56320) and (low <= 57343):
+                let cp = (65536 + (((unit - 55296) << 10) + (low - 56320)))
+                out += text_from_codepoint(cp)
+                i += 2
+            else:
+                out += text_from_codepoint(65533)
+        else:
+            out += text_from_codepoint(unit)
+    return out
+
+action utf16_unit(xs: list, i: num, le: bool) -> num:
+    let a = ((xs)[i] otherwise 0)
+    let b = ((xs)[(i + 1)] otherwise 0)
+    if le:
+        return ((b * 256) + a)
+    return ((a * 256) + b)

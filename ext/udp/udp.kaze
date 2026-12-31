@@ -1,0 +1,2 @@
+# ext/udp/udp.kaze -- Plan 38 wrapper. C owns udp_*.
+needs net

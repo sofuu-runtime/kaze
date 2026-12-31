@@ -1,0 +1,11 @@
+use "./../../lib/dnspkt.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let pkt = dnspkt_encode_query("example.com", 1)
+    t = assert_true(t, "len", len(pkt) > 12)
+    t = assert_eq(t, "name", dnspkt_decode(pkt), "example.com")
+    t = assert_eq(t, "short", dnspkt_decode([1, 2, 3]), "")
+    return tally_done(t, "dnspkt")

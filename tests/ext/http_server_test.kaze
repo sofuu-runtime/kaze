@@ -1,0 +1,12 @@
+use "./../../ext/http_server/http_server.kaze"
+use "./../../lib/assert.kaze"
+needs log, net
+
+action main() -> num:
+    let t = tally_new()
+    let h = http_serve_bind("127.0.0.1", 0)
+    t = assert_true(t, "bind", h > 0)
+    t = assert_true(t, "port", http_serve_port(h) > 0)
+    t = assert_eq(t, "roundtrip", http_serve_roundtrip(h, "/health"), "ok")
+    t = assert_true(t, "close", http_serve_close(h))
+    return tally_done(t, "http_server")

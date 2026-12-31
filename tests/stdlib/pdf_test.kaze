@@ -1,0 +1,13 @@
+use "./../../lib/pdf.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let src = "%PDF-1.1\nBT (Hello) Tj ET\n"
+    let doc = pdf_extract_text(src)
+    t = assert_true(t, "ok", (doc).ok)
+    t = assert_eq(t, "text", (doc).text, "Hello")
+    t = assert_false(t, "magic", (pdf_extract_text("nope")).ok)
+    t = assert_eq(t, "encrypt", (pdf_extract_text("%PDF-1.1 /Encrypt")).code, "E_PDF_ENCRYPT")
+    return tally_done(t, "pdf")

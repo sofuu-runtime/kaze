@@ -1,0 +1,172 @@
+# lib/md5.kaze -- RFC 1321 MD5. Checksum only; never a password hash.
+
+action md5_rol(x: num, n: num) -> num:
+    return ((((x << n) | (x >> (32 - n))) & 4294967295))
+
+action md5_join(a: list, b: list) -> list:
+    let out = []
+    let i = 0
+    while i < len(a) bounded 64:
+        list_push(out, ((a)[i] otherwise 0))
+        i += 1
+    i = 0
+    while i < len(b) bounded 64:
+        list_push(out, ((b)[i] otherwise 0))
+        i += 1
+    return out
+
+# KAZEBC2 list literals currently cap at 63 elements, so the 64 MD5 constants
+# are stored as two halves and joined.
+action md5_k() -> list:
+    return md5_join([3614090360, 3905402710, 606105819, 3250441966, 4118548399, 1200080426, 2821735955, 4249261313, 1770035416, 2336552879, 4294925233, 2304563134, 1804603682, 4254626195, 2792965006, 1236535329, 4129170786, 3225465664, 643717713, 3921069994, 3593408605, 38016083, 3634488961, 3889429448, 568446438, 3275163606, 4107603335, 1163531501, 2850285829, 4243563512, 1735328473, 2368359562], [4294588738, 2272392833, 1839030562, 4259657740, 2763975236, 1272893353, 4139469664, 3200236656, 681279174, 3936430074, 3572445317, 76029189, 3654602809, 3873151461, 530742520, 3299628645, 4096336452, 1126891415, 2878612391, 4237533241, 1700485571, 2399980690, 4293915773, 2240044497, 1873313359, 4264355552, 2734768916, 1309151649, 4149444226, 3174756917, 718787259, 3951481745])
+
+action md5_s(i: num) -> num:
+    let r = (i % 16)
+    if i < 16:
+        if r < 4:
+            if (r % 4) == 0:
+                return 7
+            if (r % 4) == 1:
+                return 12
+            if (r % 4) == 2:
+                return 17
+            return 22
+        if r < 8:
+            if (r % 4) == 0:
+                return 7
+            if (r % 4) == 1:
+                return 12
+            if (r % 4) == 2:
+                return 17
+            return 22
+        if r < 12:
+            if (r % 4) == 0:
+                return 7
+            if (r % 4) == 1:
+                return 12
+            if (r % 4) == 2:
+                return 17
+            return 22
+        if (r % 4) == 0:
+            return 7
+        if (r % 4) == 1:
+            return 12
+        if (r % 4) == 2:
+            return 17
+        return 22
+    if i < 32:
+        if (r % 4) == 0:
+            return 5
+        if (r % 4) == 1:
+            return 9
+        if (r % 4) == 2:
+            return 14
+        return 20
+    if i < 48:
+        if (r % 4) == 0:
+            return 4
+        if (r % 4) == 1:
+            return 11
+        if (r % 4) == 2:
+            return 16
+        return 23
+    if (r % 4) == 0:
+        return 6
+    if (r % 4) == 1:
+        return 10
+    if (r % 4) == 2:
+        return 15
+    return 21
+
+action md5_bytes(t: text) -> list:
+    let out = []
+    let i = 0
+    while i < len(t) bounded 1000000:
+        list_push(out, (code(((t)[i] otherwise "")) & 255))
+        i += 1
+    return out
+
+action md5_of_bytes(bytes: list) -> list:
+    let n = len(bytes)
+    let msg = []
+    let i = 0
+    while i < n bounded 1000000:
+        list_push(msg, ((bytes)[i] otherwise 0))
+        i += 1
+    list_push(msg, 128)
+    while ((len(msg) % 64) otherwise 0) != 56 bounded 64:
+        list_push(msg, 0)
+    let bits = (n * 8)
+    i = 0
+    while i < 8 bounded 8:
+        list_push(msg, ((bits >> (i * 8)) & 255))
+        i += 1
+    let a0 = 1732584193
+    let b0 = 4023233417
+    let c0 = 2562383102
+    let d0 = 271733878
+    let kk = md5_k()
+    let off = 0
+    while off < len(msg) bounded 100000:
+        let m = []
+        i = 0
+        while i < 16 bounded 16:
+            let p = (off + (i * 4))
+            let w = ((((msg)[p] otherwise 0) + (((msg)[(p + 1)] otherwise 0) * 256)) + (((msg)[(p + 2)] otherwise 0) * 65536))
+            w = (w + (((msg)[(p + 3)] otherwise 0) * 16777216))
+            list_push(m, (w & 4294967295))
+            i += 1
+        let a = a0
+        let b = b0
+        let c = c0
+        let d = d0
+        i = 0
+        while i < 64 bounded 64:
+            let f = 0
+            let g = 0
+            if i < 16:
+                f = ((b & c) | (((4294967295 ^ b) & d)))
+                g = i
+            elif i < 32:
+                f = ((d & b) | (((4294967295 ^ d) & c)))
+                g = (((5 * i) + 1) % 16)
+            elif i < 48:
+                f = ((b ^ c) ^ d)
+                g = (((3 * i) + 5) % 16)
+            else:
+                f = (c ^ (b | (4294967295 ^ d)))
+                g = ((7 * i) % 16)
+            let tmp = d
+            d = c
+            c = b
+            let sum = ((((a + f) + ((kk)[i] otherwise 0)) + ((m)[g] otherwise 0)) & 4294967295)
+            b = ((b + md5_rol(sum, md5_s(i))) & 4294967295)
+            a = tmp
+            i += 1
+        a0 = ((a0 + a) & 4294967295)
+        b0 = ((b0 + b) & 4294967295)
+        c0 = ((c0 + c) & 4294967295)
+        d0 = ((d0 + d) & 4294967295)
+        off += 64
+    let out = []
+    for word in [a0, b0, c0, d0]:
+        list_push(out, (word & 255))
+        list_push(out, ((word >> 8) & 255))
+        list_push(out, ((word >> 16) & 255))
+        list_push(out, ((word >> 24) & 255))
+    return out
+
+action md5(t: text) -> list:
+    return md5_of_bytes(md5_bytes(t))
+
+action md5_hex(t: text) -> text:
+    let digits = "0123456789abcdef"
+    let out = ""
+    let bytes = md5(t)
+    let i = 0
+    while i < len(bytes) bounded 32:
+        let b = ((bytes)[i] otherwise 0)
+        out += ((digits)[((b >> 4) & 15)] otherwise "0")
+        out += ((digits)[(b & 15)] otherwise "0")
+        i += 1
+    return out

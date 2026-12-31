@@ -1,0 +1,17 @@
+use "./../../lib/deque.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let d = deque_new(3)
+    d = deque_push_back(d, 2)
+    d = deque_push_front(d, 1)
+    d = deque_push_back(d, 3)
+    t = assert_eq_num(t, "front", deque_peek_front(d, 0), 1)
+    t = assert_eq_num(t, "back", deque_peek_back(d, 0), 3)
+    d = deque_pop_front(d)
+    t = assert_eq_num(t, "pop front", deque_peek_front(d, 0), 2)
+    d = deque_pop_back(d)
+    t = assert_eq_num(t, "pop back", deque_peek_back(d, 0), 2)
+    return tally_done(t, "deque")

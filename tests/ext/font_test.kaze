@@ -1,0 +1,12 @@
+use "./../../ext/font/font.kaze"
+use "./../../lib/assert.kaze"
+needs log, media
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_true(t, "available", font_available())
+    let h = font_open("/System/Library/Fonts/Supplemental/Arial.ttf")
+    t = assert_true(t, "open", h > 0)
+    t = assert_true(t, "width", font_width(h, "Kaze", 16) > 0)
+    t = assert_true(t, "close", font_close(h))
+    return tally_done(t, "font")

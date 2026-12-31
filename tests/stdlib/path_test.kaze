@@ -1,0 +1,24 @@
+use "./../../lib/path.kaze"
+use "./../../lib/assert.kaze"
+# tests/stdlib/path_test.kaze -- pure path math.
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq(t, "join adds slash", path_join("a", "b"), "a/b")
+    t = assert_eq(t, "join keeps trailing slash", path_join("a/", "b"), "a/b")
+    t = assert_eq(t, "join abs rhs wins", path_join("a", "/b"), "/b")
+    t = assert_eq(t, "dirname nested", path_dirname("a/b/c"), "a/b")
+    t = assert_eq(t, "dirname root", path_dirname("/a"), "/")
+    t = assert_eq(t, "dirname bare", path_dirname("a"), ".")
+    t = assert_eq(t, "basename", path_basename("a/b/c.kaze"), "c.kaze")
+    t = assert_eq(t, "ext", path_ext("c.kaze"), ".kaze")
+    t = assert_eq(t, "stem", path_stem("c.kaze"), "c")
+    t = assert_eq(t, "no ext", path_ext("Makefile"), "")
+    t = assert_true(t, "abs", path_is_abs("/tmp"))
+    t = assert_false(t, "rel", path_is_abs("tmp"))
+    t = assert_eq(t, "normalize dots", path_normalize("a/./b/../c"), "a/c")
+    t = assert_eq(t, "normalize abs", path_normalize("/a/b/../c"), "/a/c")
+    t = assert_eq(t, "normalize empty", path_normalize(""), ".")
+    t = assert_eq(t, "normalize keeps leading ..", path_normalize("../a"), "../a")
+    return tally_done(t, "path")

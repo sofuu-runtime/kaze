@@ -1,0 +1,15 @@
+[package]
+name = "kaze-lz4"
+version = "0.1.0"
+entry = "lz4.kaze"
+
+[capabilities]
+allow = []
+
+[extensions.lz4]
+path = "."
+header = "kaze_ext_lz4.h"
+sources = ["kaze_ext_lz4.c"]
+system_libs = ["lz4"]
+needs = []
+targets = ["native"]

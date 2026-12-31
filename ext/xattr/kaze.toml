@@ -1,0 +1,15 @@
+[package]
+name = "kaze-xattr"
+version = "0.1.0"
+entry = "xattr.kaze"
+
+[capabilities]
+allow = ["memory"]
+
+[extensions.xattr]
+path = "."
+header = "kaze_ext_xattr.h"
+sources = ["kaze_ext_xattr.c"]
+system_libs = []
+needs = ["memory"]
+targets = ["native"]

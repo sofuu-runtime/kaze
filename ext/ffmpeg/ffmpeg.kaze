@@ -1,0 +1,6 @@
+# ext/ffmpeg/ffmpeg.kaze -- Plan 36 E4b optional system wrapper.
+# Callers declare needs: media and memory (fs maps to memory). Missing libav* fails closed.
+needs media, memory
+
+action ffmpeg_ready() -> bool:
+    return ffmpeg_available()

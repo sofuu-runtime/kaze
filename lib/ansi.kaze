@@ -1,0 +1,57 @@
+# lib/ansi.kaze -- SGR colour codes and CSI strip.
+
+action ansi_reset() -> text:
+    return (character(27) + "[0m")
+
+action ansi_fg(name: text) -> text:
+    let n = "37"
+    if name == "black":
+        n = "30"
+    elif name == "red":
+        n = "31"
+    elif name == "green":
+        n = "32"
+    elif name == "yellow":
+        n = "33"
+    elif name == "blue":
+        n = "34"
+    elif name == "magenta":
+        n = "35"
+    elif name == "cyan":
+        n = "36"
+    return ((character(27) + "[") + n + "m")
+
+action ansi_bg(name: text) -> text:
+    let n = "47"
+    if name == "black":
+        n = "40"
+    elif name == "red":
+        n = "41"
+    elif name == "green":
+        n = "42"
+    elif name == "yellow":
+        n = "43"
+    elif name == "blue":
+        n = "44"
+    elif name == "magenta":
+        n = "45"
+    elif name == "cyan":
+        n = "46"
+    return ((character(27) + "[") + n + "m")
+
+action ansi_strip(t: text) -> text:
+    let out = ""
+    let i = 0
+    while i < len(t) bounded 100000:
+        if (code(((t)[i] otherwise "")) == 27) and ((i + 1) < len(t)) and (((t)[(i + 1)] otherwise "") == "["):
+            i += 2
+            let done = 0
+            while (i < len(t)) and (done == 0) bounded 100000:
+                let n = code(((t)[i] otherwise ""))
+                i += 1
+                if (n >= 64) and (n <= 126):
+                    done = 1
+        else:
+            out += ((t)[i] otherwise "")
+            i += 1
+    return out

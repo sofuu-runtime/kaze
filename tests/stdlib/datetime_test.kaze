@@ -1,0 +1,32 @@
+use "./../../lib/datetime.kaze"
+use "./../../lib/assert.kaze"
+# tests/stdlib/datetime_test.kaze -- UTC Gregorian conversion.
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_true(t, "2024 leap", dt_is_leap(2024))
+    t = assert_false(t, "2023 not leap", dt_is_leap(2023))
+    t = assert_false(t, "1900 not leap", dt_is_leap(1900))
+    t = assert_true(t, "2000 leap", dt_is_leap(2000))
+    t = assert_eq_num(t, "feb 2024", dt_days_in_month(2024, 2), 29)
+    t = assert_eq_num(t, "feb 2023", dt_days_in_month(2023, 2), 28)
+    t = assert_eq_num(t, "april", dt_days_in_month(2024, 4), 30)
+    let epoch = dt_from_unix(0)
+    t = assert_eq_num(t, "epoch year", (epoch).year, 1970)
+    t = assert_eq_num(t, "epoch month", (epoch).month, 1)
+    t = assert_eq_num(t, "epoch day", (epoch).day, 1)
+    t = assert_eq(t, "epoch iso", dt_format_iso(epoch), "1970-01-01T00:00:00Z")
+    let known = dt_from_unix(1700000000)
+    t = assert_eq(t, "known iso", dt_format_iso(known), "2023-11-14T22:13:20Z")
+    t = assert_eq_num(t, "roundtrip unix", dt_to_unix(known), 1700000000)
+    let parsed = dt_parse_iso("2023-11-14T22:13:20Z")
+    t = assert_eq_num(t, "parse year", (parsed).year, 2023)
+    t = assert_eq_num(t, "parse unix", dt_to_unix(parsed), 1700000000)
+    let bad = dt_parse_iso("not-a-date")
+    t = assert_eq_num(t, "bad parse month", (bad).month, 0)
+    t = assert_eq_num(t, "leap day unix", dt_to_unix(dt_parse_iso("2000-02-29T00:00:00Z")), 951782400)
+    t = assert_eq(t, "offset format", dt_format_offset(parsed, 330), "2023-11-14T22:13:20+05:30")
+    let off = dt_parse_iso_offset("2023-11-15T03:43:20+05:30")
+    t = assert_eq_num(t, "offset parse", dt_to_unix(off), 1700000000)
+    return tally_done(t, "datetime")

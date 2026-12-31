@@ -1,0 +1,31 @@
+use "./../../lib/csv.kaze"
+use "./../../lib/assert.kaze"
+# tests/stdlib/csv_test.kaze -- RFC 4180 parse/format.
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let doc = csv_parse("a,b,c\n1,2,3\n")
+    t = assert_true(t, "simple parse ok", (doc).ok)
+    t = assert_eq_num(t, "two rows", len((doc).rows), 2)
+    let r0 = (((doc).rows)[0] otherwise [])
+    t = assert_eq(t, "header a", ((r0)[0] otherwise ""), "a")
+    t = assert_eq(t, "header c", ((r0)[2] otherwise ""), "c")
+    let q = csv_parse("\"a,b\",c\n")
+    t = assert_true(t, "quoted comma ok", (q).ok)
+    let qr = ((((q).rows)[0] otherwise []))
+    t = assert_eq(t, "quoted comma field", ((qr)[0] otherwise ""), "a,b")
+    let e = csv_parse("\"a\"\"b\",c")
+    let er = ((((e).rows)[0] otherwise []))
+    t = assert_eq(t, "doubled quote", ((er)[0] otherwise ""), ("a" + character(34) + "b"))
+    let bad = csv_parse("\"unclosed")
+    t = assert_false(t, "unclosed quote", (bad).ok)
+    t = assert_eq(t, "unclosed code", (bad).code, "E_CSV_QUOTE")
+    t = assert_eq(t, "format quotes comma", csv_format_row(["a,b", "c"]), "\"a,b\",c")
+    let crlf = csv_parse("a,b\r\n1,2\r\n")
+    t = assert_true(t, "crlf ok", (crlf).ok)
+    t = assert_eq_num(t, "crlf rows", len((crlf).rows), 2)
+    let round = csv_parse(csv_format([["x", "y"], ["1", "2"]]))
+    t = assert_true(t, "roundtrip ok", (round).ok)
+    t = assert_eq_num(t, "roundtrip rows", len((round).rows), 2)
+    return tally_done(t, "csv")

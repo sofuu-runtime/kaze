@@ -1,0 +1,63 @@
+# lib/plist.kaze -- XML plist dict/string/int subset.
+
+use "./xml.kaze"
+use "./num.kaze"
+
+record PlistDoc:
+    ok: bool
+    keys: list
+    vals: list
+
+action plist_parse(src: text) -> PlistDoc:
+    let bad = PlistDoc(ok: false, keys: [], vals: [])
+    let doc = xml_parse(src)
+    if (doc).ok == false:
+        return bad
+    let root = (doc).root
+    let dict = root
+    if (root).name == "plist":
+        dict = plist_first_dict(root)
+    if (dict).name != "dict":
+        return bad
+    let keys = []
+    let vals = []
+    let i = 0
+    while (i + 1) < len((dict).children) bounded 256:
+        let k = (((dict).children)[i] otherwise xml_empty())
+        let v = (((dict).children)[(i + 1)] otherwise xml_empty())
+        if (k).name != "key":
+            return bad
+        list_push(keys, (k).text)
+        if (v).name == "string":
+            list_push(vals, (v).text)
+        elif (v).name == "integer":
+            list_push(vals, (v).text)
+        else:
+            return bad
+        i += 2
+    return PlistDoc(ok: true, keys: keys, vals: vals)
+
+action plist_first_dict(node: XmlNode) -> XmlNode:
+    let i = 0
+    while i < len((node).children) bounded 32:
+        let c = (((node).children)[i] otherwise xml_empty())
+        if (c).name == "dict":
+            return c
+        i += 1
+    return xml_empty()
+
+action plist_get(doc: PlistDoc, key: text, fallback: text) -> text:
+    if (doc).ok == false:
+        return fallback
+    let i = 0
+    while i < len((doc).keys) bounded 256:
+        if (((doc).keys)[i] otherwise "") == key:
+            return (((doc).vals)[i] otherwise "")
+        i += 1
+    return fallback
+
+action plist_get_int(doc: PlistDoc, key: text, fallback: num) -> num:
+    let t = plist_get(doc, key, "")
+    if t == "":
+        return fallback
+    return num_parse_int(t, fallback)

@@ -1,0 +1,9 @@
+use "./../../lib/crc32.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq(t, "vector", crc32_hex("123456789"), "cbf43926")
+    t = assert_eq(t, "empty", crc32_hex(""), "00000000")
+    return tally_done(t, "crc32")

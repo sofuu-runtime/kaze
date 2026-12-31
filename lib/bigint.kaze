@@ -1,0 +1,127 @@
+# lib/bigint.kaze -- non-negative integers as base-10000 limbs, little endian.
+
+action bigint_from_text(s: text) -> list:
+    let limbs = [0]
+    let i = 0
+    while i < len(s) bounded 256:
+        let d = code(((s)[i] otherwise ""))
+        if (d < 48) or (d > 57):
+            return []
+        limbs = bigint_mul_small(limbs, 10)
+        limbs = bigint_add_small(limbs, (d - 48))
+        i += 1
+    return limbs
+
+action bigint_add_small(xs: list, n: num) -> list:
+    let out = []
+    let carry = n
+    let i = 0
+    while i < len(xs) bounded 128:
+        let v = (((xs)[i] otherwise 0) + carry)
+        list_push(out, ((v % 10000) otherwise 0))
+        carry = bigint_idiv(v, 10000)
+        i += 1
+    while carry > 0 bounded 8:
+        list_push(out, ((carry % 10000) otherwise 0))
+        carry = bigint_idiv(carry, 10000)
+    return out
+
+action bigint_mul_small(xs: list, n: num) -> list:
+    let out = []
+    let carry = 0
+    let i = 0
+    while i < len(xs) bounded 128:
+        let v = ((((xs)[i] otherwise 0) * n) + carry)
+        list_push(out, ((v % 10000) otherwise 0))
+        carry = bigint_idiv(v, 10000)
+        i += 1
+    while carry > 0 bounded 8:
+        list_push(out, ((carry % 10000) otherwise 0))
+        carry = bigint_idiv(carry, 10000)
+    return out
+
+action bigint_idiv(a: num, b: num) -> num:
+    if b <= 0:
+        return 0
+    let q = 0
+    let r = a
+    while r >= b bounded 1000000:
+        r = (r - b)
+        q += 1
+    return q
+
+action bigint_add(a: list, b: list) -> list:
+    let out = []
+    let carry = 0
+    let n = len(a)
+    if len(b) > n:
+        n = len(b)
+    let i = 0
+    while i < n bounded 128:
+        let va = 0
+        let vb = 0
+        if i < len(a):
+            va = ((a)[i] otherwise 0)
+        if i < len(b):
+            vb = ((b)[i] otherwise 0)
+        let v = ((va + vb) + carry)
+        list_push(out, ((v % 10000) otherwise 0))
+        carry = bigint_idiv(v, 10000)
+        i += 1
+    if carry > 0:
+        list_push(out, carry)
+    return out
+
+action bigint_cmp(a: list, b: list) -> num:
+    if len(a) < len(b):
+        return (0 - 1)
+    if len(a) > len(b):
+        return 1
+    let i = (len(a) - 1)
+    while i >= 0 bounded 128:
+        let va = ((a)[i] otherwise 0)
+        let vb = ((b)[i] otherwise 0)
+        if va < vb:
+            return (0 - 1)
+        if va > vb:
+            return 1
+        i = (i - 1)
+    return 0
+
+action bigint_to_text(xs: list) -> text:
+    if len(xs) == 0:
+        return "0"
+    let out = ""
+    let i = (len(xs) - 1)
+    let started = 0
+    while i >= 0 bounded 128:
+        let v = ((xs)[i] otherwise 0)
+        let s = bigint_limb_text(v, (started == 0) and (i != 0))
+        if len(s) > 0:
+            started = 1
+        out += s
+        i = (i - 1)
+    if len(out) == 0:
+        return "0"
+    return out
+
+action bigint_limb_text(v: num, pad: bool) -> text:
+    let digits = []
+    let n = v
+    let i = 0
+    while i < 4 bounded 4:
+        list_push(digits, ((n % 10) otherwise 0))
+        n = bigint_idiv(n, 10)
+        i += 1
+    let out = ""
+    let started = 0
+    if pad:
+        started = 1
+    i = 3
+    while i >= 0 bounded 4:
+        let d = ((digits)[i] otherwise 0)
+        if (d != 0) or (started == 1) or (i == 0):
+            out += character((48 + d))
+            started = 1
+        i = (i - 1)
+    return out

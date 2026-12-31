@@ -1,0 +1,14 @@
+use "./../../lib/ip.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let a = ip_parse_v4("192.168.1.10")
+    t = assert_true(t, "v4", (a).ok)
+    t = assert_eq_num(t, "octet", (a).d, 10)
+    t = assert_false(t, "bad", (ip_parse_v4("192.168.1")).ok)
+    t = assert_true(t, "v6", (ip_parse_v6("2001:db8::1")).ok)
+    t = assert_true(t, "cidr", ip_in_cidr("10.1.2.3", "10.0.0.0/8"))
+    t = assert_false(t, "outside", ip_in_cidr("11.0.0.1", "10.0.0.0/8"))
+    return tally_done(t, "ip")

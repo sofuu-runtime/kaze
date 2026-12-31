@@ -1,0 +1,23 @@
+# lib/bench.kaze -- monotonic timers and iteration counts.
+
+use "./time.kaze"
+
+record Bench:
+    start_ns: num
+    iters: num
+
+action bench_start(iters: num) -> Bench:
+    let n = iters
+    if n < 1:
+        n = 1
+    return Bench(start_ns: time_monotonic_now(), iters: n)
+
+action bench_stop(b: Bench) -> num:
+    return time_duration((b).start_ns, time_monotonic_now())
+
+action bench_report(name: text, elapsed_ns: num, iters: num) -> text:
+    let n = iters
+    if n < 1:
+        n = 1
+    let per = ((elapsed_ns / n) otherwise 0)
+    return ((((name + " ") + elapsed_ns) + " ns / ") + n) + (" iters, " + per) + " ns/iter"

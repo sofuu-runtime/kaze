@@ -1,0 +1,14 @@
+use "./../../lib/unicode.kaze"
+use "./../../lib/text.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq(t, "fold", unicode_casefold("Kaze"), "kaze")
+    t = assert_true(t, "letter", unicode_is_letter(65))
+    t = assert_false(t, "digit", unicode_is_letter(48))
+    t = assert_eq_num(t, "ascii graphemes", unicode_grapheme_count("ab"), 2)
+    let composed = unicode_nfc(("e" + text_from_codepoint(769)))
+    t = assert_eq(t, "nfc e acute", composed, text_from_codepoint(233))
+    return tally_done(t, "unicode")

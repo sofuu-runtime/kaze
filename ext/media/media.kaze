@@ -1,0 +1,16 @@
+# ext/media/media.kaze -- Plan 36 E4a surface.
+# PNG/JPEG/WebP/WAV builtins live in the C dispatcher. Callers declare needs: media.
+needs media
+
+action media_tensor(img) -> list:
+    let out = media_to_tensor(img)
+    let w = ((img).width otherwise 0)
+    let h = ((img).height otherwise 0)
+    let c = ((img).channels otherwise 0)
+    ensure len(out) == 0 or len(out) == ((w * h) * c)
+    return out
+
+action media_resample(pcm: list, src_rate: num, dst_rate: num) -> list:
+    let out = media_wav_resample(pcm, src_rate, dst_rate)
+    ensure src_rate > 0 or len(out) == 0
+    return out

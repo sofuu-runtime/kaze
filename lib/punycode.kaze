@@ -1,0 +1,183 @@
+# lib/punycode.kaze -- RFC 3492 Bootstring for one label. Works on Unicode
+# code points, not UTF-8 bytes.
+
+use "./text.kaze"
+
+action punycode_idiv(a: num, b: num) -> num:
+    if b <= 0:
+        return 0
+    let q = 0
+    let r = a
+    while r >= b bounded 1000000:
+        r = (r - b)
+        q += 1
+    return q
+
+action punycode_adapt(delta: num, numpoints: num, first: bool) -> num:
+    let d = delta
+    if first:
+        d = punycode_idiv(d, 700)
+    else:
+        d = punycode_idiv(d, 2)
+    d = (d + punycode_idiv(d, numpoints))
+    let k = 0
+    while d > 455 bounded 32:
+        d = punycode_idiv(d, 35)
+        k = (k + 36)
+    return (k + punycode_idiv((36 * d), (d + 38)))
+
+action punycode_digit(d: num) -> text:
+    if d < 26:
+        return character((97 + d))
+    return character((22 + d))
+
+action punycode_digit_val(c: text) -> num:
+    let n = code(c)
+    if (n >= 97) and (n <= 122):
+        return (n - 97)
+    if (n >= 65) and (n <= 90):
+        return (n - 65)
+    if (n >= 48) and (n <= 57):
+        return (n - 22)
+    return (0 - 1)
+
+action punycode_threshold(k: num, bias: num) -> num:
+    if k <= bias:
+        return 1
+    if k >= (bias + 26):
+        return 26
+    return (k - bias)
+
+action punycode_width(t: text, i: num) -> num:
+    let b = code(((t)[i] otherwise ""))
+    if b < 128:
+        return 1
+    if b < 224:
+        return 2
+    if b < 240:
+        return 3
+    return 4
+
+action punycode_cps(label: text) -> list:
+    let out = []
+    let i = 0
+    while i < len(label) bounded 256:
+        list_push(out, text_codepoint_at(label, i))
+        i = (i + punycode_width(label, i))
+    return out
+
+action punycode_from_cps(cps: list) -> text:
+    let out = ""
+    let i = 0
+    while i < len(cps) bounded 256:
+        out += text_from_codepoint(((cps)[i] otherwise 0))
+        i += 1
+    return out
+
+action punycode_encode(label: text) -> text:
+    let cps = punycode_cps(label)
+    let basic = ""
+    let i = 0
+    while i < len(cps) bounded 256:
+        let nch = ((cps)[i] otherwise 0)
+        if nch < 128:
+            basic += character(nch)
+        i += 1
+    let out = basic
+    if len(basic) > 0:
+        out += "-"
+    let n = 128
+    let delta = 0
+    let bias = 72
+    let h = len(basic)
+    let b = len(basic)
+    while h < len(cps) bounded 256:
+        let m = 1114111
+        i = 0
+        while i < len(cps) bounded 256:
+            let c = ((cps)[i] otherwise 0)
+            if (c >= n) and (c < m):
+                m = c
+            i += 1
+        delta = (delta + ((m - n) * (h + 1)))
+        n = m
+        i = 0
+        while i < len(cps) bounded 256:
+            let c = ((cps)[i] otherwise 0)
+            if c < n:
+                delta += 1
+            if c == n:
+                let q = delta
+                let k = 36
+                let more = 1
+                while more == 1 bounded 64:
+                    let t = punycode_threshold(k, bias)
+                    if q < t:
+                        out += punycode_digit(q)
+                        more = 0
+                    else:
+                        out += punycode_digit((t + (((q - t) % (36 - t)) otherwise 0)))
+                        q = punycode_idiv((q - t), (36 - t))
+                        k = (k + 36)
+                bias = punycode_adapt(delta, (h + 1), (h == b))
+                delta = 0
+                h += 1
+            i += 1
+        delta += 1
+        n += 1
+    return out
+
+action punycode_decode(src: text) -> text:
+    let dash = (0 - 1)
+    let i = 0
+    while i < len(src) bounded 256:
+        if ((src)[i] otherwise "") == "-":
+            dash = i
+        i += 1
+    let cps = []
+    if dash >= 0:
+        i = 0
+        while i < dash bounded 256:
+            list_push(cps, code(((src)[i] otherwise "")))
+            i += 1
+        i = (dash + 1)
+    else:
+        i = 0
+    let n = 128
+    let bias = 72
+    let pos = 0
+    while i < len(src) bounded 256:
+        let oldi = pos
+        let w = 1
+        let k = 36
+        let more = 1
+        while more == 1 bounded 64:
+            if i >= len(src):
+                return ""
+            let digit = punycode_digit_val(((src)[i] otherwise ""))
+            i += 1
+            if digit < 0:
+                return ""
+            pos = (pos + (digit * w))
+            let t = punycode_threshold(k, bias)
+            if digit < t:
+                more = 0
+            else:
+                w = (w * (36 - t))
+                k = (k + 36)
+        let outlen = (len(cps) + 1)
+        bias = punycode_adapt((pos - oldi), outlen, (oldi == 0))
+        n = (n + punycode_idiv(pos, outlen))
+        pos = ((pos % outlen) otherwise 0)
+        let next = []
+        let j = 0
+        while j < pos bounded 256:
+            list_push(next, ((cps)[j] otherwise 0))
+            j += 1
+        list_push(next, n)
+        while j < len(cps) bounded 256:
+            list_push(next, ((cps)[j] otherwise 0))
+            j += 1
+        cps = next
+        pos += 1
+    return punycode_from_cps(cps)

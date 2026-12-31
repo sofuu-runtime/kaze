@@ -1,0 +1,158 @@
+# lib/xml.kaze -- bounded XML: tags, attributes, text. No DTD.
+# Entities: &amp; &lt; &gt; &quot; &apos;
+
+record XmlNode:
+    name: text
+    text: text
+    attr_keys: list
+    attr_vals: list
+    children: list
+
+record XmlDoc:
+    ok: bool
+    code: text
+    root: XmlNode
+
+action xml_empty() -> XmlNode:
+    return XmlNode(name: "", text: "", attr_keys: [], attr_vals: [], children: [])
+
+action xml_unescape(s: text) -> text:
+    let out = ""
+    let i = 0
+    while i < len(s) bounded 100000:
+        if ((s)[i] otherwise "") == "&":
+            if xml_starts(s, i, "&amp;") == 1:
+                out += "&"
+                i += 5
+            elif xml_starts(s, i, "&lt;") == 1:
+                out += "<"
+                i += 4
+            elif xml_starts(s, i, "&gt;") == 1:
+                out += ">"
+                i += 4
+            elif xml_starts(s, i, "&quot;") == 1:
+                out += "\""
+                i += 6
+            elif xml_starts(s, i, "&apos;") == 1:
+                out += "'"
+                i += 6
+            else:
+                return ""
+        else:
+            out += ((s)[i] otherwise "")
+            i += 1
+    return out
+
+action xml_starts(s: text, i: num, tok: text) -> num:
+    if (i + len(tok)) > len(s):
+        return 0
+    let k = 0
+    while k < len(tok) bounded 16:
+        if ((s)[(i + k)] otherwise "") != ((tok)[k] otherwise ""):
+            return 0
+        k += 1
+    return 1
+
+action xml_parse(src: text) -> XmlDoc:
+    if len(src) > 1000000:
+        return XmlDoc(ok: false, code: "E_XML_LIMIT", root: xml_empty())
+    let i = 0
+    while (i < len(src)) and (((src)[i] otherwise "") != "<") bounded 100000:
+        i += 1
+    if i >= len(src):
+        return XmlDoc(ok: false, code: "E_XML_PARSE", root: xml_empty())
+    let parsed = xml_parse_node(src, i, 0)
+    let node = ((parsed)[0] otherwise xml_empty())
+    let err = ((parsed)[2] otherwise "E_XML_PARSE")
+    if err != "":
+        return XmlDoc(ok: false, code: err, root: xml_empty())
+    return XmlDoc(ok: true, code: "", root: node)
+
+action xml_parse_node(src: text, start: num, depth: num) -> list:
+    recursion bounded 64
+    if depth > 32:
+        return [xml_empty(), start, "E_XML_DEPTH"]
+    let i = start
+    if ((src)[i] otherwise "") != "<":
+        return [xml_empty(), i, "E_XML_PARSE"]
+    i += 1
+    let name = ""
+    while (i < len(src)) and (xml_name_char(((src)[i] otherwise "")) == 1) bounded 256:
+        name += ((src)[i] otherwise "")
+        i += 1
+    if name == "":
+        return [xml_empty(), i, "E_XML_PARSE"]
+    let keys = []
+    let vals = []
+    while (i < len(src)) and (((src)[i] otherwise "") == " ") bounded 256:
+        i += 1
+        let ak = ""
+        while (i < len(src)) and (xml_name_char(((src)[i] otherwise "")) == 1) bounded 256:
+            ak += ((src)[i] otherwise "")
+            i += 1
+        if ((src)[i] otherwise "") != "=":
+            return [xml_empty(), i, "E_XML_ATTR"]
+        i += 1
+        if ((src)[i] otherwise "") != "\"":
+            return [xml_empty(), i, "E_XML_ATTR"]
+        i += 1
+        let av = ""
+        while (i < len(src)) and (((src)[i] otherwise "") != "\"") bounded 10000:
+            av += ((src)[i] otherwise "")
+            i += 1
+        if ((src)[i] otherwise "") != "\"":
+            return [xml_empty(), i, "E_XML_ATTR"]
+        i += 1
+        list_push(keys, ak)
+        list_push(vals, xml_unescape(av))
+    if ((src)[i] otherwise "") == "/":
+        if ((src)[(i + 1)] otherwise "") != ">":
+            return [xml_empty(), i, "E_XML_PARSE"]
+        return [XmlNode(name: name, text: "", attr_keys: keys, attr_vals: vals, children: []), (i + 2), ""]
+    if ((src)[i] otherwise "") != ">":
+        return [xml_empty(), i, "E_XML_PARSE"]
+    i += 1
+    let text = ""
+    let children = []
+    while i < len(src) bounded 100000:
+        if ((src)[i] otherwise "") == "<":
+            if ((src)[(i + 1)] otherwise "") == "/":
+                let close = ("</" + name) + ">"
+                if xml_starts(src, i, close) == 0:
+                    return [xml_empty(), i, "E_XML_CLOSE"]
+                return [XmlNode(name: name, text: xml_unescape(text), attr_keys: keys, attr_vals: vals, children: children), (i + len(close)), ""]
+            let child = xml_parse_node(src, i, (depth + 1))
+            if ((child)[2] otherwise "") != "":
+                return child
+            list_push(children, ((child)[0] otherwise xml_empty()))
+            i = ((child)[1] otherwise i)
+        else:
+            text += ((src)[i] otherwise "")
+            i += 1
+    return [xml_empty(), i, "E_XML_CLOSE"]
+
+action xml_name_char(c: text) -> num:
+    if (c >= "a") and (c <= "z"):
+        return 1
+    if (c >= "A") and (c <= "Z"):
+        return 1
+    if (c >= "0") and (c <= "9"):
+        return 1
+    if (c == "_") or (c == "-") or (c == ":"):
+        return 1
+    return 0
+
+action xml_text(doc: XmlDoc) -> text:
+    if (doc).ok == false:
+        return ""
+    return ((doc).root).text
+
+action xml_attr(doc: XmlDoc, key: text) -> text:
+    if (doc).ok == false:
+        return ""
+    let i = 0
+    while i < len(((doc).root).attr_keys) bounded 256:
+        if ((((doc).root).attr_keys)[i] otherwise "") == key:
+            return ((((doc).root).attr_vals)[i] otherwise "")
+        i += 1
+    return ""

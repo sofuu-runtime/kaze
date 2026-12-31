@@ -1,0 +1,119 @@
+# lib/yaml.kaze -- practical YAML subset: maps, lists, scalars, comments.
+# Indentation is spaces. Anchors, tags, and multiline blocks are rejected.
+
+use "./text.kaze"
+
+record YamlVal:
+    kind: text
+    str: text
+    num: num
+    b: bool
+    items: list
+    keys: list
+    vals: list
+
+record YamlDoc:
+    ok: bool
+    code: text
+    root: YamlVal
+
+action yaml_nil() -> YamlVal:
+    return YamlVal(kind: "nil", str: "", num: 0, b: false, items: [], keys: [], vals: [])
+
+action yaml_str(s: text) -> YamlVal:
+    return YamlVal(kind: "str", str: s, num: 0, b: false, items: [], keys: [], vals: [])
+
+action yaml_num(n: num) -> YamlVal:
+    return YamlVal(kind: "num", str: "", num: n, b: false, items: [], keys: [], vals: [])
+
+action yaml_bool(v: bool) -> YamlVal:
+    return YamlVal(kind: "bool", str: "", num: 0, b: v, items: [], keys: [], vals: [])
+
+action yaml_scalar(raw: text) -> YamlVal:
+    let s = text_trim(raw)
+    if (s == "true") or (s == "True"):
+        return yaml_bool(true)
+    if (s == "false") or (s == "False"):
+        return yaml_bool(false)
+    if (s == "null") or (s == "~") or (s == ""):
+        return yaml_nil()
+    if text_is_num(s):
+        return yaml_num(text_to_num(s))
+    if (len(s) >= 2) and (((s)[0] otherwise "") == "\"") and (((s)[(len(s) - 1)] otherwise "") == "\""):
+        return yaml_str(text_slice(s, 1, (len(s) - 2)))
+    return yaml_str(s)
+
+action yaml_indent(line: text) -> num:
+    let n = 0
+    while (n < len(line)) and (((line)[n] otherwise "") == " ") bounded 256:
+        n += 1
+    return n
+
+action yaml_parse(src: text) -> YamlDoc:
+    let lines = text_split(src, "\n")
+    let keys = []
+    let vals = []
+    let i = 0
+    while i < len(lines) bounded 100000:
+        let raw = ((lines)[i] otherwise "")
+        let line = text_trim(raw)
+        if (line != "") and (text_starts_with(line, "#") == 0):
+            if text_starts_with(line, "- ") == 1:
+                return YamlDoc(ok: false, code: "E_YAML_ROOT", root: yaml_nil())
+            let colon = text_index_of(line, ":")
+            if colon < 0:
+                return YamlDoc(ok: false, code: "E_YAML_MAP", root: yaml_nil())
+            let k = text_trim(text_slice(line, 0, colon))
+            let rest = text_trim(text_slice(line, (colon + 1), (len(line) - colon - 1)))
+            if rest == "":
+                let items = []
+                let j = (i + 1)
+                let going = 1
+                while (j < len(lines)) and (going == 1) bounded 100000:
+                    let nxt = ((lines)[j] otherwise "")
+                    let t = text_trim(nxt)
+                    if t == "":
+                        j += 1
+                    elif yaml_indent(nxt) == 0:
+                        going = 0
+                    elif text_starts_with(t, "- ") == 1:
+                        list_push(items, yaml_scalar(text_slice(t, 2, (len(t) - 2))))
+                        j += 1
+                    else:
+                        going = 0
+                i = (j - 1)
+                list_push(keys, k)
+                list_push(vals, YamlVal(kind: "arr", str: "", num: 0, b: false, items: items, keys: [], vals: []))
+            else:
+                list_push(keys, k)
+                list_push(vals, yaml_scalar(rest))
+        i += 1
+    return YamlDoc(ok: true, code: "", root: YamlVal(kind: "tbl", str: "", num: 0, b: false, items: [], keys: keys, vals: vals))
+
+action yaml_get(doc: YamlDoc, key: text) -> YamlVal:
+    if (doc).ok == false:
+        return yaml_nil()
+    let i = 0
+    while i < len(((doc).root).keys) bounded 100000:
+        if ((((doc).root).keys)[i] otherwise "") == key:
+            return ((((doc).root).vals)[i] otherwise yaml_nil())
+        i += 1
+    return yaml_nil()
+
+action yaml_get_str(doc: YamlDoc, key: text, fallback: text) -> text:
+    let v = yaml_get(doc, key)
+    if (v).kind == "str":
+        return (v).str
+    return fallback
+
+action yaml_get_num(doc: YamlDoc, key: text, fallback: num) -> num:
+    let v = yaml_get(doc, key)
+    if (v).kind == "num":
+        return (v).num
+    return fallback
+
+action yaml_get_bool(doc: YamlDoc, key: text, fallback: bool) -> bool:
+    let v = yaml_get(doc, key)
+    if (v).kind == "bool":
+        return (v).b
+    return fallback

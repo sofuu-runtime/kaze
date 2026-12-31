@@ -985,10 +985,31 @@ action lsp_publish(uri, text, eol):
 
 # ── hover and definition ───────────────────────────────────────────────
 
+action lsp_std_summary(text, want_line):
+    let line = lsp_line_text(text, want_line)
+    if lsp_contains(line, "std/") == 0:
+        return ""
+    if lsp_contains(line, "std/json") == 1:
+        return "std/json -- RFC 8259 parse and stringify"
+    if lsp_contains(line, "std/fs") == 1:
+        return "std/fs -- capability-gated filesystem access"
+    if lsp_contains(line, "std/csv") == 1:
+        return "std/csv -- RFC 4180 rows"
+    if lsp_contains(line, "std/toml") == 1:
+        return "std/toml -- practical TOML subset"
+    if lsp_contains(line, "std/") == 1:
+        return "std/ module -- see lib/README.md"
+    return ""
+
 action lsp_hover_result(text, want_line, want_char, uri):
     let word = lsp_word_at(text, want_line, want_char)
     let decls = lsp_scan_decls(text)
     let d = lsp_find_decl(decls, ((word)[0] otherwise ""))
+    let summary = lsp_std_summary(text, want_line)
+    if (len((d).name) == 0) and (summary != ""):
+        let markdown = summary
+        let range = lsp_range_json(want_line, ((word)[1] otherwise 0), ((word)[2] otherwise 0))
+        return ("{\"contents\":{\"kind\":\"markdown\",\"value\":" + lsp_jstr(markdown) + "},\"range\":" + range + "}")
     if len((d).name) == 0:
         return "null"
     let markdown = ("```kaze\n" + (d).signature + "\n```\n\nDeclared at line " + (d).line + " of " + uri + ".")

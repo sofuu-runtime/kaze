@@ -1,0 +1,20 @@
+use "./../../ext/tcp/tcp.kaze"
+use "./../../lib/assert.kaze"
+needs log, net
+
+action main() -> num:
+    let t = tally_new()
+    let srv = tcp_listen("127.0.0.1", 0)
+    t = assert_true(t, "listen", srv > 0)
+    let port = tcp_port(srv)
+    t = assert_true(t, "port", port > 0)
+    let cli = tcp_connect("127.0.0.1", port, 2000)
+    t = assert_true(t, "connect", cli > 0)
+    let acc = tcp_accept(srv, 2000)
+    t = assert_true(t, "accept", acc > 0)
+    t = assert_true(t, "send", tcp_send(cli, "ping"))
+    t = assert_eq(t, "recv", tcp_recv(acc, 2000), "ping")
+    t = assert_true(t, "close cli", tcp_close(cli))
+    t = assert_true(t, "close acc", tcp_close(acc))
+    t = assert_true(t, "close srv", tcp_close(srv))
+    return tally_done(t, "tcp")

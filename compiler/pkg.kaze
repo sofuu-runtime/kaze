@@ -21,6 +21,15 @@ record PkgDep:
     network: num
     raw: str
 
+record PkgExt:
+    name: str
+    path: str
+    header: str
+    sources: list
+    system_libs: list
+    needs: list
+    targets: list
+
 record PkgManifest:
     name: str
     version: str
@@ -30,6 +39,7 @@ record PkgManifest:
     backend: str
     release: num
     output: str
+    extensions: list
 
 record PkgLockEntry:
     path: str
@@ -45,7 +55,7 @@ record PkgMod:
 
 action pkg_empty_manifest() -> PkgManifest:
     ensure (result).release == 0
-    return PkgManifest(name: "", version: "", entry: "", deps: [], allow: [], backend: "c99", release: 0, output: "")
+    return PkgManifest(name: "", version: "", entry: "", deps: [], allow: [], backend: "c99", release: 0, output: "", extensions: [])
 
 action pkg_trim(s: text) -> text:
     let n = len(s)
@@ -291,6 +301,14 @@ action pkg_manifest_parse(text: text) -> list:
     let backend = "c99"
     let release = 0
     let output = ""
+    let extensions = []
+    let ext_name = ""
+    let ext_path = ""
+    let ext_header = ""
+    let ext_sources = []
+    let ext_libs = []
+    let ext_needs = []
+    let ext_targets = []
     let section = ""
     let diags = []
     let n = len(text)
@@ -306,7 +324,18 @@ action pkg_manifest_parse(text: text) -> list:
             if ((line)[0] otherwise "") == "[":
                 let close = mz_index(line, "]", 0)
                 if close > 0:
+                    if (ext_name != "") and (mz_starts(section, "extensions.") == 1):
+                        extensions += [PkgExt(name: ext_name, path: ext_path, header: ext_header, sources: ext_sources, system_libs: ext_libs, needs: ext_needs, targets: ext_targets)]
                     section = pkg_trim(mz_slice(line, 1, close))
+                    ext_name = ""
+                    ext_path = ""
+                    ext_header = ""
+                    ext_sources = []
+                    ext_libs = []
+                    ext_needs = []
+                    ext_targets = []
+                    if mz_starts(section, "extensions.") == 1:
+                        ext_name = mz_slice(section, 11, len(section))
             else:
                 let eq = mz_index(line, "=", 0)
                 if eq > 0:
@@ -334,7 +363,22 @@ action pkg_manifest_parse(text: text) -> list:
                                 release = 1
                         elif key == "output":
                             output = pkg_unquote(val)
-    let mf = PkgManifest(name: name, version: version, entry: entry, deps: deps, allow: allow, backend: backend, release: release, output: output)
+                    elif mz_starts(section, "extensions.") == 1:
+                        if key == "path":
+                            ext_path = pkg_unquote(val)
+                        elif key == "header":
+                            ext_header = pkg_unquote(val)
+                        elif key == "sources":
+                            ext_sources = pkg_array_words(val)
+                        elif key == "system_libs":
+                            ext_libs = pkg_array_words(val)
+                        elif key == "needs":
+                            ext_needs = pkg_array_words(val)
+                        elif key == "targets":
+                            ext_targets = pkg_array_words(val)
+    if (ext_name != "") and (mz_starts(section, "extensions.") == 1):
+        extensions += [PkgExt(name: ext_name, path: ext_path, header: ext_header, sources: ext_sources, system_libs: ext_libs, needs: ext_needs, targets: ext_targets)]
+    let mf = PkgManifest(name: name, version: version, entry: entry, deps: deps, allow: allow, backend: backend, release: release, output: output, extensions: extensions)
     return [mf, diags]
 
 action pkg_parse_lock(text: text) -> list:
@@ -352,7 +396,7 @@ action pkg_parse_lock(text: text) -> list:
         let raw = mz_slice(text, i, nl)
         let line = pkg_trim(pkg_strip_comment(raw))
         i = (nl + 1)
-        if line == "[[module]]":
+        if (line == "[[module]]") or (line == "[[extension]]"):
             if (in_mod == 1) and (path != ""):
                 entries += [PkgLockEntry(path: path, sha256: sha, needs: needs)]
             path = ""
@@ -410,6 +454,8 @@ action pkg_family(word: text) -> text:
         return "sensor"
     if (head == "fan") or (head == "mister") or (head == "pump") or (head == "relay") or (head == "valve") or (head == "motor") or (head == "light"):
         return "device"
+    if head == "fs":
+        return "memory"
     return head
 
 action pkg_allow_families(words: list) -> list:
@@ -607,12 +653,81 @@ action pkg_collect(mf: PkgManifest, root: text) -> list:
             let fam = pkg_family(w)
             if pkg_list_has(allow_fams, fam) == 0:
                 diags += [diag_in("E_KAZE_CAP_DENIED", 1, ("module '" + (m).path + "' needs capability '" + fam + "' (from '" + w + "') not declared in root kaze.toml [capabilities] allow"), (m).file)]
+    let ext_diags = pkg_audit_extensions(mf, root, allow_fams)
+    for d in ext_diags:
+        diags += [d]
     return [mods, diags]
+
+action pkg_lib_char_ok(c: text) -> num:
+    if (c >= "a") and (c <= "z"):
+        return 1
+    if (c >= "A") and (c <= "Z"):
+        return 1
+    if (c >= "0") and (c <= "9"):
+        return 1
+    if c == "_":
+        return 1
+    return 0
+
+action pkg_lib_token_ok(tok: text) -> num:
+    if tok == "":
+        return 0
+    let i = 0
+    let n = len(tok)
+    while i < n bounded 128:
+        if pkg_lib_char_ok(((tok)[i] otherwise "")) == 0:
+            return 0
+        i += 1
+    if (tok == "sqlite3") or (tok == "z") or (tok == "zstd") or (tok == "png") or (tok == "jpeg") or (tok == "webp"):
+        return 1
+    if (tok == "avformat") or (tok == "avcodec") or (tok == "avutil") or (tok == "swscale") or (tok == "swresample"):
+        return 1
+    if (tok == "m") or (tok == "pthread"):
+        return 1
+    return 0
+
+action pkg_audit_extensions(mf: PkgManifest, root: text, allow_fams: list) -> list:
+    let diags = []
+    for e in (mf).extensions:
+        if (e).name == "":
+            diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, "extension is missing a name", "kaze.toml")]
+        if (e).path == "":
+            diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension '" + (e).name + "' is missing path"), "kaze.toml")]
+        else:
+            let dir = mz_normalize(mz_join(root, (e).path))
+            if pkg_under_root(dir, root) == 0:
+                diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension '" + (e).name + "' path escapes the project root"), "kaze.toml")]
+            elif mz_confined(dir, root) == 0:
+                diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension '" + (e).name + "' resolves outside the project root through a symlink"), "kaze.toml")]
+            else:
+                for src in (e).sources:
+                    let sp = mz_normalize(mz_join(dir, src))
+                    if pkg_under_root(sp, root) == 0:
+                        diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension source '" + src + "' escapes the project root"), "kaze.toml")]
+                    elif mz_confined(sp, root) == 0:
+                        diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension source '" + src + "' resolves outside the project root through a symlink"), "kaze.toml")]
+                    elif not source_exists(sp):
+                        diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension source missing: " + src), "kaze.toml")]
+                if (e).header != "":
+                    let hp = mz_normalize(mz_join(dir, (e).header))
+                    if (pkg_under_root(hp, root) == 0) or (mz_confined(hp, root) == 0):
+                        diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension header escapes the project root"), "kaze.toml")]
+        for lib in (e).system_libs:
+            if pkg_lib_token_ok(lib) == 0:
+                diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("unsafe or unknown system_libs token '" + lib + "'"), "kaze.toml")]
+        for nd in (e).needs:
+            let fam = pkg_family(nd)
+            if pkg_list_has(allow_fams, fam) == 0:
+                diags += [diag_in("E_KAZE_CAP_DENIED", 1, ("extension '" + (e).name + "' needs capability '" + fam + "' not declared in root kaze.toml [capabilities] allow"), "kaze.toml")]
+    return diags
 
 action pkg_quote(s: text) -> text:
     return ("\"" + s + "\"")
 
 action pkg_lock_emit(mods: list) -> text:
+    return pkg_lock_emit_ext(mods, [], ".")
+
+action pkg_lock_emit_ext(mods: list, extensions: list, root: text) -> text:
     let out = "# kaze.lock -- content-addressed module digests. Generated by `kaze pkg lock`.\nversion = 1\n"
     for m in mods:
         let needs_text = ""
@@ -624,6 +739,38 @@ action pkg_lock_emit(mods: list) -> text:
             else:
                 needs_text = (needs_text + ", " + pkg_quote(nd))
         out = (out + "\n[[module]]\npath = " + pkg_quote((m).path) + "\nsha256 = " + pkg_quote((m).sha256) + "\nneeds = [" + needs_text + "]\n")
+    for e in extensions:
+        let dir = mz_normalize(mz_join(root, (e).path))
+        for src in (e).sources:
+            let sp = mz_normalize(mz_join(dir, src))
+            let digest = ""
+            if source_exists(sp):
+                digest = sha256_hex(source_read(sp))
+            let rel = pkg_relpath(sp, root)
+            let needs_text = ""
+            let first = 1
+            for nd in (e).needs:
+                if first == 1:
+                    needs_text = pkg_quote(nd)
+                    first = 0
+                else:
+                    needs_text = (needs_text + ", " + pkg_quote(nd))
+            out = (out + "\n[[extension]]\npath = " + pkg_quote(rel) + "\nsha256 = " + pkg_quote(digest) + "\nneeds = [" + needs_text + "]\n")
+        if (e).header != "":
+            let hp = mz_normalize(mz_join(dir, (e).header))
+            let digest = ""
+            if source_exists(hp):
+                digest = sha256_hex(source_read(hp))
+            let rel = pkg_relpath(hp, root)
+            let needs_text = ""
+            let first = 1
+            for nd in (e).needs:
+                if first == 1:
+                    needs_text = pkg_quote(nd)
+                    first = 0
+                else:
+                    needs_text = (needs_text + ", " + pkg_quote(nd))
+            out = (out + "\n[[extension]]\npath = " + pkg_quote(rel) + "\nsha256 = " + pkg_quote(digest) + "\nneeds = [" + needs_text + "]\n")
     return out
 
 action pkg_find_lock(entries: list, path: text) -> PkgLockEntry:
@@ -670,7 +817,46 @@ action pkg_verify_entries(mods: list, entries: list) -> list:
             if (m).path == (e).path:
                 found = 1
         if found == 0:
-            diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("locked module '" + (e).path + "' is not reachable from the project entry"), "kaze.lock")]
+            let p = (e).path
+            let is_ext = 0
+            if (len(p) >= 2) and (mz_slice(p, (len(p) - 2), len(p)) == ".c"):
+                is_ext = 1
+            if (len(p) >= 2) and (mz_slice(p, (len(p) - 2), len(p)) == ".h"):
+                is_ext = 1
+            if is_ext == 0:
+                diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("locked module '" + (e).path + "' is not reachable from the project entry"), "kaze.lock")]
+    return diags
+
+action pkg_verify_extensions(extensions: list, entries: list, root: text) -> list:
+    let diags = []
+    for e in extensions:
+        let dir = mz_normalize(mz_join(root, (e).path))
+        for src in (e).sources:
+            let sp = mz_normalize(mz_join(dir, src))
+            let rel = pkg_relpath(sp, root)
+            let live = ""
+            if source_exists(sp):
+                live = sha256_hex(source_read(sp))
+            let locked = pkg_find_lock(entries, rel)
+            if (locked).path == "":
+                diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension source '" + rel + "' is not recorded in kaze.lock; run kaze pkg lock"), rel)]
+            elif (locked).sha256 != live:
+                diags += [diag_in("E_KAZE_PKG_CHECKSUM_MISMATCH", 1, ("extension source '" + rel + "' digest does not match kaze.lock"), rel)]
+            elif pkg_same_words((locked).needs, (e).needs) == 0:
+                diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension source '" + rel + "' needs list in kaze.lock does not match kaze.toml; run kaze pkg lock"), rel)]
+        if (e).header != "":
+            let hp = mz_normalize(mz_join(dir, (e).header))
+            let rel = pkg_relpath(hp, root)
+            let live = ""
+            if source_exists(hp):
+                live = sha256_hex(source_read(hp))
+            let locked = pkg_find_lock(entries, rel)
+            if (locked).path == "":
+                diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension header '" + rel + "' is not recorded in kaze.lock; run kaze pkg lock"), rel)]
+            elif (locked).sha256 != live:
+                diags += [diag_in("E_KAZE_PKG_CHECKSUM_MISMATCH", 1, ("extension header '" + rel + "' digest does not match kaze.lock"), rel)]
+            elif pkg_same_words((locked).needs, (e).needs) == 0:
+                diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension header '" + rel + "' needs list in kaze.lock does not match kaze.toml; run kaze pkg lock"), rel)]
     return diags
 
 # The entry point of compiler mode `pkg`: src is the kaze.toml contents
@@ -692,7 +878,7 @@ action pkg_dispatch(src: text, sub: text, extra: text) -> text:
         if len(diags) > 0:
             let status = exit_code(1)
             return pkg_join_diags(diags)
-        return pkg_lock_emit(mods)
+        return pkg_lock_emit_ext(mods, (mf).extensions, root)
     # Default and `verify`: the lock must exist and agree with every module.
     if sub == "verify":
         let lockpath = mz_normalize(mz_join(root, "kaze.lock"))
@@ -703,6 +889,9 @@ action pkg_dispatch(src: text, sub: text, extra: text) -> text:
             let entries = pkg_parse_lock(locktext)
             let more = pkg_verify_entries(mods, entries)
             for d in more:
+                diags += [d]
+            let ext_more = pkg_verify_extensions((mf).extensions, entries, root)
+            for d in ext_more:
                 diags += [d]
         if len(diags) > 0:
             let status = exit_code(1)

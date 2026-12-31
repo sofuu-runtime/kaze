@@ -1,0 +1,33 @@
+# lib/edit.kaze -- Levenshtein distance. Bounded lengths.
+
+action edit_distance(a: text, b: text) -> num:
+    if len(a) > 256:
+        return (0 - 1)
+    if len(b) > 256:
+        return (0 - 1)
+    let prev = []
+    let j = 0
+    while j <= len(b) bounded 257:
+        list_push(prev, j)
+        j += 1
+    let i = 0
+    while i < len(a) bounded 256:
+        let cur = [(i + 1)]
+        j = 0
+        while j < len(b) bounded 256:
+            let cost = 1
+            if ((a)[i] otherwise "") == ((b)[j] otherwise ""):
+                cost = 0
+            let del = (((prev)[(j + 1)] otherwise 0) + 1)
+            let ins = (((cur)[j] otherwise 0) + 1)
+            let sub = (((prev)[j] otherwise 0) + cost)
+            let best = del
+            if ins < best:
+                best = ins
+            if sub < best:
+                best = sub
+            list_push(cur, best)
+            j += 1
+        prev = cur
+        i += 1
+    return ((prev)[len(b)] otherwise 0)

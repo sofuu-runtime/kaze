@@ -1,0 +1,8 @@
+use "./../../lib/hmac512.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq(t, "rfc", hmac_sha512_hex("key", "hello"), "ff06ab36757777815c008d32c8e14a705b4e7bf310351a06a23b612dc4c7433e7757d20525a5593b71020ea2ee162d2311b247e9855862b270122419652c0c92")
+    return tally_done(t, "hmac512")

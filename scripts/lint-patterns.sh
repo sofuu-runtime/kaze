@@ -61,7 +61,7 @@ def walk_files(exts=None, roots=None, skip_dirs=None):
 CHECKS += 1
 decoder_files = {
     "compiler/lsp.kaze", "compiler/lexer.kaze", "compiler/machine.kaze",
-    "compiler/kaze_self.kaze", "lib/regex.kaze",
+    "compiler/kaze_self.kaze", "lib/regex.kaze", "lib/toml.kaze",
 }
 r_pattern = re.compile(r'==\s*"r"')
 for rel in walk_files(exts=(".kaze", ".c", ".h"),

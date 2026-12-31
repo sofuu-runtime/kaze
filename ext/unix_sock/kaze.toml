@@ -1,0 +1,15 @@
+[package]
+name = "kaze-unix-sock"
+version = "0.1.0"
+entry = "unix_sock.kaze"
+
+[capabilities]
+allow = ["net"]
+
+[extensions.unix_sock]
+path = "."
+header = "kaze_ext_unix_sock.h"
+sources = ["kaze_ext_unix_sock.c"]
+system_libs = []
+needs = ["net"]
+targets = ["native"]

@@ -1,0 +1,71 @@
+# lib/nmea.kaze -- NMEA GGA/RMC parse. Checksum required.
+
+record NmeaFix:
+    ok: bool
+    kind: text
+    lat: text
+    lon: text
+    err: text
+
+action nmea_checksum_ok(line: text) -> bool:
+    let star = (0 - 1)
+    let i = 0
+    while i < len(line) bounded 256:
+        if ((line)[i] otherwise "") == "*":
+            star = i
+        i += 1
+    if star < 1:
+        return false
+    if ((line)[0] otherwise "") != "$":
+        return false
+    let x = 0
+    i = 1
+    while i < star bounded 256:
+        x = (x ^ code(((line)[i] otherwise "")))
+        i += 1
+    if (star + 2) >= len(line):
+        return false
+    let hi = nmea_hex(((line)[(star + 1)] otherwise ""))
+    let lo = nmea_hex(((line)[(star + 2)] otherwise ""))
+    if (hi < 0) or (lo < 0):
+        return false
+    return x == ((hi * 16) + lo)
+
+action nmea_hex(c: text) -> num:
+    let n = code(c)
+    if (n >= 48) and (n <= 57):
+        return (n - 48)
+    if (n >= 65) and (n <= 70):
+        return (n - 55)
+    if (n >= 97) and (n <= 102):
+        return (n - 87)
+    return (0 - 1)
+
+action nmea_parse(line: text) -> NmeaFix:
+    if nmea_checksum_ok(line) == false:
+        return NmeaFix(ok: false, kind: "", lat: "", lon: "", err: "E_NMEA_CHECKSUM")
+    let fields = []
+    let cur = ""
+    let i = 1
+    while i < len(line) bounded 256:
+        let c = ((line)[i] otherwise "")
+        if (c == ",") or (c == "*"):
+            list_push(fields, cur)
+            cur = ""
+            if c == "*":
+                i = len(line)
+        else:
+            cur += c
+        i += 1
+    let kind = ((fields)[0] otherwise "")
+    let lat = ""
+    let lon = ""
+    if (kind == "GPGGA") or (kind == "GNGGA"):
+        lat = ((fields)[2] otherwise "")
+        lon = ((fields)[4] otherwise "")
+    elif (kind == "GPRMC") or (kind == "GNRMC"):
+        lat = ((fields)[3] otherwise "")
+        lon = ((fields)[5] otherwise "")
+    else:
+        return NmeaFix(ok: false, kind: kind, lat: "", lon: "", err: "E_NMEA_KIND")
+    return NmeaFix(ok: true, kind: kind, lat: lat, lon: lon, err: "")

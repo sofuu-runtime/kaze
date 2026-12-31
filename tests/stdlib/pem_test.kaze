@@ -1,0 +1,13 @@
+use "./../../lib/pem.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let src = "-----BEGIN TEST-----\nSGk=\n-----END TEST-----\n"
+    let blk = pem_decode(src)
+    t = assert_true(t, "ok", (blk).ok)
+    t = assert_eq(t, "label", (blk).label, "TEST")
+    t = assert_eq_num(t, "der", len((blk).der), 2)
+    t = assert_false(t, "bad", (pem_decode("nope")).ok)
+    return tally_done(t, "pem")

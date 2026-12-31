@@ -1,0 +1,22 @@
+# lib/result.kaze -- helpers over language-level Result.
+
+action result_ok(value: text):
+    return Result_Ok(value)
+
+action result_err(error: text):
+    return Result_Err("Invalid", error)
+
+action result_is_ok(r) -> bool:
+    return is_ok(r)
+
+action result_unwrap_or(r, fallback: text) -> text:
+    return unwrap_or(r, fallback)
+
+action result_error(r) -> text:
+    match r:
+        Ok(v):
+            return ""
+        Err(e):
+            return e
+        _:
+            return ""

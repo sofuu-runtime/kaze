@@ -1,0 +1,2 @@
+# ext/syslog/syslog.kaze -- Plan 38 wrapper. C owns syslog_*.
+needs memory

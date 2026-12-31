@@ -1,0 +1,2 @@
+# ext/http_server/http_server.kaze -- Plan 37 wrapper. C owns http_serve_*.
+needs net

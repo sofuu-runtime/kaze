@@ -1,0 +1,2 @@
+# ext/mqtt/mqtt.kaze -- Plan 38 MQTT 3.1.1 client. C owns mqtt_*.
+needs net

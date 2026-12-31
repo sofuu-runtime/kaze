@@ -1,0 +1,20 @@
+use "./../../ext/echo_demo/echo.kaze"
+# tests/ext/echo_test.kaze -- E0 echo demo through the generic linker.
+needs log
+
+action main() -> num:
+    let got = echo_say("ping")
+    if got != "ping":
+        log.info("FAIL echo")
+        return 1
+    let caught = 0
+    try:
+        let ignored = echo_boom()
+        log.info(ignored)
+    otherwise:
+        caught = 1
+    if caught == 0:
+        log.info("FAIL recover")
+        return 1
+    log.info("OK echo_demo")
+    return 0

@@ -1,0 +1,39 @@
+# lib/wrap.kaze -- word wrap at a column. Bounded lines.
+
+action wrap_text(t: text, width: num) -> text:
+    let w = width
+    if w < 1:
+        w = 1
+    let out = ""
+    let line = ""
+    let word = ""
+    let i = 0
+    while i <= len(t) bounded 100000:
+        let c = ""
+        if i < len(t):
+            c = ((t)[i] otherwise "")
+        if (i == len(t)) or (c == " ") or (c == "\n"):
+            if len(word) > 0:
+                if len(line) == 0:
+                    line = word
+                elif (len(line) + 1 + len(word)) <= w:
+                    line = ((line + " ") + word)
+                else:
+                    if len(out) > 0:
+                        out += "\n"
+                    out += line
+                    line = word
+                word = ""
+            if c == "\n":
+                if len(out) > 0:
+                    out += "\n"
+                out += line
+                line = ""
+        else:
+            word += c
+        i += 1
+    if len(line) > 0:
+        if len(out) > 0:
+            out += "\n"
+        out += line
+    return out

@@ -55,6 +55,12 @@ action token_kind_code(k):
         return 9
     if k == "BAD_NUM":
         return 10
+    if k == "HOSTILE_CHAR":
+        return 12
+    if k == "INDENT_MIX":
+        return 13
+    if k == "LIMIT_ERR":
+        return 14
     return 11
 
 action token_kind_name(c):
@@ -78,6 +84,12 @@ action token_kind_name(c):
         return "SYM"
     if c == 10:
         return "BAD_NUM"
+    if c == 12:
+        return "HOSTILE_CHAR"
+    if c == 13:
+        return "INDENT_MIX"
+    if c == 14:
+        return "LIMIT_ERR"
     return "EOF"
 
 # A token whose text is a window into the source at (at, at + len(t)).
@@ -302,6 +314,18 @@ action make_parallel_for(var, list_expr, body, l):
 action make_try(err_name, body, other_block, l):
     return make_node("TRY", err_name, "", 0, [body, other_block], l)
 
+action make_match_arm(tag, bind_name, body, l):
+    return make_node("MATCH_ARM", tag, bind_name, 0, [body], l)
+
+action make_match(subject, arms, l):
+    let kids = [subject]
+    for a in arms:
+        kids += [a]
+    return make_node("MATCH", "", "", 0, kids, l)
+
+action make_try_prop(expr, l):
+    return make_node("TRY_PROP", "", "", 0, [expr], l)
+
 # ── phase 13: deterministic concurrency ─────────────────────────────────
 #
 # Four statement shapes and one expression shape, all lowering to the
@@ -395,8 +419,14 @@ action make_wcet(text, l):
 action make_fail_decl(code, l):
     return make_node("FAIL_DECL", code, "", 0, [], l)
 
+action make_fail_stmt(code, l):
+    return make_node("FAIL_STMT", code, "", 0, [], l)
+
 action make_mock_rule(verb, ret_kind, ret_val, l):
     return make_node("MOCK_RULE", verb, ret_kind, 0, [ret_val], l)
+
+action make_mock_rule_pat(verb, ret_kind, ret_val, arg_pat, l):
+    return make_node("MOCK_RULE", verb, ret_kind, 0, [ret_val, make_str(arg_pat, l)], l)
 
 action make_mock_block(family, rules, l):
     return make_node("MOCK", family, "", 0, rules, l)
@@ -643,8 +673,10 @@ action is_angle_unit(u):
 # Declared capability names resolve to a family: fan is a device instance,
 # lidar a sensor, and a family name is itself.
 action family_of_word(w):
-    if (w == "drone") or (w == "rover") or (w == "sensor") or (w == "device") or (w == "memory") or (w == "policy") or (w == "log") or (w == "alert") or (w == "ai") or (w == "tool") or (w == "swarm"):
+    if (w == "drone") or (w == "rover") or (w == "sensor") or (w == "device") or (w == "memory") or (w == "policy") or (w == "log") or (w == "alert") or (w == "ai") or (w == "tool") or (w == "swarm") or (w == "storage") or (w == "media") or (w == "net") or (w == "proc"):
         return w
+    if w == "fs":
+        return "memory"
     if w == "tools":
         return "tool"
     if (w == "agent") or (w == "model") or (w == "llm"):
@@ -1537,10 +1569,41 @@ action unescape_text(src, from, to) -> text:
 # The tokens accumulate in one list. It is appended to and returned and never
 # read in between, which is exactly the shape the append-only planner proves, so
 # the buffer grows in place and a token costs a copy of nothing.
+# Return 1 when src[i..] starts with a hostile BiDi / zero-width / BOM sequence
+# (U+202A..U+202E, U+2066..U+2069, U+200B..U+200F, U+061C, U+FEFF).
+action lex_byte(src, i) -> num:
+    return code(((src)[i] otherwise ""))
+
+action hostile_utf8_len(src, i, total) -> num:
+    let b0 = lex_byte(src, i)
+    if (b0 < 32) and (b0 != 9) and (b0 != 10) and (b0 != 13):
+        return 1
+    if b0 == 127:
+        return 1
+    if (b0 == 216) and ((i + 1) < total):
+        if lex_byte(src, (i + 1)) == 156:
+            return 2
+    if (b0 == 226) and ((i + 2) < total):
+        let b1 = lex_byte(src, (i + 1))
+        let b2 = lex_byte(src, (i + 2))
+        if (b1 == 128) and (((b2 >= 139) and (b2 <= 143)) or ((b2 >= 170) and (b2 <= 174))):
+            return 3
+        if (b1 == 129) and (b2 >= 166) and (b2 <= 169):
+            return 3
+    if (b0 == 239) and ((i + 2) < total):
+        if (lex_byte(src, (i + 1)) == 187) and (lex_byte(src, (i + 2)) == 191):
+            return 3
+    return 0
+
 action tokenize(src):
     let meta = nums_new()
     let lens = nums_new()
     let strs = vbuf_new()
+    # Hard file-size DoS ceiling (4 MiB; Plan 34 S1)
+    if len(src) > 4194304:
+        token_push_text(meta, lens, strs, "LIMIT_ERR", "source exceeds 4 MiB limit", 1, 0)
+        token_push(meta, lens, "EOF", "", 1, 0)
+        return TokenStream(src: src, meta: meta, lens: lens, strs: vbuf_list(strs), work: vbuf_new())
     # A Kaze token averages about 4.7 bytes of source (measured on the
     # compiler monolith: 228k tokens in 1.07 MB), and the arena never takes
     # an array back: geometric growth leaves every intermediate array behind.
@@ -1555,135 +1618,184 @@ action tokenize(src):
     let len = len(src)
     let i = 0
     let line = 1
+    let line_start = 0
+    let tok_n = 0
     let bracket_depth = 0
     let indent_stack = [0]
+    # Allow an optional leading UTF-8 BOM only at byte 0.
+    if (len >= 3) and (lex_byte(src, 0) == 239) and (lex_byte(src, 1) == 187) and (lex_byte(src, 2) == 191):
+        i = 3
+        line_start = 3
     # The ceiling is fuel, not a source limit: a 1 MB source needs more than a
     # million token steps on its own, and the old bound aborted the compiler.
     while i < len bounded 100000000000:
-        let c = ((src)[i] otherwise " ")
-        # 1. Skip spaces, tabs and a carriage return (CRLF line endings)
-        if (c == " ") or (c == "\t") or (c == "\r"):
-            i += 1
-        # 2. Comments
-
-        elif c == "#":
-            while (i < len) and (((src)[i] otherwise " ") != "\n") bounded 1000000000:
-                i += 1
-        # The newline itself will be processed next
-
-        # 3. Newlines and Indentation
-
-        elif c == "\n":
-            token_push(meta, lens, "NEWLINE", "\n", line, i)
-            i += 1
-            line += 1
-            # Count leading spaces on the next line
-            let spaces = 0
-            while (i < len) and (((src)[i] otherwise "x") == " ") bounded 1000000000:
-                spaces += 1
-                i += 1
-            # Ignore blank or comment-only lines, and lines inside brackets:
-            # indentation there is layout, not structure.
-            if (bracket_depth == 0) and (i < len) and (((src)[i] otherwise "x") != "\n") and (((src)[i] otherwise "x") != "#"):
-                let curr_ind = ((indent_stack)[(len(indent_stack) - 1)] otherwise 0)
-                if spaces > curr_ind:
-                    token_push(meta, lens, "INDENT", "", line, i)
-                    indent_stack += [spaces]
-                elif spaces < curr_ind:
-                    while (len(indent_stack) > 1) and (((indent_stack)[(len(indent_stack) - 1)] otherwise 0) > spaces) bounded 64:
-                        token_push(meta, lens, "DEDENT", "", line, i)
-                        # pop the stack: rebuild it one shorter
-                        let new_stack = []
-                        let stk_len = (len(indent_stack) - 1)
-                        let si = 0
-                        while si < stk_len bounded 64:
-                            new_stack += [((indent_stack)[si] otherwise 0)]
-                            si += 1
-                        indent_stack = new_stack
-        # 4. String literal
-
-        elif c == "\"":
-            let start = i
-            i += 1
-            let body_start = i
-            let esc_set = 0
-            while (i < len) and (((src)[i] otherwise "\"") != "\"") bounded 1000000000:
-                if (src)[i] == "\\":
-                    esc_set = 1
-                    i += 2
-                else:
-                    i += 1
-            let text = slice(src, body_start, i)
-            if esc_set == 1:
-                text = unescape_text(src, body_start, i)
-            # A string that never closes is a parse error, not something to
-            # recover from: handing the parser a token it cannot read makes
-            # the checker report E_KAZE_PARSE, which is what the reference
-            # engine does. (Recovering here meant `return "unclosed` passed
-            # `check`.)
-            let closed = 0
-            if (i < len) and (((src)[i] otherwise "x") == "\""):
-                closed = 1
-                i += 1
-            let kind = "STR"
-            if closed == 0:
-                kind = "UNTERMINATED_STR"
-            token_push_text(meta, lens, strs, kind, text, line, start)
-        # 5. Number literal
-
-        elif is_digit(c) == 1:
-            let start = i
-            let dots = 0
-            let bad = 0
-            while (i < len) and ((is_digit(((src)[i] otherwise "x")) == 1) or (((src)[i] otherwise "x") == ".")) bounded 1000000000:
-                if ((src)[i] otherwise "x") == ".":
-                    if dots == 1:
-                        # A second decimal point is malformed. Keep scanning so
-                        # the token still covers the whole text, then refuse it:
-                        # 1.2.3 used to be silent 1.23.
-                        bad = 1
-                    dots += 1
-                i += 1
-            let text = slice(src, start, i)
-            if bad == 1:
-                token_push_text(meta, lens, strs, "BAD_NUM", text, line, start)
-            else:
-                # C reads a leading zero as octal, so paste only the decimal
-                # spelling. A fraction keeps its leading zero (0.5, not .5).
-                let z = 0
-                if dots == 0:
-                    while ((z + 1) < len(text)) and (((text)[z] otherwise "x") == "0") bounded 1000000000:
-                        z += 1
-                if z > 0:
-                    token_push_text(meta, lens, strs, "NUM", slice(text, z, len(text)), line, start)
-                else:
-                    token_push(meta, lens, "NUM", text, line, start)
-        # 6. Identifier or Keyword
-
-        elif is_alpha(c) == 1:
-            let start = i
-            while (i < len) and (is_alphanumeric(((src)[i] otherwise "x")) == 1) bounded 1000000000:
-                i += 1
-            token_push(meta, lens, "IDENT", slice(src, start, i), line, start)
+        if (i - line_start) > 16384:
+            token_push_text(meta, lens, strs, "LIMIT_ERR", "line exceeds 16384 byte limit", line, i)
+            token_push(meta, lens, "EOF", "", line, i)
+            return TokenStream(src: src, meta: meta, lens: lens, strs: vbuf_list(strs), work: vbuf_new())
+        if tok_n > 500000:
+            token_push_text(meta, lens, strs, "LIMIT_ERR", "token count exceeds 500000 limit", line, i)
+            token_push(meta, lens, "EOF", "", line, i)
+            return TokenStream(src: src, meta: meta, lens: lens, strs: vbuf_list(strs), work: vbuf_new())
+        let hlen = hostile_utf8_len(src, i, len)
+        if hlen > 0:
+            token_push_text(meta, lens, strs, "HOSTILE_CHAR", "hostile control or BiDi character", line, i)
+            i += hlen
+            tok_n += 1
         else:
-            # 7. Two-character operators
-
-            let is_two = 0
-            if (i + 1) < len:
-                let two_s = slice(src, i, (i + 2))
-                if (two_s == "==") or (two_s == "!=") or (two_s == "<=") or (two_s == ">=") or (two_s == "<<") or (two_s == ">>") or (two_s == "+=") or (two_s == "-=") or (two_s == "*=") or (two_s == "/=") or (two_s == "%="):
-                    token_push(meta, lens, "OP", two_s, line, i)
-                    i += 2
-                    is_two = 1
-            # 8. Single-character symbols
-            if is_two == 0:
-                if ((c == "[") or (c == "(")):
-                    bracket_depth += 1
-                if ((c == "]") or (c == ")")):
-                    if bracket_depth > 0:
-                        bracket_depth -= 1
-                token_push(meta, lens, "SYM", c, line, i)
+            let c = ((src)[i] otherwise " ")
+            # 1. Skip spaces, tabs and a carriage return (CRLF line endings)
+            if (c == " ") or (c == "\t") or (c == "\r"):
                 i += 1
+            # 2. Comments
+
+            elif c == "#":
+                while (i < len) and (((src)[i] otherwise " ") != "\n") bounded 1000000000:
+                    let chl = hostile_utf8_len(src, i, len)
+                    if chl > 0:
+                        token_push_text(meta, lens, strs, "HOSTILE_CHAR", "hostile BiDi or control character in comment", line, i)
+                        i += chl
+                        tok_n += 1
+                    else:
+                        i += 1
+            # The newline itself will be processed next
+
+            # 3. Newlines and Indentation
+
+            elif c == "\n":
+                token_push(meta, lens, "NEWLINE", "\n", line, i)
+                tok_n += 1
+                i += 1
+                line += 1
+                line_start = i
+                # Count leading spaces on the next line; reject mixed tabs + spaces
+                let spaces = 0
+                let saw_tab = 0
+                let saw_sp = 0
+                while (i < len) and ((((src)[i] otherwise "x") == " ") or (((src)[i] otherwise "x") == "\t")) bounded 1000000000:
+                    if ((src)[i] otherwise "x") == "\t":
+                        saw_tab = 1
+                    else:
+                        saw_sp = 1
+                        spaces += 1
+                    i += 1
+                if (saw_tab == 1) and (saw_sp == 1) and (bracket_depth == 0):
+                    token_push_text(meta, lens, strs, "INDENT_MIX", "mixed tabs and spaces in indentation", line, i)
+                    tok_n += 1
+                # Ignore blank or comment-only lines, and lines inside brackets:
+                # indentation there is layout, not structure.
+                if (bracket_depth == 0) and (i < len) and (((src)[i] otherwise "x") != "\n") and (((src)[i] otherwise "x") != "#"):
+                    let curr_ind = ((indent_stack)[(len(indent_stack) - 1)] otherwise 0)
+                    if spaces > curr_ind:
+                        token_push(meta, lens, "INDENT", "", line, i)
+                        tok_n += 1
+                        indent_stack += [spaces]
+                    elif spaces < curr_ind:
+                        while (len(indent_stack) > 1) and (((indent_stack)[(len(indent_stack) - 1)] otherwise 0) > spaces) bounded 64:
+                            token_push(meta, lens, "DEDENT", "", line, i)
+                            tok_n += 1
+                            # pop the stack: rebuild it one shorter
+                            let new_stack = []
+                            let stk_len = (len(indent_stack) - 1)
+                            let si = 0
+                            while si < stk_len bounded 64:
+                                new_stack += [((indent_stack)[si] otherwise 0)]
+                                si += 1
+                            indent_stack = new_stack
+            # 4. String literal
+
+            elif c == "\"":
+                let start = i
+                i += 1
+                let body_start = i
+                let esc_set = 0
+                while (i < len) and (((src)[i] otherwise "\"") != "\"") bounded 1000000000:
+                    let shl = hostile_utf8_len(src, i, len)
+                    if shl > 0:
+                        token_push_text(meta, lens, strs, "HOSTILE_CHAR", "hostile BiDi or control character in string", line, i)
+                        i += shl
+                        tok_n += 1
+                    elif (src)[i] == "\\":
+                        esc_set = 1
+                        i += 2
+                    else:
+                        i += 1
+                if (i - body_start) > 1048576:
+                    token_push_text(meta, lens, strs, "LIMIT_ERR", "string literal exceeds 1 MiB limit", line, start)
+                    tok_n += 1
+                let text = slice(src, body_start, i)
+                if esc_set == 1:
+                    text = unescape_text(src, body_start, i)
+                let closed = 0
+                if (i < len) and (((src)[i] otherwise "x") == "\""):
+                    closed = 1
+                    i += 1
+                let kind = "STR"
+                if closed == 0:
+                    kind = "UNTERMINATED_STR"
+                token_push_text(meta, lens, strs, kind, text, line, start)
+                tok_n += 1
+            # 5. Number literal
+
+            elif is_digit(c) == 1:
+                let start = i
+                let dots = 0
+                let bad = 0
+                while (i < len) and ((is_digit(((src)[i] otherwise "x")) == 1) or (((src)[i] otherwise "x") == ".")) bounded 1000000000:
+                    if ((src)[i] otherwise "x") == ".":
+                        if dots == 1:
+                            bad = 1
+                        dots += 1
+                    i += 1
+                let text = slice(src, start, i)
+                if bad == 1:
+                    token_push_text(meta, lens, strs, "BAD_NUM", text, line, start)
+                else:
+                    let z = 0
+                    if dots == 0:
+                        while ((z + 1) < len(text)) and (((text)[z] otherwise "x") == "0") bounded 1000000000:
+                            z += 1
+                    if z > 0:
+                        token_push_text(meta, lens, strs, "NUM", slice(text, z, len(text)), line, start)
+                    else:
+                        token_push(meta, lens, "NUM", text, line, start)
+                tok_n += 1
+            # 6. Identifier or Keyword (strictly ASCII; non-ASCII rejected below)
+
+            elif is_alpha(c) == 1:
+                let start = i
+                while (i < len) and (is_alphanumeric(((src)[i] otherwise "x")) == 1) bounded 1000000000:
+                    i += 1
+                if (i - start) > 256:
+                    token_push_text(meta, lens, strs, "LIMIT_ERR", "identifier exceeds 256 byte limit", line, start)
+                else:
+                    token_push(meta, lens, "IDENT", slice(src, start, i), line, start)
+                tok_n += 1
+            elif lex_byte(src, i) >= 128:
+                token_push_text(meta, lens, strs, "HOSTILE_CHAR", "non-ASCII character outside string or comment", line, i)
+                i += 1
+                tok_n += 1
+            else:
+                # 7. Two-character operators
+
+                let is_two = 0
+                if (i + 1) < len:
+                    let two_s = slice(src, i, (i + 2))
+                    if (two_s == "==") or (two_s == "!=") or (two_s == "<=") or (two_s == ">=") or (two_s == "<<") or (two_s == ">>") or (two_s == "+=") or (two_s == "-=") or (two_s == "*=") or (two_s == "/=") or (two_s == "%="):
+                        token_push(meta, lens, "OP", two_s, line, i)
+                        i += 2
+                        tok_n += 1
+                        is_two = 1
+                # 8. Single-character symbols
+                if is_two == 0:
+                    if ((c == "[") or (c == "(")):
+                        bracket_depth += 1
+                    if ((c == "]") or (c == ")")):
+                        if bracket_depth > 0:
+                            bracket_depth -= 1
+                    token_push(meta, lens, "SYM", c, line, i)
+                    i += 1
+                    tok_n += 1
     # Emit remaining DEDENT tokens at EOF
     while len(indent_stack) > 1 bounded 64:
         token_push(meta, lens, "DEDENT", "", line, i)
@@ -1994,6 +2106,9 @@ action parse_postfix(tokens: TokenStream, pos):
             let u = tok_text(tokens, (p + 1))
             node = make_in_unit(u, node, tok_line(tokens, p))
             p += 2
+        elif is_sym(tokens, p, "?"):
+            node = make_try_prop(node, tok_line(tokens, p))
+            p += 1
         else:
             done = 1
     vbuf_clear((tokens).work)
@@ -2454,8 +2569,92 @@ action parse_stmt(tokens: TokenStream, pos):
             vbuf_clear((tokens).work)
             vbuf_add((tokens).work, pstop)
             return make_stmt("SET", w, [bin], l)
+        # fail E_CODE
+        if (w == "fail") and (tok_kind(tokens, (p + 1)) == "IDENT"):
+            let fcode = tok_text(tokens, (p + 1))
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, (p + 2))
+            return make_fail_stmt(fcode, l)
+        # scope:
+        #     spawn w1() as a
+        #     ...
+        # Guarantees every still-live child handle spawned in this scope is cancelled on exit or return.
+        if (w == "scope") and is_sym(tokens, (p + 1), ":"):
+            let sb = parse_block(tokens, (p + 2))
+            let sbp = vbuf_at((tokens).work, 0)
+            let handles = collect_spawn_handles(kids_of(sb), [])
+            let sbody = inject_scope_cancels(kids_of(sb), handles, l)
+            for hh in handles:
+                sbody += [make_cancel(make_ident(hh, l), l)]
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, sbp)
+            return make_if(make_bool(1, l), make_block("then", sbody, l), make_block("else", [], l), l)
+        # race:
+        #     branch_a()
+        #     branch_b()
+        # Spawns/runs fiber branches deterministically; first completing wins and losers are cancelled.
+        if (w == "race") and is_sym(tokens, (p + 1), ":"):
+            let rb = parse_block(tokens, (p + 2))
+            let rbp = vbuf_at((tokens).work, 0)
+            let rstmts = kids_of(rb)
+            let handles = collect_spawn_handles(rstmts, [])
+            let rbody = rstmts
+            for hh in handles:
+                rbody += [make_cancel(make_ident(hh, l), l)]
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, rbp)
+            return make_if(make_bool(1, l), make_block("then", rbody, l), make_block("else", [], l), l)
+        # within <N> <ms|s|seconds|sec|us|minutes>:
+        #     <body>
+        # otherwise:
+        #     <fallback>
+        if w == "within":
+            let dq = (p + 1)
+            let dval = 0
+            if tok_kind(tokens, dq) == "NUM":
+                dval = text_to_num(tok_text(tokens, dq))
+                dq += 1
+            let dunit = "ms"
+            if tok_kind(tokens, dq) == "IDENT":
+                dunit = lower_word(tok_text(tokens, dq))
+                dq += 1
+            let dms = dval
+            if (dunit == "s") or (dunit == "sec") or (dunit == "second") or (dunit == "seconds"):
+                dms = (dval * 1000)
+            elif (dunit == "m") or (dunit == "min") or (dunit == "minute") or (dunit == "minutes"):
+                dms = (dval * 60000)
+            elif (dunit == "us") or (dunit == "microsecond") or (dunit == "microseconds"):
+                dms = 1
+            if is_sym(tokens, dq, ":"):
+                dq += 1
+            let wb = parse_block(tokens, dq)
+            let wp = vbuf_at((tokens).work, 0)
+            let wq = skip_nl(tokens, wp)
+            let other_stmts = []
+            if is_word(tokens, wq, "otherwise"):
+                wq += 1
+                if is_sym(tokens, wq, ":"):
+                    let ob = parse_block(tokens, (wq + 1))
+                    wp = vbuf_at((tokens).work, 0)
+                    other_stmts = kids_of(ob)
+                else:
+                    let oe = parse_expr(tokens, wq)
+                    wp = vbuf_at((tokens).work, 0)
+                    other_stmts = [make_stmt("EXPR", "", [oe], l)]
+            let whandles = collect_spawn_handles(kids_of(wb), [])
+            let wbody = [make_stmt("LET", "__kz_wt0", [make_call("__kz_now_ms", [], l)], l)]
+            wbody += kids_of(wb)
+            let cancel_all = []
+            for wh in whandles:
+                cancel_all += [make_cancel(make_ident(wh, l), l)]
+            let timeout_body = (cancel_all + other_stmts)
+            let elapsed = make_bin("-", make_call("__kz_now_ms", [], l), make_ident("__kz_wt0", l), l)
+            wbody += [make_if(make_bin(">", elapsed, make_num(num_text_of(dms), l), l), make_block("then", timeout_body, l), make_block("else", cancel_all, l), l)]
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, wp)
+            return make_if(make_bool(1, l), make_block("then", wbody, l), make_block("else", [], l), l)
         # mock <family>:
-        #     <verb>(...) -> <expr | ok | fail E_CODE>
+        #     <verb>(<arg_pat | _>) -> <expr | ok | fail E_CODE>
         if (w == "mock") and (tok_kind(tokens, (p + 1)) == "IDENT") and is_sym(tokens, (p + 2), ":"):
             let fam = tok_text(tokens, (p + 1))
             let q = skip_nl(tokens, (p + 3))
@@ -2474,11 +2673,18 @@ action parse_stmt(tokens: TokenStream, pos):
                     elif mk == "IDENT":
                         let verb = tok_text(tokens, q)
                         let vl = tok_line(tokens, q)
+                        let arg_pat = ""
                         q += 1
                         if is_sym(tokens, q, "("):
                             let mdepth = 1
                             q += 1
+                            let got_pat = 0
                             while (mdepth > 0) and (at_end(tokens, q) == 0) bounded 1000:
+                                if (got_pat == 0) and (mdepth == 1) and ((tok_kind(tokens, q) == "STR") or (tok_kind(tokens, q) == "NUM") or (tok_kind(tokens, q) == "IDENT")):
+                                    let cand = tok_text(tokens, q)
+                                    if (cand != "_") and (cand != "*"):
+                                        arg_pat = cand
+                                    got_pat = 1
                                 if is_sym(tokens, q, "("):
                                     mdepth += 1
                                 elif is_sym(tokens, q, ")"):
@@ -2489,15 +2695,24 @@ action parse_stmt(tokens: TokenStream, pos):
                         elif is_sym(tokens, q, "-") and is_sym(tokens, (q + 1), ">"):
                             q += 2
                         if is_word(tokens, q, "fail") and (tok_kind(tokens, (q + 1)) == "IDENT"):
-                            rules += [make_mock_rule(verb, "fail", make_str(tok_text(tokens, (q + 1)), vl), vl)]
+                            if arg_pat != "":
+                                rules += [make_mock_rule_pat(verb, "fail", make_str(tok_text(tokens, (q + 1)), vl), arg_pat, vl)]
+                            else:
+                                rules += [make_mock_rule(verb, "fail", make_str(tok_text(tokens, (q + 1)), vl), vl)]
                             q += 2
                         elif is_word(tokens, q, "ok"):
-                            rules += [make_mock_rule(verb, "ok", make_bool(1, vl), vl)]
+                            if arg_pat != "":
+                                rules += [make_mock_rule_pat(verb, "ok", make_bool(1, vl), arg_pat, vl)]
+                            else:
+                                rules += [make_mock_rule(verb, "ok", make_bool(1, vl), vl)]
                             q += 1
                         else:
                             let rv = parse_expr(tokens, q)
                             q = vbuf_at((tokens).work, 0)
-                            rules += [make_mock_rule(verb, "val", rv, vl)]
+                            if arg_pat != "":
+                                rules += [make_mock_rule_pat(verb, "val", rv, arg_pat, vl)]
+                            else:
+                                rules += [make_mock_rule(verb, "val", rv, vl)]
                     else:
                         q += 1
             vbuf_clear((tokens).work)
@@ -2708,6 +2923,43 @@ action parse_stmt(tokens: TokenStream, pos):
             vbuf_clear((tokens).work)
             vbuf_add((tokens).work, q2)
             return make_try(err, b, other, l)
+        # match expr: INDENT (Tag[(bind)]: block)+ DEDENT (Plan 33 R2)
+        if w == "match":
+            let subj = parse_or(tokens, (p + 1))
+            let q = skip_nl(tokens, vbuf_at((tokens).work, 0))
+            if is_sym(tokens, q, ":"):
+                q += 1
+            q = skip_nl(tokens, q)
+            let arms = []
+            if is_kind(tokens, q, "INDENT"):
+                q += 1
+                let adone = 0
+                while adone == 0 bounded 256:
+                    q = skip_nl(tokens, q)
+                    if is_kind(tokens, q, "DEDENT") or (at_end(tokens, q) == 1):
+                        if is_kind(tokens, q, "DEDENT"):
+                            q += 1
+                        adone = 1
+                    else:
+                        let al = tok_line(tokens, q)
+                        let tag = tok_text(tokens, q)
+                        q += 1
+                        let bname = ""
+                        if is_sym(tokens, q, "("):
+                            q += 1
+                            if is_kind(tokens, q, "IDENT"):
+                                bname = tok_text(tokens, q)
+                                q += 1
+                            if is_sym(tokens, q, ")"):
+                                q += 1
+                        if is_sym(tokens, q, ":"):
+                            q += 1
+                        let ab = parse_block(tokens, q)
+                        q = vbuf_at((tokens).work, 0)
+                        arms += [make_match_arm(tag, bname, ab, al)]
+            vbuf_clear((tokens).work)
+            vbuf_add((tokens).work, q)
+            return make_match(subj, arms, l)
         # spawn worker(1) as w1 — a child fiber task.
         if w == "spawn":
             if is_kind(tokens, (p + 1), "IDENT"):
@@ -3239,11 +3491,109 @@ action parse_routine(tokens: TokenStream, pos):
     vbuf_add((tokens).work, (br)[2])
     return make_item(kw, name, params_node, contracts_node, result, (br)[1], l)
 
-action parse_record(tokens: TokenStream, pos):
+# Collect all `spawn ... as <name>` handles created inside a statement list (B5).
+action collect_spawn_handles(stmts: list, acc: list) -> list:
+    recursion bounded 128
+    let out = acc
+    for st in stmts:
+        if ((st).kind == "SPAWN") and ((st).val_str != ""):
+            let found = 0
+            for x in out:
+                if x == (st).val_str:
+                    found = 1
+            if found == 0:
+                out += [(st).val_str]
+        elif (st).kind == "IF":
+            out = collect_spawn_handles(kids_of(child_at(st, 1)), out)
+            out = collect_spawn_handles(kids_of(child_at(st, 2)), out)
+    return out
+
+# Inject cancel calls before any early return inside a `scope:` block (B5).
+action inject_scope_cancels(stmts: list, handles: list, l: num) -> list:
+    recursion bounded 128
+    let out = []
+    for st in stmts:
+        if (st).kind == "RETURN":
+            for hh in handles:
+                out += [make_cancel(make_ident(hh, l), l)]
+            out += [st]
+        elif (st).kind == "IF":
+            let tb = make_block("then", inject_scope_cancels(kids_of(child_at(st, 1)), handles, l), (st).line)
+            let eb = make_block("else", inject_scope_cancels(kids_of(child_at(st, 2)), handles, l), (st).line)
+            out += [make_if(child_at(st, 0), tb, eb, (st).line)]
+        else:
+            out += [st]
+    return out
+
+# Synthesize pure-Kaze `to_json`, `from_json`, and `json_schema` helpers for `record Name derive json:` (B6).
+action build_derive_json_items(rec_name: text, fields: list, l: num) -> list:
+    let lname = lower_word(rec_name)
+    let rparam = make_node("PARAMS", "", "", 0, [make_param("r", rec_name, [], l)], l)
+    let empty_c = make_node("CONTRACTS", "", "", 0, [], l)
+    # <lname>_to_json(r: Name) -> text
+    let jexpr = make_str("{", l)
+    let fi = 0
+    for f in fields:
+        let fnm = (f).name
+        let fty = lower_word((f).val_str)
+        let prefix = ("\"" + fnm + "\":")
+        if fi > 0:
+            prefix = ("," + prefix)
+        jexpr = make_bin("+", jexpr, make_str(prefix, l), l)
+        let fget = make_field(make_ident("r", l), fnm, l)
+        if (fty == "text") or (fty == "str") or (fty == "string"):
+            jexpr = make_bin("+", jexpr, make_bin("+", make_str("\"", l), make_bin("+", fget, make_str("\"", l), l), l), l)
+        else:
+            jexpr = make_bin("+", jexpr, make_call("float_text", [fget], l), l)
+        fi += 1
+    jexpr = make_bin("+", jexpr, make_str("}", l), l)
+    let to_fn = make_item("action", (lname + "_to_json"), rparam, empty_c, "text", make_block("body", [make_stmt("RETURN", "", [jexpr], l)], l), l)
+    # <lname>_from_json(s: text) -> Name
+    let sparam = make_node("PARAMS", "", "", 0, [make_param("s", "text", [], l)], l)
+    let fargs = []
+    for f in fields:
+        let fnm = (f).name
+        let fty = lower_word((f).val_str)
+        let getter = "__kz_json_get_num"
+        if (fty == "text") or (fty == "str") or (fty == "string"):
+            getter = "__kz_json_get_str"
+        elif (fty == "bool") or (fty == "boolean"):
+            getter = "__kz_json_get_bool"
+        let gv = make_call(getter, [make_ident("s", l), make_str(fnm, l)], l)
+        fargs += [make_node("NAMED_ARG", fnm, "", 0, [gv], l)]
+    let from_fn = make_item("action", (lname + "_from_json"), sparam, empty_c, rec_name, make_block("body", [make_stmt("RETURN", "", [make_call(rec_name, fargs, l)], l)], l), l)
+    # <lname>_json_schema() -> text
+    let props = ""
+    let reqs = ""
+    let si = 0
+    for f in fields:
+        let fnm = (f).name
+        let fty = lower_word((f).val_str)
+        let jty = "number"
+        if (fty == "text") or (fty == "str") or (fty == "string"):
+            jty = "string"
+        elif (fty == "bool") or (fty == "boolean"):
+            jty = "boolean"
+        if si > 0:
+            props += ","
+            reqs += ","
+        props += ("\"" + fnm + "\":{\"type\":\"" + jty + "\"}")
+        reqs += ("\"" + fnm + "\"")
+        si += 1
+    let schema_str = ("{\"type\":\"object\",\"properties\":{" + props + "},\"required\":[" + reqs + "]}")
+    let empty_p = make_node("PARAMS", "", "", 0, [], l)
+    let schema_fn = make_item("action", (lname + "_json_schema"), empty_p, empty_c, "text", make_block("body", [make_stmt("RETURN", "", [make_str(schema_str, l)], l)], l), l)
+    return [to_fn, from_fn, schema_fn]
+
+action parse_record_ex(tokens: TokenStream, pos):
     recursion bounded 200
     let l = tok_line(tokens, pos)
     let name = tok_text(tokens, (pos + 1))
     let p = (pos + 2)
+    let derive_json = 0
+    if is_word(tokens, p, "derive") and is_word(tokens, (p + 1), "json"):
+        derive_json = 1
+        p += 2
     if is_sym(tokens, p, ":"):
         p += 1
     let fields = []
@@ -3274,7 +3624,177 @@ action parse_record(tokens: TokenStream, pos):
                 p += 1
     vbuf_clear((tokens).work)
     vbuf_add((tokens).work, p)
-    return make_record_item(name, fields, l)
+    let out = [make_record_item(name, fields, l)]
+    if derive_json == 1:
+        out += build_derive_json_items(name, fields, l)
+    return out
+
+action parse_record(tokens: TokenStream, pos):
+    let xs = parse_record_ex(tokens, pos)
+    return ((xs)[0] otherwise none_node())
+
+# property "desc"(x: num between -10 and 10, s: text max 64):
+#     trials 100
+#     seed 42
+#     ...
+# Desugars cleanly to a standard TEST item with deterministic SplitMix64 generation + bounded shrinking (B4).
+action parse_property(tokens: TokenStream, pos):
+    recursion bounded 200
+    let l = tok_line(tokens, pos)
+    let desc = ""
+    let p = (pos + 1)
+    if tok_kind(tokens, p) == "STR":
+        desc = tok_text(tokens, p)
+        p += 1
+    let pspecs = []
+    if is_sym(tokens, p, "("):
+        p += 1
+        let pdone = 0
+        while pdone == 0 bounded 64:
+            p = skip_noise(tokens, p)
+            if is_sym(tokens, p, ")") or (at_end(tokens, p) == 1):
+                if is_sym(tokens, p, ")"):
+                    p += 1
+                pdone = 1
+            elif tok_kind(tokens, p) == "IDENT":
+                let pnm = tok_text(tokens, p)
+                let pty = "num"
+                let plo = "-100"
+                let phi = "100"
+                let pmax = "64"
+                p += 1
+                if is_sym(tokens, p, ":"):
+                    p += 1
+                    if tok_kind(tokens, p) == "IDENT":
+                        pty = lower_word(tok_text(tokens, p))
+                        p += 1
+                if is_word(tokens, p, "max"):
+                    p += 1
+                    if tok_kind(tokens, p) == "NUM":
+                        pmax = tok_text(tokens, p)
+                        phi = pmax
+                        p += 1
+                if is_word(tokens, p, "between"):
+                    p += 1
+                    if is_sym(tokens, p, "-") and (tok_kind(tokens, (p + 1)) == "NUM"):
+                        plo = ("-" + tok_text(tokens, (p + 1)))
+                        p += 2
+                    elif tok_kind(tokens, p) == "NUM":
+                        plo = tok_text(tokens, p)
+                        p += 1
+                    if is_word(tokens, p, "and"):
+                        p += 1
+                    if is_sym(tokens, p, "-") and (tok_kind(tokens, (p + 1)) == "NUM"):
+                        phi = ("-" + tok_text(tokens, (p + 1)))
+                        p += 2
+                    elif tok_kind(tokens, p) == "NUM":
+                        phi = tok_text(tokens, p)
+                        p += 1
+                pspecs += [[pnm, pty, plo, phi, pmax]]
+                if is_sym(tokens, p, ","):
+                    p += 1
+            else:
+                p += 1
+    if is_sym(tokens, p, ":"):
+        p += 1
+    let trials_val = "100"
+    let seed_val = "1337"
+    let body_p = skip_nl(tokens, p)
+    let stmts = []
+    if is_kind(tokens, body_p, "INDENT"):
+        body_p += 1
+        let seen_h = 0
+        let bdone = 0
+        while bdone == 0 bounded 100000:
+            body_p = skip_nl(tokens, body_p)
+            let bk = tok_kind(tokens, body_p)
+            let bw = tok_text(tokens, body_p)
+            if bk == "DEDENT":
+                body_p += 1
+                bdone = 1
+            elif bk == "EOF":
+                bdone = 1
+            elif (seen_h == 0) and (bk == "IDENT") and (bw == "trials") and (tok_kind(tokens, (body_p + 1)) == "NUM"):
+                trials_val = tok_text(tokens, (body_p + 1))
+                body_p += 2
+            elif (seen_h == 0) and (bk == "IDENT") and (bw == "seed") and (tok_kind(tokens, (body_p + 1)) == "NUM"):
+                seed_val = tok_text(tokens, (body_p + 1))
+                body_p += 2
+            else:
+                seen_h = 1
+                let st = parse_stmt(tokens, body_p)
+                let sp = vbuf_at((tokens).work, 0)
+                stmts += [st]
+                if sp > body_p:
+                    body_p = sp
+                else:
+                    body_p += 1
+    # Build deterministic trial loop + bounded shrinking on first parameter
+    let gen_stmts = []
+    let p0_nm = ""
+    let p0_ty = ""
+    let pi = 0
+    for ps in pspecs:
+        let nm = ((ps)[0] otherwise "x")
+        let ty = ((ps)[1] otherwise "num")
+        let lo = ((ps)[2] otherwise "-100")
+        let hi = ((ps)[3] otherwise "100")
+        let mx = ((ps)[4] otherwise "64")
+        if pi == 0:
+            p0_nm = nm
+            p0_ty = ty
+        let gcall = make_call("__kz_prop_gen_num", [make_ident("__kz_pseed", l), make_ident("__kz_ptrial", l), make_num(lo, l), make_num(hi, l)], l)
+        if (ty == "bool") or (ty == "boolean"):
+            gcall = make_call("__kz_prop_gen_bool", [make_ident("__kz_pseed", l), make_ident("__kz_ptrial", l)], l)
+        elif (ty == "text") or (ty == "str") or (ty == "string"):
+            gcall = make_call("__kz_prop_gen_text", [make_ident("__kz_pseed", l), make_ident("__kz_ptrial", l), make_num(mx, l)], l)
+        elif ty == "list":
+            gcall = make_call("__kz_prop_gen_list", [make_ident("__kz_pseed", l), make_ident("__kz_ptrial", l), make_num(mx, l)], l)
+        gen_stmts += [make_stmt("LET", nm, [gcall], l)]
+        pi += 1
+    let run_stmts = (stmts + [make_stmt("SET", "__kz_pf", [make_num("0", l)], l)])
+    let trial_body = [make_stmt("LET", "__kz_pf", [make_num("1", l)], l)]
+    trial_body += gen_stmts
+    trial_body += [make_try("", make_block("body", run_stmts, l), make_block("otherwise", [make_stmt("SET", "__kz_pf", [make_num("1", l)], l)], l), l)]
+    let fail_block = []
+    if p0_nm != "":
+        fail_block += [make_stmt("LET", "__kz_orig", [make_ident(p0_nm, l)], l)]
+        fail_block += [make_stmt("LET", "__kz_best", [make_ident(p0_nm, l)], l)]
+        if (p0_ty == "num") or (p0_ty == "number") or (p0_ty == "text") or (p0_ty == "str") or (p0_ty == "string") or (p0_ty == "list"):
+            let sfn = "__kz_prop_shrink_num"
+            let sargs = [make_ident("__kz_best", l)]
+            if (p0_ty == "text") or (p0_ty == "str") or (p0_ty == "string"):
+                sfn = "__kz_prop_shrink_text"
+                sargs = [make_ident("__kz_best", l), make_ident("__kz_ps", l)]
+            elif p0_ty == "list":
+                sfn = "__kz_prop_shrink_list"
+                sargs = [make_ident("__kz_best", l), make_ident("__kz_ps", l)]
+            let sh_try = [make_stmt("LET", p0_nm, [make_ident("__kz_cand", l)], l)]
+            sh_try += [make_stmt("SET", "__kz_sf", [make_num("0", l)], l)]
+            sh_try += stmts
+            let sh_body = [
+                make_stmt("LET", "__kz_cand", [make_call(sfn, sargs, l)], l),
+                make_stmt("LET", "__kz_sf", [make_num("1", l)], l),
+                make_try("", make_block("body", sh_try, l), make_block("otherwise", [make_stmt("SET", "__kz_sf", [make_num("1", l)], l)], l), l),
+                make_if(make_bin("==", make_ident("__kz_sf", l), make_num("1", l), l), make_block("then", [make_stmt("SET", "__kz_best", [make_ident("__kz_cand", l)], l)], l), make_block("else", [], l), l),
+                make_stmt("SET", "__kz_ps", [make_bin("+", make_ident("__kz_ps", l), make_num("1", l), l)], l)
+            ]
+            fail_block += [make_stmt("LET", "__kz_ps", [make_num("0", l)], l)]
+            fail_block += [make_while(make_bin("<", make_ident("__kz_ps", l), make_num("200", l), l), make_block("body", sh_body, l), make_node("BOUND", "", "200", 0, [], l), l)]
+        fail_block += [make_stmt("EXPR", "", [make_call("__kz_prop_report", [make_str(desc, l), make_ident("__kz_pseed", l), make_ident("__kz_orig", l), make_ident("__kz_best", l), make_str("property failed", l)], l)], l)]
+    else:
+        fail_block += [make_stmt("EXPR", "", [make_call("__kz_prop_report", [make_str(desc, l), make_ident("__kz_pseed", l), make_str("", l), make_str("", l), make_str("property failed", l)], l)], l)]
+    fail_block += [make_fail_stmt("E_KAZE_PROPERTY_FAIL", l)]
+    trial_body += [make_if(make_bin("==", make_ident("__kz_pf", l), make_num("1", l), l), make_block("then", fail_block, l), make_block("else", [], l), l)]
+    trial_body += [make_stmt("SET", "__kz_ptrial", [make_bin("+", make_ident("__kz_ptrial", l), make_num("1", l), l)], l)]
+    let outer = [
+        make_stmt("LET", "__kz_pseed", [make_call("__kz_prop_seed", [make_num(seed_val, l)], l)], l),
+        make_stmt("LET", "__kz_ptrial", [make_num("0", l)], l),
+        make_while(make_bin("<", make_ident("__kz_ptrial", l), make_num(trials_val, l), l), make_block("body", trial_body, l), make_node("BOUND", "", "10000", 0, [], l), l)
+    ]
+    vbuf_clear((tokens).work)
+    vbuf_add((tokens).work, body_p)
+    return make_test(("property: " + desc), [], make_block("body", outer, l), l)
 
 # test "description": body. Contracts are accepted at the top of the block, so
 # a test can state its precondition with `require` before its statements.
@@ -3409,13 +3929,25 @@ action parse_program(tokens: TokenStream):
     let p = 0
     let len = tok_count(tokens)
     let pdepth = 0
+    let use_count = 0
     let di = 0
     while di < len bounded 100000000000:
-        if ((tok_kind(tokens, di) == "SYM") and ((tok_text(tokens, di) == "(") or (tok_text(tokens, di) == "["))):
+        let dk = tok_kind(tokens, di)
+        if dk == "HOSTILE_CHAR":
+            return make_program(uses, needs, [make_node("UNKNOWN_ITEM", "lexer", ("E_KAZE_HOSTILE_CHAR: " + tok_text(tokens, di)), 0, [none_node(), none_node(), make_node("BLOCK", "", "", 0, [], tok_line(tokens, di))], tok_line(tokens, di))], config)
+        if dk == "INDENT_MIX":
+            return make_program(uses, needs, [make_node("UNKNOWN_ITEM", "lexer", ("E_KAZE_INDENT_MIX: " + tok_text(tokens, di)), 0, [none_node(), none_node(), make_node("BLOCK", "", "", 0, [], tok_line(tokens, di))], tok_line(tokens, di))], config)
+        if dk == "LIMIT_ERR":
+            return make_program(uses, needs, [make_node("UNKNOWN_ITEM", "lexer", ("E_KAZE_LIMIT: " + tok_text(tokens, di)), 0, [none_node(), none_node(), make_node("BLOCK", "", "", 0, [], tok_line(tokens, di))], tok_line(tokens, di))], config)
+        if (dk == "IDENT") and (tok_text(tokens, di) == "use"):
+            use_count += 1
+            if use_count > 128:
+                return make_program(uses, needs, [make_node("UNKNOWN_ITEM", "imports", "E_KAZE_LIMIT: more than 128 imports in one file", 0, [none_node(), none_node(), make_node("BLOCK", "", "", 0, [], tok_line(tokens, di))], tok_line(tokens, di))], config)
+        if (dk == "SYM") and ((tok_text(tokens, di) == "(") or (tok_text(tokens, di) == "[")):
             pdepth += 1
-            if pdepth > 256:
-                return make_program(uses, needs, [make_node("UNKNOWN_ITEM", "expression", "nested more than 256 levels", 0, [none_node(), none_node(), make_node("BLOCK", "", "", 0, [], tok_line(tokens, di))], tok_line(tokens, di))], config)
-        elif ((tok_kind(tokens, di) == "SYM") and ((tok_text(tokens, di) == ")") or (tok_text(tokens, di) == "]")) and (pdepth > 0)):
+            if pdepth > 64:
+                return make_program(uses, needs, [make_node("UNKNOWN_ITEM", "expression", "E_KAZE_LIMIT: nested more than 64 levels", 0, [none_node(), none_node(), make_node("BLOCK", "", "", 0, [], tok_line(tokens, di))], tok_line(tokens, di))], config)
+        elif (dk == "SYM") and ((tok_text(tokens, di) == ")") or (tok_text(tokens, di) == "]")) and (pdepth > 0):
             pdepth -= 1
         di += 1
     let done = 0
@@ -3441,9 +3973,10 @@ action parse_program(tokens: TokenStream):
                 let nw = tok_text(tokens, q)
                 let handled = 0
                 if (tok_kind(tokens, q) == "IDENT") and (nw == "record"):
-                    let r = parse_record(tokens, q)
+                    let rs = parse_record_ex(tokens, q)
                     let rp = vbuf_at((tokens).work, 0)
-                    items += [with_pub(r, 1)]
+                    for ri in rs:
+                        items += [with_pub(ri, 1)]
                     p = rp
                     handled = 1
                 if (tok_kind(tokens, q) == "IDENT") and ((nw == "action") or (nw == "routine") or (nw == "func") or (nw == "check") or (nw == "filter") or (nw == "fiber")):
@@ -3492,7 +4025,12 @@ action parse_program(tokens: TokenStream):
                 needs += r
                 p = rp
             elif (k == "IDENT") and (w == "record"):
-                let r = parse_record(tokens, p)
+                let rs = parse_record_ex(tokens, p)
+                let rp = vbuf_at((tokens).work, 0)
+                items += rs
+                p = rp
+            elif (k == "IDENT") and (w == "property"):
+                let r = parse_property(tokens, p)
                 let rp = vbuf_at((tokens).work, 0)
                 items += [r]
                 p = rp
@@ -3715,7 +4253,7 @@ action cap_name_known(w):
     # policy can meaningfully inspect one call at a time; the declaration is the gate.
     if w == "regs":
         return 1
-    if (w == "drone") or (w == "rover") or (w == "sensor") or (w == "device") or (w == "memory") or (w == "policy") or (w == "log") or (w == "alert") or (w == "ai") or (w == "tool") or (w == "swarm"):
+    if (w == "drone") or (w == "rover") or (w == "sensor") or (w == "device") or (w == "memory") or (w == "policy") or (w == "log") or (w == "alert") or (w == "ai") or (w == "tool") or (w == "swarm") or (w == "storage") or (w == "media") or (w == "net") or (w == "proc") or (w == "fs"):
         return 1
     if (w == "tools") or (w == "agent") or (w == "model") or (w == "llm"):
         return 1
@@ -3915,6 +4453,14 @@ action memory_builtin(name):
         return 1
     if (name == "file_exists") or (name == "file_size") or (name == "dir_ensure") or (name == "file_error"):
         return 1
+    if (name == "file_list") or (name == "file_stat_kind") or (name == "file_mtime") or (name == "file_remove"):
+        return 1
+    if (name == "file_rename") or (name == "file_copy") or (name == "file_cwd") or (name == "file_chdir") or (name == "file_temp_dir"):
+        return 1
+    if (name == "file_mode") or (name == "file_chmod") or (name == "file_symlink") or (name == "file_readlink") or (name == "file_temp") or (name == "file_rmdir"):
+        return 1
+    if (name == "stdin_read_line") or (name == "stderr_write") or (name == "stdio_is_tty"):
+        return 1
     # Plan 23 raw categorical CSV preparation and streaming.
     if (name == "dataset_csv_named_open") or (name == "dataset_csv_set_scaler"):
         return 1
@@ -3924,6 +4470,65 @@ action memory_builtin(name):
     if plan24_builtin(name) == 1:
         return 1
     return 0
+
+# Plan 36 opt-in extension builtins. Capability is checked in check_expr.
+action ext_builtin(name):
+    if (name == "echo_ping") or (name == "echo_fail") or (name == "echo_shutdowns"):
+        return 1
+    if starts_with(name, "sqlite_"):
+        return 1
+    if starts_with(name, "gzip_") or starts_with(name, "deflate_") or starts_with(name, "zstd_"):
+        return 1
+    if starts_with(name, "media_"):
+        return 1
+    if starts_with(name, "ffmpeg_"):
+        return 1
+    if starts_with(name, "kv_") or starts_with(name, "tar_") or starts_with(name, "zip_") or starts_with(name, "watch_"):
+        return 1
+    if starts_with(name, "tls_") or starts_with(name, "http_serve_") or starts_with(name, "ws_") or starts_with(name, "dns_") or starts_with(name, "unix_"):
+        return 1
+    if starts_with(name, "proc_") or starts_with(name, "sig_") or starts_with(name, "term_"):
+        return 1
+    if (name == "user_uid") or (name == "user_gid") or (name == "user_name") or (name == "user_home"):
+        return 1
+    if name == "crypto_eq":
+        return 0
+    if starts_with(name, "crypto_") or starts_with(name, "cert_") or starts_with(name, "serial_") or starts_with(name, "gpio_") or starts_with(name, "font_"):
+        return 1
+    if starts_with(name, "tcp_") or starts_with(name, "udp_") or starts_with(name, "osinfo_") or starts_with(name, "flock_"):
+        return 1
+    if starts_with(name, "rlimit_") or starts_with(name, "syslog_") or starts_with(name, "netiface_") or starts_with(name, "disk_"):
+        return 1
+    if starts_with(name, "pty_") or starts_with(name, "xattr_") or starts_with(name, "lz4_") or starts_with(name, "brotli_"):
+        return 1
+    if starts_with(name, "lzma_") or starts_with(name, "bzip2_") or starts_with(name, "tiff_") or starts_with(name, "mqtt_") or starts_with(name, "redis_"):
+        return 1
+    return 0
+
+action ext_cap(name):
+    if starts_with(name, "sqlite_") or starts_with(name, "kv_"):
+        return "storage"
+    if starts_with(name, "media_") or starts_with(name, "ffmpeg_") or starts_with(name, "font_"):
+        return "media"
+    if starts_with(name, "tls_") or starts_with(name, "http_serve_") or starts_with(name, "ws_") or starts_with(name, "dns_") or starts_with(name, "unix_"):
+        return "net"
+    if starts_with(name, "tcp_") or starts_with(name, "udp_") or starts_with(name, "netiface_") or starts_with(name, "mqtt_") or starts_with(name, "redis_"):
+        return "net"
+    if starts_with(name, "proc_") or starts_with(name, "sig_"):
+        return "proc"
+    if starts_with(name, "tar_") or starts_with(name, "zip_") or starts_with(name, "watch_") or starts_with(name, "term_") or starts_with(name, "serial_") or starts_with(name, "cert_"):
+        return "memory"
+    if starts_with(name, "osinfo_") or starts_with(name, "flock_") or starts_with(name, "rlimit_") or starts_with(name, "syslog_"):
+        return "memory"
+    if starts_with(name, "disk_") or starts_with(name, "pty_") or starts_with(name, "xattr_"):
+        return "memory"
+    if starts_with(name, "tiff_"):
+        return "media"
+    if (name == "user_uid") or (name == "user_gid") or (name == "user_name") or (name == "user_home"):
+        return "memory"
+    if starts_with(name, "gpio_"):
+        return "regs"
+    return ""
 
 action pure_builtin(name):
     if mmio_builtin(name) == 1:
@@ -3935,7 +4540,7 @@ action pure_builtin(name):
     # vector_set costs O(n*n) allocations and does not fit the arena.
     if (name == "list_shuffle") or (name == "list_clear") or (name == "list_push"):
         return 1
-    if (name == "clock_monotonic_ns") or (name == "clock_utc_seconds"):
+    if (name == "clock_monotonic_ns") or (name == "clock_utc_seconds") or (name == "os_random_bytes"):
         return 1
     if (name == "sin") or (name == "cos") or (name == "tan") or (name == "sqrt") or (name == "atan2"):
         return 1
@@ -3951,6 +4556,29 @@ action pure_builtin(name):
     if (name == "parallel_map") or (name == "parallel_filter"):
         return 1
     if name == "mock_calls":
+        return 1
+    if (name == "ct_eq") or (name == "ct_select") or (name == "declassify_for_wire"):
+        return 1
+    # Plan 33 R1/R2/R3 builtins (exact i64, wrap/sat, shift, finite, Option/Result, clone_into)
+    if (name == "i64_add") or (name == "i64_sub") or (name == "i64_mul") or (name == "i64_div") or (name == "i64_mod"):
+        return 1
+    if (name == "add_wrap") or (name == "sub_wrap") or (name == "mul_wrap") or (name == "add_sat") or (name == "sub_sat") or (name == "mul_sat"):
+        return 1
+    if (name == "i64_and") or (name == "i64_or") or (name == "i64_xor") or (name == "i64_not") or (name == "i64_shl") or (name == "i64_shr"):
+        return 1
+    if (name == "i64_max") or (name == "i64_min") or (name == "f64_nan") or (name == "f64_inf"):
+        return 1
+    if (name == "to_f64") or (name == "floor_i64") or (name == "round_i64") or (name == "trunc_i64") or (name == "is_finite") or (name == "assert_finite"):
+        return 1
+    if (name == "Option_Some") or (name == "Option_None") or (name == "Result_Ok") or (name == "Result_Err"):
+        return 1
+    if (name == "is_some") or (name == "is_none") or (name == "is_ok") or (name == "is_err") or (name == "unwrap_or") or (name == "clone_into") or (name == "ack_irreversible"):
+        return 1
+    if (name == "__kz_prop_seed") or (name == "__kz_prop_gen_num") or (name == "__kz_prop_gen_bool") or (name == "__kz_prop_gen_text") or (name == "__kz_prop_gen_list"):
+        return 1
+    if (name == "__kz_prop_shrink_num") or (name == "__kz_prop_shrink_text") or (name == "__kz_prop_shrink_list") or (name == "__kz_prop_report"):
+        return 1
+    if (name == "__kz_now_ms") or (name == "__kz_str_find_from") or (name == "__kz_json_get_str") or (name == "__kz_json_get_num") or (name == "__kz_json_get_bool"):
         return 1
     # Phase 3 of the libraries/tooling plan: an explicit, host-granted HTTP
     # fetch. The builtin is standalone-only; the embedded engine has its own
@@ -4059,6 +4687,14 @@ action pure_builtin(name):
         return 1
     if (name == "file_exists") or (name == "file_size") or (name == "dir_ensure") or (name == "file_error"):
         return 1
+    if (name == "file_list") or (name == "file_stat_kind") or (name == "file_mtime") or (name == "file_remove"):
+        return 1
+    if (name == "file_rename") or (name == "file_copy") or (name == "file_cwd") or (name == "file_chdir") or (name == "file_temp_dir"):
+        return 1
+    if (name == "file_mode") or (name == "file_chmod") or (name == "file_symlink") or (name == "file_readlink") or (name == "file_temp") or (name == "file_rmdir"):
+        return 1
+    if (name == "stdin_read_line") or (name == "stderr_write") or (name == "stdio_is_tty"):
+        return 1
     if (name == "dataset_csv_named_open") or (name == "dataset_csv_set_scaler"):
         return 1
     if (name == "dataset_prepare_csv") or (name == "csv_prepare_error"):
@@ -4070,6 +4706,8 @@ action pure_builtin(name):
     if (name == "save_safetensors") or (name == "load_safetensors") or (name == "safetensors_error"):
         return 1
     if (name == "save_gguf") or (name == "gguf_save_error"):
+        return 1
+    if ext_builtin(name) == 1:
         return 1
     # Phase-arena boundaries: a compiler pass lowers one routine, renders it and
     # releases the scratch before the next one starts. Pure in the language sense:
@@ -4351,15 +4989,34 @@ action program_needs_family(prog: AstNode, family: text) -> num:
             return 1
     return 0
 
+action tree_has_ml_builtin(n: AstNode) -> num:
+    recursion bounded 256
+    if (n).kind == "CALL":
+        let name = (n).name
+        if (starts_with(name, "tensor_") == 1) or (starts_with(name, "tape_") == 1):
+            return 1
+        if (starts_with(name, "param_") == 1) or (starts_with(name, "opt_") == 1):
+            return 1
+        if (starts_with(name, "grad_") == 1) or (starts_with(name, "dataset_") == 1):
+            return 1
+        if (name == "tensor") or (name == "zeros") or (name == "matmul") or (name == "matmul_t"):
+            return 1
+        if (name == "model_load") or (name == "model_infer") or (name == "model_free"):
+            return 1
+        if (name == "model_open") or (name == "model_forward") or (name == "model_close"):
+            return 1
+        if (name == "argmax") or (name == "softmax") or (name == "gelu") or (name == "silu"):
+            return 1
+        if (starts_with(name, "gguf_") == 1) or (name == "save_gguf") or (name == "load_safetensors"):
+            return 1
+    for c in (n).children:
+        if tree_has_ml_builtin(c) == 1:
+            return 1
+    return 0
+
 action bytecode_feasibility(prog: AstNode) -> text:
     if program_uses_leaf(prog, "http") == 1:
         return "std/http has no bytecode-VM host; use --backend=c99"
-    if program_uses_leaf(prog, "bin") == 1:
-        return "std/bin has no bytecode-VM host; use --backend=c99"
-    if program_uses_leaf(prog, "bit") == 1:
-        return "std/bit has no bytecode-VM host; use --backend=c99"
-    if program_uses_leaf(prog, "ioq") == 1:
-        return "std/ioq has no bytecode-VM host; use --backend=c99"
     if program_needs_family(prog, "regs") == 1:
         return "needs: regs has no bytecode-VM host; use --backend=c99"
     if program_needs_family(prog, "swarm") == 1:
@@ -4376,17 +5033,6 @@ action feasibility_error(prog: AstNode, backend: text, target: text) -> text:
             return "std/ioq needs pthreads, which wasm32 has no host for; build for the native target"
         if program_uses_leaf(prog, "http") == 1:
             return "std/http needs libcurl, which wasm32 has no host for; build for the native target"
-    if backend == "native":
-        if tree_has_kind(prog, "TRY") == 1:
-            return "try/otherwise has no native lowering yet; use --backend=c99"
-        if (tree_has_call_prefix(prog, "model_") == 1) or (tree_has_call_prefix(prog, "tensor_") == 1):
-            return "model_/tensor_ calls run only on the C99 host; use --backend=c99"
-        if program_uses_leaf(prog, "bin") == 1:
-            return "std/bin is a C99 runtime surface; use --backend=c99"
-        if program_uses_leaf(prog, "bit") == 1:
-            return "std/bit is a C99 runtime surface; use --backend=c99"
-        if program_uses_leaf(prog, "ioq") == 1:
-            return "std/ioq is a C99 runtime surface; use --backend=c99"
     if backend == "bytecode":
         if tree_has_bitwise(prog) == 1:
             return "bitwise operators have no bytecode-VM opcode; use --backend=c99"
@@ -4541,8 +5187,28 @@ action check_expr_g(e: AstNode, names, facts, items, needs, open, diags, guard):
             let op = ((ops)[i] otherwise "")
             out = check_expr(right, names, facts, items, needs, open, out)
             if (op == "/") or (op == "%"):
+                if (secret_of_expr(cur, facts) == 1) or (secret_of_expr(right, facts) == 1):
+                    out += [diag("E_KAZE_SECRET_BRANCH", (right).line, ("constant-time violation: '" + op + "' may not operate on a secret<T> value"))]
                 if nonzero_literal(right) == 0:
                     out += [diag("E_KAZE_MISSING_FALLBACK", (right).line, ("this '" + op + "' can divide by zero and has no fallback; write '<value> " + op + " <divisor> otherwise <fallback>'"))]
+            if (op == "and") or (op == "or"):
+                if (secret_of_expr(cur, facts) == 1) or (secret_of_expr(right, facts) == 1):
+                    out += [diag("E_KAZE_SECRET_BRANCH", (right).line, ("constant-time violation: short-circuit '" + op + "' may not branch on a secret<T> value; use ct_eq/ct_select"))]
+            if (op == "+"):
+                if (secret_of_expr(cur, facts) == 1) or (secret_of_expr(right, facts) == 1):
+                    if ((cur).kind == "STR") or ((right).kind == "STR"):
+                        out += [diag("E_KAZE_SECRET_LEAK", (right).line, "secret<T> may not be concatenated into text; use declassify_for_wire(s) only at an authorized crypto/wire sink")]
+            # Plan 33 R1: shift range check on constant shift counts (<<, >>).
+            if ((op == "<<") or (op == ">>")) and (is_constant(right) == 1):
+                let sh = constant_value(right)
+                if (sh < 0) or (sh > 63):
+                    out += [diag("E_KAZE_SHIFT_RANGE", (right).line, ("shift count " + num_text_of(sh) + " is outside 0..63"))]
+            # Plan 33 R1 (--edition=2027): forbid implicit i64 <-> f64 mixing.
+            if (list_has(facts, "edition_2027") == 1) and ((op == "+") or (op == "-") or (op == "*") or (op == "/") or (op == "%")):
+                let lt = scalar_kind_of(cur, facts)
+                let rt = scalar_kind_of(right, facts)
+                if ((lt == "i64") and (rt == "f64")) or ((lt == "f64") and (rt == "i64")):
+                    out += [diag("E_KAZE_TYPE", (e).line, ("edition 2027 forbids implicit " + lt + " / " + rt + " mixing; convert explicitly with to_f64() or floor_i64()/round_i64()/trunc_i64()"))]
             i -= 1
         return out
     if k == "FALLBACK":
@@ -4556,6 +5222,8 @@ action check_expr_g(e: AstNode, names, facts, items, needs, open, diags, guard):
         if ((inner).kind == "BIN") and (((inner).name == "/") or ((inner).name == "%")):
             let out = check_expr(child_at(inner, 0), names, facts, items, needs, open, diags)
             out = check_expr(child_at(inner, 1), names, facts, items, needs, open, out)
+            if (secret_of_expr(child_at(inner, 0), facts) == 1) or (secret_of_expr(child_at(inner, 1), facts) == 1):
+                out += [diag("E_KAZE_SECRET_BRANCH", (inner).line, ("constant-time violation: '" + (inner).name + "' may not operate on a secret<T> value"))]
             return check_expr(fb, names, facts, items, needs, open, out)
         let out = check_expr_g(inner, names, facts, items, needs, open, diags, 1)
         out = check_expr(fb, names, facts, items, needs, open, out)
@@ -4576,6 +5244,8 @@ action check_expr_g(e: AstNode, names, facts, items, needs, open, diags, guard):
         if guard == 0:
             out += [diag("E_KAZE_MISSING_FALLBACK", (e).line, "this 'receive from' fails when the channel is empty and has no fallback; write 'receive from <channel> otherwise <fallback>'")]
         return out
+    if k == "TRY_PROP":
+        return check_expr(child_at(e, 0), names, facts, items, needs, open, diags)
     return diags
 
 action check_index(e: AstNode, names, facts, items, needs, open, diags):
@@ -4584,6 +5254,8 @@ action check_index(e: AstNode, names, facts, items, needs, open, diags):
     let idx = child_at(e, 1)
     let out = check_expr(coll, names, facts, items, needs, open, diags)
     out = check_expr(idx, names, facts, items, needs, open, out)
+    if secret_of_expr(idx, facts) == 1:
+        out += [diag("E_KAZE_SECRET_BRANCH", (idx).line, "constant-time violation: indexing with a secret<T> value leaks cache timing; use ct_select")]
     let ck = key_of(coll)
     if is_constant(idx) == 1:
         # A literal collection is checked against its own length.
@@ -4641,6 +5313,18 @@ action needs_fallback_cap(family: text, op: text) -> num:
         if op == "recall":
             return 1
         return 0
+    if family == "http":
+        if (op == "get") or (op == "post") or (op == "fetch"):
+            return 1
+        return 0
+    if family == "browser":
+        if (op == "read") or (op == "read_selector"):
+            return 1
+        return 0
+    if family == "storage":
+        if (op == "query") or (op == "read"):
+            return 1
+        return 0
     return 0
 
 # An opt-in strictness flag arrives through the environment so the compiler
@@ -4676,30 +5360,201 @@ action is_bare_fallback(e: AstNode) -> num:
             return 1
     return 0
 
-# Untrusted external inputs for the opt-in --strict-taint pass.
+# Untrusted external inputs for taint tracking (Plan 34 S3).
 action is_taint_source(name: text) -> num:
-    if (name == "http_fetch") or (name == "env_text") or (name == "env_num") or (name == "cli_text"):
+    if (name == "http_fetch") or (name == "env_text") or (name == "env_num") or (name == "cli_text") or (name == "stdin_read"):
         return 1
-    if (name == "swarm.wait") or (name == "memory.recall"):
+    if (name == "file_read") or (name == "bin_read_handle") or (name == "bin_pread_handle"):
+        return 1
+    if (name == "swarm.wait") or (name == "swarm.last") or (name == "memory.recall"):
+        return 1
+    if starts_with(name, "dataset_") == 1:
         return 1
     if has_dot(name) == 1:
         let head = head_words(name)
-        if (head == "http") or (head == "memory"):
+        if (head == "http") or (head == "memory") or (head == "ai") or (head == "model") or (head == "llm"):
             return 1
     return 0
 
-# Safety-critical sinks for the opt-in --strict-taint pass.
+# Sink kind classification for sink-specific validated<Sink, T> checking (Plan 34 S3).
+action taint_sink_kind(name: text) -> text:
+    if has_dot(name) == 1:
+        let head = head_words(name)
+        if (head == "drone") or (head == "rover") or (head == "device"):
+            return "Effector"
+        if head == "http":
+            return "Url"
+        if head == "fs":
+            return "Path"
+        if (head == "tool") and ((tail_words(name) == "call") or (tail_words(name) == "run")):
+            return "Cmd"
+        if (head == "policy") and (tail_words(name) == "set"):
+            return "Policy"
+    if (name == "file_read") or (name == "file_write") or (name == "file_append") or (name == "file_exists") or (name == "file_size") or (name == "dir_ensure") or (name == "bin_open_fd"):
+        return "Path"
+    if name == "http_fetch":
+        return "Url"
+    if mmio_builtin(name) == 1:
+        return "Effector"
+    if starts_with(name, "sqlite_exec") == 1:
+        return "Cmd"
+    return ""
+
+# Safety-critical sinks for taint tracking.
 action is_taint_sink(name: text) -> num:
-    if has_dot(name) == 1:
-        let head = head_words(name)
-        if (head == "drone") or (head == "device"):
-            return 1
-    if (name == "file_read") or (name == "file_write") or (name == "file_append") or (name == "file_exists") or (name == "file_size") or (name == "dir_ensure"):
+    if taint_sink_kind(name) != "":
         return 1
     return 0
 
-# Does this expression carry untrusted data? A filter call is the validation
-# barrier and clears taint; anything derived from a tainted value stays tainted.
+# Check whether an expression carries a `validated<Sink, T>` proof matching `want_sink`.
+action expr_validated_for(e: AstNode, want_sink: text, facts: list, items: list) -> num:
+    if (e).kind == "IDENT":
+        if list_has(facts, ("validated:" + want_sink + ":" + (e).name)) == 1:
+            return 1
+        if list_has(facts, ("validated:*:" + (e).name)) == 1:
+            return 1
+        return 0
+    if (e).kind == "CALL":
+        let callee = routine_named(items, (e).name)
+        if (callee).kind == "FILTER":
+            return 1
+        if (callee).kind != "NONE":
+            if starts_with((callee).val_str, ("validated<" + want_sink + ",")) == 1:
+                return 1
+    return 0
+
+# Does this routine return a tainted value either directly or by propagating a param (interprocedural)?
+action routine_propagates_taint(r: AstNode, items: list, depth: num) -> num:
+    recursion bounded 16
+    if ((r).kind == "NONE") or ((r).kind == "FILTER"):
+        return 0
+    if starts_with((r).val_str, "tainted<") == 1:
+        return 1
+    if depth >= 4:
+        return 0
+    let body = child_at(r, 2)
+    let calls = calls_in_stmts((body).children, [])
+    for cn in calls:
+        if is_taint_source(cn) == 1:
+            return 1
+    return 0
+
+# Plan 33 R1–R4 reliability helpers.
+action scalar_kind_of(e: AstNode, facts: list) -> text:
+    let k = (e).kind
+    if k == "IDENT":
+        if list_has(facts, ("ty_i64:" + (e).name)) == 1:
+            return "i64"
+        if list_has(facts, ("ty_f64:" + (e).name)) == 1:
+            return "f64"
+        if list_has(facts, ("ty_finite:" + (e).name)) == 1:
+            return "f64"
+        return ""
+    if k == "CALL":
+        let nm = (e).name
+        if (nm == "to_f64") or (nm == "f64_nan") or (nm == "f64_inf"):
+            return "f64"
+        if (nm == "floor_i64") or (nm == "round_i64") or (nm == "trunc_i64") or (nm == "i64_max") or (nm == "i64_min"):
+            return "i64"
+        if starts_with(nm, "i64_") or (nm == "add_wrap") or (nm == "sub_wrap") or (nm == "mul_wrap") or (nm == "add_sat") or (nm == "sub_sat") or (nm == "mul_sat"):
+            return "i64"
+    return ""
+
+action is_nonfinite_expr(e: AstNode) -> num:
+    if (e).kind == "CALL":
+        if ((e).name == "f64_nan") or ((e).name == "f64_inf"):
+            return 1
+    return 0
+
+action is_vacuous_contract(e: AstNode) -> num:
+    let k = (e).kind
+    if k == "BOOL":
+        if (e).val_str == "true":
+            return 1
+    if k == "BIN":
+        let op = (e).name
+        let l = child_at(e, 0)
+        let r = child_at(e, 1)
+        if (op == "==") or (op == "<=") or (op == ">="):
+            if ((l).kind == "IDENT") and ((r).kind == "IDENT") and ((l).name == (r).name):
+                return 1
+            if ((l).kind == "NUM") and ((r).kind == "NUM") and ((l).val_str == (r).val_str):
+                return 1
+        if (op == ">=") and ((l).kind == "LEN") and ((r).kind == "NUM") and (text_to_num((r).val_str) == 0):
+            return 1
+    return 0
+
+# K-EXP-3: All 5 kaze-boundary-v1 effect classes (Plan 32).
+action cap_effect_class(name: text) -> text:
+    if (name == "file_write") or (name == "file_append") or (name == "file_remove") or (name == "file_rename") or (name == "http_fetch"):
+        return "Irreversible"
+    if (starts_with(name, "mmio_write") == 1) or (starts_with(name, "sqlite_exec") == 1):
+        return "Irreversible"
+    if (name == "drone.arm") or (name == "drone.takeoff") or (name == "drone.land") or (name == "drone.rtl") or (name == "drone.stop") or (name == "drone.goto"):
+        return "Irreversible"
+    if (name == "device.set_relay") or (name == "device.pulse") or (name == "device.set_duty"):
+        return "Irreversible"
+    if (name == "tool.call") or (name == "tool.run") or (name == "alert.send"):
+        return "Irreversible"
+    if (name == "memory.save") or (name == "dir_ensure") or (name == "swarm.send") or (name == "swarm.announce"):
+        return "NonIdempotentWrite"
+    if (starts_with(name, "log.") == 1) or (name == "policy.set"):
+        return "IdempotentWrite"
+    if (name == "file_read") or (name == "file_exists") or (name == "file_size") or (name == "file_list") or (name == "memory.recall") or (starts_with(name, "sensor.") == 1) or (starts_with(name, "mmio_read") == 1) or (name == "device.read_gpio"):
+        return "ReadOnly"
+    return "Pure"
+
+action is_irreversible_op(name: text) -> num:
+    if cap_effect_class(name) == "Irreversible":
+        return 1
+    return 0
+
+action is_option_result_check(e: AstNode) -> num:
+    if (e).kind == "CALL":
+        let nm = (e).name
+        if (nm == "is_ok") or (nm == "is_err") or (nm == "is_some") or (nm == "is_none"):
+            return 1
+    return 0
+
+# Secret tracking helpers (Plan 34 S4).
+action secret_of_expr(e: AstNode, facts: list) -> num:
+    recursion bounded 128
+    let k = (e).kind
+    if (k == "NUM") or (k == "STR") or (k == "BOOL") or (k == "NONE") or (k == "HOLE"):
+        return 0
+    if k == "IDENT":
+        return list_has(facts, ("secret:" + (e).name))
+    if k == "CALL":
+        if (e).name == "declassify_for_wire":
+            return 0
+        if ((e).name == "ct_eq") or ((e).name == "ct_select"):
+            return 0
+        for c in (e).children:
+            if (c).kind == "NAMED_ARG":
+                if secret_of_expr(child_at(c, 0), facts) == 1:
+                    return 1
+            elif secret_of_expr(c, facts) == 1:
+                return 1
+        return 0
+    for c in (e).children:
+        if secret_of_expr(c, facts) == 1:
+            return 1
+    return 0
+
+action is_secret_leak_sink(name: text) -> num:
+    if (name == "print") or (name == "text_format") or (name == "float_text"):
+        return 1
+    if has_dot(name) == 1:
+        let h = head_words(name)
+        if (h == "log") or (h == "alert"):
+            return 1
+    let nl = len(name)
+    if (nl > 8) and (slice(name, (nl - 8), nl) == "_to_json"):
+        return 1
+    return 0
+
+# Does this expression carry untrusted data? A filter or matching validator clears taint;
+# interprocedural calls, records, lists, and operators propagate taint conservatively.
 action taint_of_expr(e: AstNode, facts: list, items: list) -> num:
     recursion bounded 200
     let k = (e).kind
@@ -4713,10 +5568,18 @@ action taint_of_expr(e: AstNode, facts: list, items: list) -> num:
         let callee = routine_named(items, (e).name)
         if (callee).kind == "FILTER":
             return 0
+        if (callee).kind != "NONE":
+            if starts_with((callee).val_str, "validated<") == 1:
+                return 0
+            if routine_propagates_taint(callee, items, 0) == 1:
+                return 1
         if is_taint_source((e).name) == 1:
             return 1
         for c in (e).children:
-            if taint_of_expr(c, facts, items) == 1:
+            if (c).kind == "NAMED_ARG":
+                if taint_of_expr(child_at(c, 0), facts, items) == 1:
+                    return 1
+            elif taint_of_expr(c, facts, items) == 1:
                 return 1
         return 0
     for c in (e).children:
@@ -4748,9 +5611,55 @@ action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
             out = check_expr(child_at(a, 0), names, facts, items, needs, open, out)
         else:
             out = check_expr(a, names, facts, items, needs, open, out)
-    if (list_has(facts, "strict_taint") == 1) and (is_taint_sink(name) == 1):
-        if taint_in_args(e, facts, items) == 1:
-            out += [diag("E_KAZE_TAINT_FLOW", (e).line, ("tainted data flows into '" + name + "'; validate it through a filter before a safety-critical effect"))]
+    if is_secret_leak_sink(name) == 1:
+        for a in (e).children:
+            let av = a
+            if (a).kind == "NAMED_ARG":
+                av = child_at(a, 0)
+            if secret_of_expr(av, facts) == 1:
+                out += [diag("E_KAZE_SECRET_LEAK", (e).line, ("secret<T> may not flow into '" + name + "'; use declassify_for_wire(s) only at an authorized crypto/wire sink"))]
+    let sink_kind = taint_sink_kind(name)
+    # Plan 33 R1: constant shift range check on i64_shl / i64_shr.
+    if ((name == "i64_shl") or (name == "i64_shr")) and (len((e).children) >= 2):
+        let sh_arg = child_at(e, 1)
+        if is_constant(sh_arg) == 1:
+            let shv = constant_value(sh_arg)
+            if (shv < 0) or (shv > 63):
+                out += [diag("E_KAZE_SHIFT_RANGE", (sh_arg).line, (name + " shift count " + num_text_of(shv) + " is outside 0..63"))]
+    # Plan 33 R1: refuse NaN/Inf passed directly to finite/unit-checked routines.
+    if list_has(facts, "edition_2027") == 1:
+        let rc = routine_named(items, name)
+        if (rc).kind != "NONE":
+            let rprms = (child_at(rc, 0)).children
+            let ai = 0
+            while (ai < len((e).children)) and (ai < len(rprms)) bounded 32:
+                let pty = (node_at(rprms, ai)).val_str
+                let avf = child_at(e, ai)
+                if ((pty == "finite") or (pty == "percent") or (pty == "meter") or (pty == "second")) and (is_nonfinite_expr(avf) == 1):
+                    out += [diag("E_KAZE_NONFINITE", (avf).line, ("non-finite value passed to '" + name + "' parameter expecting '" + pty + "'"))]
+                if (pty == "percent") and ((avf).kind == "NUM"):
+                    let pv = text_to_num((avf).val_str)
+                    if (pv < 0) or (pv > 100):
+                        out += [diag("E_KAZE_RANGE", (avf).line, ("percent literal " + (avf).val_str + " is outside [0, 100]"))]
+                ai += 1
+    if (sink_kind != "") and ((list_has(facts, "strict_taint") == 1) or (list_has(facts, "has_typed_taint") == 1)):
+        for a in (e).children:
+            let av = a
+            if (a).kind == "NAMED_ARG":
+                av = child_at(a, 0)
+            if (taint_of_expr(av, facts, items) == 1) and (expr_validated_for(av, sink_kind, facts, items) == 0):
+                out += [diag("E_KAZE_TAINT_FLOW", (e).line, ("tainted data flows into " + sink_kind + " sink '" + name + "'; validate it through a matching filter or validated<" + sink_kind + ", T>"))]
+            elif (av).kind == "IDENT":
+                if (list_has(facts, ("validated:Path:" + (av).name)) == 1) or (list_has(facts, ("validated:Url:" + (av).name)) == 1) or (list_has(facts, ("validated:Cmd:" + (av).name)) == 1) or (list_has(facts, ("validated:Effector:" + (av).name)) == 1) or (list_has(facts, ("validated:Policy:" + (av).name)) == 1):
+                    if expr_validated_for(av, sink_kind, facts, items) == 0:
+                        out += [diag("E_KAZE_TAINT_FLOW", (e).line, ("wrong validator sink kind for '" + name + "'; expected validated<" + sink_kind + ", T>"))]
+    if (list_has(facts, "exp_effect_gates") == 1) and (is_irreversible_op(name) == 1):
+        if list_has(facts, "in_loop") == 1:
+            out += [diag("E_KAZE_IRREVERSIBLE_GATE", (e).line, ("irreversible op '" + name + "' (Irreversible) inside loop risks blind retry after OutcomeUnknown; move outside loop or handle explicitly"))]
+        elif (list_has(facts, "in_guard") == 0) and (list_has(facts, "in_ack_irr") == 0):
+            out += [diag("E_KAZE_IRREVERSIBLE_GATE", (e).line, ("irreversible op '" + name + "' (Irreversible) requires a preceding 'guard' approval check or ack_irreversible(...)"))]
+        elif (list_has(facts, "in_try") == 0) and (guarded == 0) and (list_has(facts, "in_ack_irr") == 0):
+            out += [diag("E_KAZE_IRREVERSIBLE_GATE", (e).line, ("irreversible op '" + name + "' (Irreversible) requires an explicit try/otherwise (Denied/OutcomeUnknown) safe-state handler"))]
     if has_dot(name) == 1:
         let head = head_words(name)
         let op = tail_words(name)
@@ -4769,6 +5678,8 @@ action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
             out += [diag("E_KAZE_CAP_OP", (e).line, ("'" + family + "." + op + "' is not an operation Kaze knows"))]
         if (guarded == 0) and (list_has(facts, "in_try") == 0) and (list_has(needs, family) == 1) and (needs_fallback_cap(family, op) == 1):
             out += [diag("E_KAZE_MISSING_FALLBACK", (e).line, ("this reads " + family + "." + op + " and needs a fallback; write '<read> otherwise <fallback>'"))]
+        return out
+    if (name == "Option_Some") or (name == "Option_None") or (name == "Result_Ok") or (name == "Result_Err"):
         return out
     if is_upper(name) == 1:
         # An uppercase routine is a casing error reported at its declaration.
@@ -4803,6 +5714,13 @@ action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
             elif open == 0:
                 out += [diag("E_KAZE_UNKNOWN_NAME", (e).line, ("'" + fn_name + "' is not a routine in this file"))]
         return out
+    if ext_builtin(name) == 1:
+        let cap = ext_cap(name)
+        if (cap != "") and (list_has(needs, cap) == 0):
+            out += [diag("E_CAP_UNDECLARED", (e).line, ("'" + name + "' requires capability; declare 'needs: " + cap + "' at the top of the program"))]
+        if starts_with(name, "ffmpeg_") and (list_has(needs, "memory") == 0) and (list_has(needs, "fs") == 0):
+            out += [diag("E_CAP_UNDECLARED", (e).line, ("'" + name + "' reads media files; declare 'needs: memory' or 'needs: fs' at the top of the program"))]
+        return out
     if memory_builtin(name) == 1:
         # Plan 23 builtins have fixed arity. Checking here (not only in the
         # shape-inference pass, which is not on every call's path) keeps a
@@ -4820,9 +5738,18 @@ action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
         elif (name == "file_write") or (name == "file_append"):
             if len((e).children) != 2:
                 out += [diag("E_KAZE_ARITY", (e).line, (name + " takes 2 arguments: path, data"))]
-        elif (name == "file_exists") or (name == "dir_ensure"):
+        elif (name == "file_exists") or (name == "dir_ensure") or (name == "file_list") or (name == "file_stat_kind") or (name == "file_mtime") or (name == "file_remove") or (name == "file_chdir") or (name == "file_mode") or (name == "file_readlink") or (name == "file_temp") or (name == "file_rmdir"):
             if len((e).children) != 1:
                 out += [diag("E_KAZE_ARITY", (e).line, (name + " takes 1 argument: path"))]
+        elif (name == "file_rename") or (name == "file_copy") or (name == "file_chmod") or (name == "file_symlink"):
+            if len((e).children) != 2:
+                out += [diag("E_KAZE_ARITY", (e).line, (name + " takes 2 arguments"))]
+        elif (name == "file_cwd") or (name == "file_temp_dir") or (name == "stdin_read_line") or (name == "stdio_is_tty"):
+            if len((e).children) != 0:
+                out += [diag("E_KAZE_ARITY", (e).line, (name + " takes no arguments"))]
+        elif name == "stderr_write":
+            if len((e).children) != 1:
+                out += [diag("E_KAZE_ARITY", (e).line, "stderr_write takes 1 argument: text")]
         elif name == "file_size":
             if len((e).children) != 1:
                 out += [diag("E_KAZE_ARITY", (e).line, "file_size takes 1 argument: path")]
@@ -4859,8 +5786,31 @@ action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
         return out
     if open == 1:
         return out
-    out += [diag("E_KAZE_UNKNOWN_NAME", (e).line, ("'" + name + "' is not a routine in this file"))]
+    let hint = stdlib_hint(name)
+    if hint != "":
+        out += [diag("E_KAZE_UNKNOWN_NAME", (e).line, ("'" + name + "' is not a routine in this file; " + hint))]
+    else:
+        out += [diag("E_KAZE_UNKNOWN_NAME", (e).line, ("'" + name + "' is not a routine in this file"))]
     return out
+
+action stdlib_hint(name):
+    if starts_with(name, "json_") or starts_with(name, "jsonl_"):
+        return "import std/json or std/jsonl"
+    if starts_with(name, "csv_"):
+        return "import std/csv"
+    if starts_with(name, "toml_"):
+        return "import std/toml"
+    if starts_with(name, "uuid_"):
+        return "import std/uuid"
+    if starts_with(name, "set_") or starts_with(name, "queue_") or starts_with(name, "deque_"):
+        return "import std/set, std/queue, or std/deque"
+    if starts_with(name, "hkdf_") or starts_with(name, "pbkdf2_") or (name == "crypto_eq"):
+        return "import std/hkdf or std/pbkdf2"
+    if starts_with(name, "list_") or starts_with(name, "walk") or (name == "read_file") or (name == "write_file"):
+        return "import std/fs"
+    if starts_with(name, "semver_") or starts_with(name, "glob_") or starts_with(name, "mime_"):
+        return "import std/semver, std/glob, or std/mime"
+    return ""
 
 # ── statements ─────────────────────────────────────────────────────────
 
@@ -4879,12 +5829,19 @@ action check_stmt(s: AstNode, names, facts, items, needs, open, diags):
         return out
     if k == "RETURN":
         if len((s).children) > 0:
-            return check_expr(child_at(s, 0), names, facts, items, needs, open, diags)
+            let rv = child_at(s, 0)
+            let out = check_expr(rv, names, facts, items, needs, open, diags)
+            if (rv).kind == "IDENT":
+                if list_has(facts, ("region_scratch:" + (rv).name)) == 1:
+                    out += [diag("E_KAZE_REGION_ESCAPE", (s).line, ("binding '" + (rv).name + "' belongs to a scratch/inner region and cannot escape; promote with clone_into(" + (rv).name + ")"))]
+            return out
         return diags
     if k == "EXPR":
         return check_expr(child_at(s, 0), names, facts, items, needs, open, diags)
     if k == "GUARD":
         let out = check_expr(child_at(s, 0), names, facts, items, needs, open, diags)
+        if secret_of_expr(child_at(s, 0), facts) == 1:
+            out += [diag("E_KAZE_SECRET_BRANCH", (s).line, "constant-time violation: 'guard' may not branch on a secret<T> value")]
         if len((s).children) > 1:
             let exit_stmt = child_at(s, 1)
             if ((exit_stmt).kind == "RETURN") and (len((exit_stmt).children) > 0):
@@ -4902,6 +5859,12 @@ action check_stmt(s: AstNode, names, facts, items, needs, open, diags):
         let cond = child_at(s, 0)
         let inner_facts = (facts + facts_from_cond(cond, facts))
         let out = check_expr(cond, names, facts, items, needs, open, diags)
+        if secret_of_expr(cond, facts) == 1:
+            out += [diag("E_KAZE_SECRET_BRANCH", (cond).line, "constant-time violation: 'if' may not branch on a secret<T> value; use ct_eq/ct_select")]
+        # Plan 33 R2 (--edition=2027): Option/Result tag checks must handle both variants.
+        if (list_has(facts, "edition_2027") == 1) and (is_option_result_check(cond) == 1):
+            if len(kids_of(child_at(s, 2))) == 0:
+                out += [diag("E_KAZE_NON_EXHAUSTIVE", (s).line, ("non-exhaustive check on '" + (cond).name + "(...)': handle the complementary variant in an else branch"))]
         out = check_stmts(kids_of(child_at(s, 1)), names, inner_facts, items, needs, open, out)
         out = check_stmts(kids_of(child_at(s, 2)), names, facts, items, needs, open, out)
         return out
@@ -4909,11 +5872,13 @@ action check_stmt(s: AstNode, names, facts, items, needs, open, diags):
         let cond = child_at(s, 0)
         let bound = child_at(s, 2)
         let out = check_expr(cond, names, facts, items, needs, open, diags)
+        if secret_of_expr(cond, facts) == 1:
+            out += [diag("E_KAZE_SECRET_BRANCH", (cond).line, "constant-time violation: 'while' may not branch on a secret<T> value")]
         if ((bound).val_str == "") or ((bound).val_str == "?"):
             out += [diag("E_KAZE_LOOP_UNBOUNDED", (s).line, "this while loop declares no fuel ceiling; write a bounded form")]
         elif text_to_num((bound).val_str) < 1:
             out += [diag("E_KAZE_LOOP_UNBOUNDED", (s).line, "this while loop needs a whole number of iterations from 1 up")]
-        let inner_facts = (facts + facts_from_cond(cond, facts))
+        let inner_facts = (facts + ["in_loop"] + facts_from_cond(cond, facts))
         out = check_stmts(kids_of(child_at(s, 1)), names, inner_facts, items, needs, open, out)
         return out
     if k == "FOR_EACH":
@@ -4948,6 +5913,51 @@ action check_stmt(s: AstNode, names, facts, items, needs, open, diags):
         if list_has(facts, "in_fiber") == 1:
             out += [diag("E_KAZE_FIBER_TRY", (s).line, "a fiber may suspend across a yield, so a setjmp-based try cannot live inside it")]
         return out
+    if k == "MATCH":
+        let out = check_expr(child_at(s, 0), names, facts, items, needs, open, diags)
+        let has_wild = 0
+        let has_ok = 0
+        let has_err = 0
+        let has_some = 0
+        let has_none = 0
+        let ai = 1
+        while ai < len((s).children) bounded 256:
+            let arm = node_at((s).children, ai)
+            let tg = (arm).name
+            if tg == "_":
+                has_wild = 1
+            elif tg == "Ok":
+                has_ok = 1
+            elif tg == "Err":
+                has_err = 1
+            elif tg == "Some":
+                has_some = 1
+            elif tg == "None":
+                has_none = 1
+            let anames = names
+            if (arm).val_str != "":
+                anames = (names + [(arm).val_str])
+            out = check_stmts(kids_of(child_at(arm, 0)), anames, facts, items, needs, open, out)
+            ai += 1
+        if has_wild == 0:
+            let complete = 0
+            if (has_ok == 1) and (has_err == 1):
+                complete = 1
+            if (has_some == 1) and (has_none == 1):
+                complete = 1
+            if ((has_ok == 1) or (has_err == 1)) and ((has_ok == 0) or (has_err == 0)):
+                complete = 0
+            if ((has_some == 1) or (has_none == 1)) and ((has_some == 0) or (has_none == 0)):
+                complete = 0
+            if complete == 0:
+                out += [diag("E_KAZE_NON_EXHAUSTIVE", (s).line, "non-exhaustive match: cover all Option (Some/None) or Result (Ok/Err) variants or add a '_' arm")]
+        return out
+    if k == "FAIL_STMT":
+        let out = diags
+        if (list_has(facts, "has_fails_decl") == 1) and (list_has(facts, "in_try") == 0):
+            if list_has(facts, ("fails:" + (s).name)) == 0:
+                out += [diag("E_KAZE_UNHANDLED_FAIL", (s).line, ("this 'fail " + (s).name + "' is not handled by try/otherwise and not declared in fails:"))]
+        return out
     if k == "MOCK":
         let out = diags
         if list_has(facts, "in_test") == 0:
@@ -4956,6 +5966,8 @@ action check_stmt(s: AstNode, names, facts, items, needs, open, diags):
         if list_has(needs, fam) == 0:
             out += [diag("E_CAP_UNDECLARED", (s).line, ("mock '" + fam + "' requires declaring '" + fam + "' in needs:"))]
         for mr in (s).children:
+            if (list_has(needs, fam) == 1) and (op_known(fam, (mr).name) == 0):
+                out += [diag("E_KAZE_CAP_OP", (mr).line, ("'" + fam + "." + (mr).name + "' is not an operation Kaze knows"))]
             if (mr).val_str == "val":
                 out = check_expr(child_at(mr, 0), names, facts, items, needs, open, out)
         return out
@@ -5002,10 +6014,44 @@ action check_stmts(stmts, names, facts, items, needs, open, diags):
                 let n = promised_length(callee)
                 if n > 0:
                     cur_facts += [("len:" + (s).name + ":" + n)]
-            if list_has(cur_facts, "strict_taint") == 1:
+            if (list_has(cur_facts, "strict_taint") == 1) or (list_has(cur_facts, "has_typed_taint") == 1):
                 cur_facts = without_taint(cur_facts, (s).name)
                 if taint_of_expr(v, cur_facts, items) == 1:
                     cur_facts += [("tainted:" + (s).name)]
+                if (v).kind == "CALL":
+                    let cal = routine_named(items, (v).name)
+                    if (cal).kind == "FILTER":
+                        cur_facts += [("validated:*:" + (s).name)]
+                    elif ((cal).kind != "NONE") and (starts_with((cal).val_str, "validated<") == 1):
+                        let sk = ""
+                        let vi = 10
+                        while (vi < len((cal).val_str)) and ((((cal).val_str)[vi] otherwise "") != ",") and ((((cal).val_str)[vi] otherwise "") != ">") bounded 32:
+                            sk += (((cal).val_str)[vi] otherwise "")
+                            vi += 1
+                        if sk != "":
+                            cur_facts += [("validated:" + sk + ":" + (s).name)]
+            if secret_of_expr(v, cur_facts) == 1:
+                cur_facts += [("secret:" + (s).name)]
+            if starts_with((s).val_str, "region<scratch>") == 1:
+                cur_facts += [("region_scratch:" + (s).name)]
+            elif (v).kind == "CALL":
+                if (v).name == "clone_into":
+                    let ck_ok = 1
+                    ck_ok = 1
+                elif list_has(cur_facts, "in_scratch_region") == 1:
+                    cur_facts += [("region_scratch:" + (s).name)]
+            if ((s).val_str == "i64") or (((v).kind == "CALL") and (starts_with((v).name, "i64_") == 1)):
+                cur_facts += [("ty_i64:" + (s).name)]
+            elif (s).val_str == "f64":
+                cur_facts += [("ty_f64:" + (s).name)]
+            elif (s).val_str == "finite":
+                cur_facts += [("ty_finite:" + (s).name)]
+                if is_nonfinite_expr(v) == 1:
+                    out += [diag("E_KAZE_NONFINITE", (s).line, ("non-finite value assigned to finite binding '" + (s).name + "'"))]
+            if (list_has(cur_facts, "edition_2027") == 1) and ((s).val_str == "percent") and ((v).kind == "NUM"):
+                let pv2 = text_to_num((v).val_str)
+                if (pv2 < 0) or (pv2 > 100):
+                    out += [diag("E_KAZE_RANGE", (s).line, ("percent literal " + (v).val_str + " is outside [0, 100]"))]
         if (s).kind == "LET":
             let v2 = child_at(s, 0)
             if (v2).kind == "LEN":
@@ -5025,7 +6071,11 @@ action check_stmts(stmts, names, facts, items, needs, open, diags):
                 if taint_of_expr(child_at(s, 0), cur_facts, items) == 1:
                     cur_facts += [("tainted:" + (s).name)]
         if (s).kind == "GUARD":
-            cur_facts += facts_from_cond(child_at(s, 0), cur_facts)
+            cur_facts += (["in_guard"] + facts_from_cond(child_at(s, 0), cur_facts))
+        if (s).kind == "EXPR":
+            let ex = child_at(s, 0)
+            if ((ex).kind == "CALL") and ((ex).name == "ack_irreversible"):
+                cur_facts += ["in_ack_irr"]
         i += 1
     return out
 
@@ -5556,6 +6606,8 @@ action contract_diags(item: AstNode):
         if (c).kind == "CONTRACT":
             if is_boolean_expr(child_at(c, 0)) == 0:
                 out += [diag("E_KAZE_CONTRACT_NOT_BOOL", (c).line, ("this '" + (c).name + "' clause is not true-or-false; a contract must compare or combine conditions"))]
+            elif is_vacuous_contract(child_at(c, 0)) == 1:
+                out += [diag("E_KAZE_VACUOUS_CONTRACT", (c).line, ("this '" + (c).name + "' clause is tautological/vacuous; state a meaningful invariant"))]
         if (c).kind == "RECURSION_BOUND":
             let n = text_to_num((c).val_str)
             if (n < 1) or (n > 256):
@@ -5861,8 +6913,33 @@ action check_item(item: AstNode, module_needs, items, names_all, cyclic, open):
         facts += ["has_fails_decl"]
         for fc in routine_fails(item):
             facts += [("fails:" + fc)]
+    for prm in (child_at(item, 0)).children:
+        if starts_with((prm).val_str, "secret<") == 1:
+            facts += [("secret:" + (prm).name)]
+        if (prm).val_str == "i64":
+            facts += [("ty_i64:" + (prm).name)]
+        if (prm).val_str == "f64":
+            facts += [("ty_f64:" + (prm).name)]
+        if (prm).val_str == "finite":
+            facts += [("ty_finite:" + (prm).name)]
+        if starts_with((prm).val_str, "region<scratch>") == 1:
+            facts += [("region_scratch:" + (prm).name)]
+        if starts_with((prm).val_str, "tainted<") == 1:
+            facts += ["has_typed_taint", ("tainted:" + (prm).name)]
+        if starts_with((prm).val_str, "validated<") == 1:
+            let vsk = ""
+            let vsi = 10
+            while (vsi < len((prm).val_str)) and ((((prm).val_str)[vsi] otherwise "") != ",") and ((((prm).val_str)[vsi] otherwise "") != ">") bounded 32:
+                vsk += (((prm).val_str)[vsi] otherwise "")
+                vsi += 1
+            if vsk != "":
+                facts += ["has_typed_taint", ("validated:" + vsk + ":" + (prm).name)]
     if strict_flag_on("KAZE_STRICT_FAILS") == 1:
         facts += ["strict_fails"]
+    if strict_flag_on("KAZE_EDITION_2027") == 1:
+        facts += ["edition_2027"]
+    if strict_flag_on("KAZE_EXP_EFFECT_GATES") == 1:
+        facts += ["exp_effect_gates"]
     if strict_flag_on("KAZE_STRICT_FAULTS") == 1:
         facts += ["strict_faults"]
         for nf in needs:
@@ -6485,6 +7562,16 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
         if len((e).children) != 0:
             return [["text"], binds, (diags + [diag("E_KAZE_ARITY", (e).line, "file_error takes no arguments")])]
         return [["text"], binds, diags]
+    if name == "file_list":
+        if len((e).children) != 1:
+            return [["list"], binds, (diags + [diag("E_KAZE_ARITY", (e).line, "file_list takes 1 argument: path")])]
+        return [["list"], binds, diags]
+    if (name == "file_stat_kind") or (name == "file_cwd") or (name == "file_temp_dir") or (name == "stdin_read_line") or (name == "file_readlink") or (name == "file_temp"):
+        return [["text"], binds, diags]
+    if (name == "file_mtime") or (name == "file_mode"):
+        return [["num"], binds, diags]
+    if (name == "file_remove") or (name == "file_rename") or (name == "file_copy") or (name == "file_chdir") or (name == "stderr_write") or (name == "stdio_is_tty") or (name == "file_chmod") or (name == "file_symlink") or (name == "file_rmdir"):
+        return [["bool"], binds, diags]
     if name == "csv_prepare_error":
         if len((e).children) != 0:
             return [["text"], binds, (diags + [diag("E_KAZE_ARITY", (e).line, "csv_prepare_error takes no arguments")])]
@@ -6999,6 +8086,12 @@ action check_program_impl(prog: AstNode):
             let code = "E_KAZE_PARSE"
             if starts_with(msg, "E_KAZE_STATIC_GRAD") == 1:
                 code = "E_KAZE_STATIC_GRAD"
+            elif starts_with(msg, "E_KAZE_HOSTILE_CHAR") == 1:
+                code = "E_KAZE_HOSTILE_CHAR"
+            elif starts_with(msg, "E_KAZE_INDENT_MIX") == 1:
+                code = "E_KAZE_INDENT_MIX"
+            elif starts_with(msg, "E_KAZE_LIMIT") == 1:
+                code = "E_KAZE_LIMIT"
             out += [diag(code, (item).line, msg)]
         if ((item).kind == "WHEN") or ((item).kind == "EVERY"):
             let body = child_at(item, 1)
@@ -8317,6 +9410,15 @@ record PkgDep:
     network: num
     raw: str
 
+record PkgExt:
+    name: str
+    path: str
+    header: str
+    sources: list
+    system_libs: list
+    needs: list
+    targets: list
+
 record PkgManifest:
     name: str
     version: str
@@ -8326,6 +9428,7 @@ record PkgManifest:
     backend: str
     release: num
     output: str
+    extensions: list
 
 record PkgLockEntry:
     path: str
@@ -8341,7 +9444,7 @@ record PkgMod:
 
 action pkg_empty_manifest() -> PkgManifest:
     ensure (result).release == 0
-    return PkgManifest(name: "", version: "", entry: "", deps: [], allow: [], backend: "c99", release: 0, output: "")
+    return PkgManifest(name: "", version: "", entry: "", deps: [], allow: [], backend: "c99", release: 0, output: "", extensions: [])
 
 action pkg_trim(s: text) -> text:
     let n = len(s)
@@ -8587,6 +9690,14 @@ action pkg_manifest_parse(text: text) -> list:
     let backend = "c99"
     let release = 0
     let output = ""
+    let extensions = []
+    let ext_name = ""
+    let ext_path = ""
+    let ext_header = ""
+    let ext_sources = []
+    let ext_libs = []
+    let ext_needs = []
+    let ext_targets = []
     let section = ""
     let diags = []
     let n = len(text)
@@ -8602,7 +9713,18 @@ action pkg_manifest_parse(text: text) -> list:
             if ((line)[0] otherwise "") == "[":
                 let close = mz_index(line, "]", 0)
                 if close > 0:
+                    if (ext_name != "") and (mz_starts(section, "extensions.") == 1):
+                        extensions += [PkgExt(name: ext_name, path: ext_path, header: ext_header, sources: ext_sources, system_libs: ext_libs, needs: ext_needs, targets: ext_targets)]
                     section = pkg_trim(mz_slice(line, 1, close))
+                    ext_name = ""
+                    ext_path = ""
+                    ext_header = ""
+                    ext_sources = []
+                    ext_libs = []
+                    ext_needs = []
+                    ext_targets = []
+                    if mz_starts(section, "extensions.") == 1:
+                        ext_name = mz_slice(section, 11, len(section))
             else:
                 let eq = mz_index(line, "=", 0)
                 if eq > 0:
@@ -8630,7 +9752,22 @@ action pkg_manifest_parse(text: text) -> list:
                                 release = 1
                         elif key == "output":
                             output = pkg_unquote(val)
-    let mf = PkgManifest(name: name, version: version, entry: entry, deps: deps, allow: allow, backend: backend, release: release, output: output)
+                    elif mz_starts(section, "extensions.") == 1:
+                        if key == "path":
+                            ext_path = pkg_unquote(val)
+                        elif key == "header":
+                            ext_header = pkg_unquote(val)
+                        elif key == "sources":
+                            ext_sources = pkg_array_words(val)
+                        elif key == "system_libs":
+                            ext_libs = pkg_array_words(val)
+                        elif key == "needs":
+                            ext_needs = pkg_array_words(val)
+                        elif key == "targets":
+                            ext_targets = pkg_array_words(val)
+    if (ext_name != "") and (mz_starts(section, "extensions.") == 1):
+        extensions += [PkgExt(name: ext_name, path: ext_path, header: ext_header, sources: ext_sources, system_libs: ext_libs, needs: ext_needs, targets: ext_targets)]
+    let mf = PkgManifest(name: name, version: version, entry: entry, deps: deps, allow: allow, backend: backend, release: release, output: output, extensions: extensions)
     return [mf, diags]
 
 action pkg_parse_lock(text: text) -> list:
@@ -8648,7 +9785,7 @@ action pkg_parse_lock(text: text) -> list:
         let raw = mz_slice(text, i, nl)
         let line = pkg_trim(pkg_strip_comment(raw))
         i = (nl + 1)
-        if line == "[[module]]":
+        if (line == "[[module]]") or (line == "[[extension]]"):
             if (in_mod == 1) and (path != ""):
                 entries += [PkgLockEntry(path: path, sha256: sha, needs: needs)]
             path = ""
@@ -8706,6 +9843,8 @@ action pkg_family(word: text) -> text:
         return "sensor"
     if (head == "fan") or (head == "mister") or (head == "pump") or (head == "relay") or (head == "valve") or (head == "motor") or (head == "light"):
         return "device"
+    if head == "fs":
+        return "memory"
     return head
 
 action pkg_allow_families(words: list) -> list:
@@ -8903,12 +10042,81 @@ action pkg_collect(mf: PkgManifest, root: text) -> list:
             let fam = pkg_family(w)
             if pkg_list_has(allow_fams, fam) == 0:
                 diags += [diag_in("E_KAZE_CAP_DENIED", 1, ("module '" + (m).path + "' needs capability '" + fam + "' (from '" + w + "') not declared in root kaze.toml [capabilities] allow"), (m).file)]
+    let ext_diags = pkg_audit_extensions(mf, root, allow_fams)
+    for d in ext_diags:
+        diags += [d]
     return [mods, diags]
+
+action pkg_lib_char_ok(c: text) -> num:
+    if (c >= "a") and (c <= "z"):
+        return 1
+    if (c >= "A") and (c <= "Z"):
+        return 1
+    if (c >= "0") and (c <= "9"):
+        return 1
+    if c == "_":
+        return 1
+    return 0
+
+action pkg_lib_token_ok(tok: text) -> num:
+    if tok == "":
+        return 0
+    let i = 0
+    let n = len(tok)
+    while i < n bounded 128:
+        if pkg_lib_char_ok(((tok)[i] otherwise "")) == 0:
+            return 0
+        i += 1
+    if (tok == "sqlite3") or (tok == "z") or (tok == "zstd") or (tok == "png") or (tok == "jpeg") or (tok == "webp"):
+        return 1
+    if (tok == "avformat") or (tok == "avcodec") or (tok == "avutil") or (tok == "swscale") or (tok == "swresample"):
+        return 1
+    if (tok == "m") or (tok == "pthread"):
+        return 1
+    return 0
+
+action pkg_audit_extensions(mf: PkgManifest, root: text, allow_fams: list) -> list:
+    let diags = []
+    for e in (mf).extensions:
+        if (e).name == "":
+            diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, "extension is missing a name", "kaze.toml")]
+        if (e).path == "":
+            diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension '" + (e).name + "' is missing path"), "kaze.toml")]
+        else:
+            let dir = mz_normalize(mz_join(root, (e).path))
+            if pkg_under_root(dir, root) == 0:
+                diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension '" + (e).name + "' path escapes the project root"), "kaze.toml")]
+            elif mz_confined(dir, root) == 0:
+                diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension '" + (e).name + "' resolves outside the project root through a symlink"), "kaze.toml")]
+            else:
+                for src in (e).sources:
+                    let sp = mz_normalize(mz_join(dir, src))
+                    if pkg_under_root(sp, root) == 0:
+                        diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension source '" + src + "' escapes the project root"), "kaze.toml")]
+                    elif mz_confined(sp, root) == 0:
+                        diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension source '" + src + "' resolves outside the project root through a symlink"), "kaze.toml")]
+                    elif not source_exists(sp):
+                        diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension source missing: " + src), "kaze.toml")]
+                if (e).header != "":
+                    let hp = mz_normalize(mz_join(dir, (e).header))
+                    if (pkg_under_root(hp, root) == 0) or (mz_confined(hp, root) == 0):
+                        diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension header escapes the project root"), "kaze.toml")]
+        for lib in (e).system_libs:
+            if pkg_lib_token_ok(lib) == 0:
+                diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("unsafe or unknown system_libs token '" + lib + "'"), "kaze.toml")]
+        for nd in (e).needs:
+            let fam = pkg_family(nd)
+            if pkg_list_has(allow_fams, fam) == 0:
+                diags += [diag_in("E_KAZE_CAP_DENIED", 1, ("extension '" + (e).name + "' needs capability '" + fam + "' not declared in root kaze.toml [capabilities] allow"), "kaze.toml")]
+    return diags
 
 action pkg_quote(s: text) -> text:
     return ("\"" + s + "\"")
 
 action pkg_lock_emit(mods: list) -> text:
+    return pkg_lock_emit_ext(mods, [], ".")
+
+action pkg_lock_emit_ext(mods: list, extensions: list, root: text) -> text:
     let out = "# kaze.lock -- content-addressed module digests. Generated by `kaze pkg lock`.\nversion = 1\n"
     for m in mods:
         let needs_text = ""
@@ -8920,6 +10128,38 @@ action pkg_lock_emit(mods: list) -> text:
             else:
                 needs_text = (needs_text + ", " + pkg_quote(nd))
         out = (out + "\n[[module]]\npath = " + pkg_quote((m).path) + "\nsha256 = " + pkg_quote((m).sha256) + "\nneeds = [" + needs_text + "]\n")
+    for e in extensions:
+        let dir = mz_normalize(mz_join(root, (e).path))
+        for src in (e).sources:
+            let sp = mz_normalize(mz_join(dir, src))
+            let digest = ""
+            if source_exists(sp):
+                digest = sha256_hex(source_read(sp))
+            let rel = pkg_relpath(sp, root)
+            let needs_text = ""
+            let first = 1
+            for nd in (e).needs:
+                if first == 1:
+                    needs_text = pkg_quote(nd)
+                    first = 0
+                else:
+                    needs_text = (needs_text + ", " + pkg_quote(nd))
+            out = (out + "\n[[extension]]\npath = " + pkg_quote(rel) + "\nsha256 = " + pkg_quote(digest) + "\nneeds = [" + needs_text + "]\n")
+        if (e).header != "":
+            let hp = mz_normalize(mz_join(dir, (e).header))
+            let digest = ""
+            if source_exists(hp):
+                digest = sha256_hex(source_read(hp))
+            let rel = pkg_relpath(hp, root)
+            let needs_text = ""
+            let first = 1
+            for nd in (e).needs:
+                if first == 1:
+                    needs_text = pkg_quote(nd)
+                    first = 0
+                else:
+                    needs_text = (needs_text + ", " + pkg_quote(nd))
+            out = (out + "\n[[extension]]\npath = " + pkg_quote(rel) + "\nsha256 = " + pkg_quote(digest) + "\nneeds = [" + needs_text + "]\n")
     return out
 
 action pkg_find_lock(entries: list, path: text) -> PkgLockEntry:
@@ -8966,7 +10206,46 @@ action pkg_verify_entries(mods: list, entries: list) -> list:
             if (m).path == (e).path:
                 found = 1
         if found == 0:
-            diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("locked module '" + (e).path + "' is not reachable from the project entry"), "kaze.lock")]
+            let p = (e).path
+            let is_ext = 0
+            if (len(p) >= 2) and (mz_slice(p, (len(p) - 2), len(p)) == ".c"):
+                is_ext = 1
+            if (len(p) >= 2) and (mz_slice(p, (len(p) - 2), len(p)) == ".h"):
+                is_ext = 1
+            if is_ext == 0:
+                diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("locked module '" + (e).path + "' is not reachable from the project entry"), "kaze.lock")]
+    return diags
+
+action pkg_verify_extensions(extensions: list, entries: list, root: text) -> list:
+    let diags = []
+    for e in extensions:
+        let dir = mz_normalize(mz_join(root, (e).path))
+        for src in (e).sources:
+            let sp = mz_normalize(mz_join(dir, src))
+            let rel = pkg_relpath(sp, root)
+            let live = ""
+            if source_exists(sp):
+                live = sha256_hex(source_read(sp))
+            let locked = pkg_find_lock(entries, rel)
+            if (locked).path == "":
+                diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension source '" + rel + "' is not recorded in kaze.lock; run kaze pkg lock"), rel)]
+            elif (locked).sha256 != live:
+                diags += [diag_in("E_KAZE_PKG_CHECKSUM_MISMATCH", 1, ("extension source '" + rel + "' digest does not match kaze.lock"), rel)]
+            elif pkg_same_words((locked).needs, (e).needs) == 0:
+                diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension source '" + rel + "' needs list in kaze.lock does not match kaze.toml; run kaze pkg lock"), rel)]
+        if (e).header != "":
+            let hp = mz_normalize(mz_join(dir, (e).header))
+            let rel = pkg_relpath(hp, root)
+            let live = ""
+            if source_exists(hp):
+                live = sha256_hex(source_read(hp))
+            let locked = pkg_find_lock(entries, rel)
+            if (locked).path == "":
+                diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension header '" + rel + "' is not recorded in kaze.lock; run kaze pkg lock"), rel)]
+            elif (locked).sha256 != live:
+                diags += [diag_in("E_KAZE_PKG_CHECKSUM_MISMATCH", 1, ("extension header '" + rel + "' digest does not match kaze.lock"), rel)]
+            elif pkg_same_words((locked).needs, (e).needs) == 0:
+                diags += [diag_in("E_KAZE_PKG_UNVERIFIED", 1, ("extension header '" + rel + "' needs list in kaze.lock does not match kaze.toml; run kaze pkg lock"), rel)]
     return diags
 
 # The entry point of compiler mode `pkg`: src is the kaze.toml contents
@@ -8988,7 +10267,7 @@ action pkg_dispatch(src: text, sub: text, extra: text) -> text:
         if len(diags) > 0:
             let status = exit_code(1)
             return pkg_join_diags(diags)
-        return pkg_lock_emit(mods)
+        return pkg_lock_emit_ext(mods, (mf).extensions, root)
     # Default and `verify`: the lock must exist and agree with every module.
     if sub == "verify":
         let lockpath = mz_normalize(mz_join(root, "kaze.lock"))
@@ -8999,6 +10278,9 @@ action pkg_dispatch(src: text, sub: text, extra: text) -> text:
             let entries = pkg_parse_lock(locktext)
             let more = pkg_verify_entries(mods, entries)
             for d in more:
+                diags += [d]
+            let ext_more = pkg_verify_extensions((mf).extensions, entries, root)
+            for d in ext_more:
                 diags += [d]
         if len(diags) > 0:
             let status = exit_code(1)
@@ -9312,6 +10594,8 @@ action emit_expr_machine(e: AstNode):
         return ("(named " + quoted((e).name) + " " + emit_expr_machine(child_at(e, 0)) + ")")
     if k == "RECEIVE":
         return ("(receive " + emit_expr_machine(child_at(e, 0)) + ")")
+    if k == "TRY_PROP":
+        return ("(try_prop " + emit_expr_machine(child_at(e, 0)) + ")")
     if k == "JOIN":
         return ("(join " + emit_expr_machine(child_at(e, 0)) + ")")
     return "(unknown)"
@@ -9353,6 +10637,14 @@ action emit_stmt_machine(s: AstNode):
         if (s).name != "":
             with_part = (" (with " + quoted((s).name) + ")")
         return ("(try (body" + emit_stmts_machine(kids_of(child_at(s, 0))) + ") (otherwise" + with_part + emit_stmts_machine(kids_of(child_at(s, 1))) + "))")
+    if k == "MATCH":
+        let ap = ""
+        let ai = 1
+        while ai < len((s).children) bounded 256:
+            let arm = node_at((s).children, ai)
+            ap = (ap + " (arm " + quoted((arm).name) + " " + quoted((arm).val_str) + " (body" + emit_stmts_machine(kids_of(child_at(arm, 0))) + "))")
+            ai += 1
+        return ("(match " + emit_expr_machine(child_at(s, 0)) + ap + ")")
     # phase 13: the concurrency statements
 
     if k == "SPAWN":
@@ -9551,6 +10843,8 @@ action lower_expr(form: AstNode):
         return make_named_arg(m_text(m_arg(form, 0)), lower_expr(m_arg(form, 1)), (form).line)
     if h == "receive":
         return make_receive(lower_expr(m_arg(form, 0)), (form).line)
+    if h == "try_prop":
+        return make_try_prop(lower_expr(m_arg(form, 0)), (form).line)
     if h == "join":
         return make_join(lower_expr(m_arg(form, 0)), (form).line)
     return make_unknown((form).line)
@@ -9612,6 +10906,16 @@ action lower_stmt(form: AstNode):
                 body_forms = drop_first(inner)
         let other = make_block("otherwise", lower_stmts(body_forms), (form).line)
         return make_try(err, body, other, (form).line)
+    if h == "match":
+        let subj = lower_expr(m_arg(form, 0))
+        let arms = []
+        let ai = 1
+        let n = (len((form).children) - 1)
+        while ai < n bounded 256:
+            let af = m_arg(form, ai)
+            arms += [make_match_arm(m_text(m_arg(af, 0)), m_text(m_arg(af, 1)), make_block("body", lower_block(m_arg(af, 2)), (af).line), (af).line)]
+            ai += 1
+        return make_match(subj, arms, (form).line)
     if h == "spawn":
         let args = []
         let args_form = m_arg(form, 1)
@@ -10085,6 +11389,8 @@ action emit_expr_m2(e: AstNode):
         return ("(" + m2_atom((e).name) + ": " + emit_expr_m2(child_at(e, 0)) + ")")
     if k == "RECEIVE":
         return ("(receive " + emit_expr_m2(child_at(e, 0)) + ")")
+    if k == "TRY_PROP":
+        return ("(try_prop " + emit_expr_m2(child_at(e, 0)) + ")")
     if k == "JOIN":
         return ("(join " + emit_expr_m2(child_at(e, 0)) + ")")
     if k == "UNKNOWN":
@@ -10187,6 +11493,16 @@ action emit_stmt_m2(s: AstNode, depth):
             else_head = (else_head + " (with " + m2_atom((s).name) + ")")
         let else_text = emit_stmts_m2(other, (depth + 2))
         return (head + "\n" + body_text + else_head + "\n" + m2_close_last(else_text, "))"))
+    if k == "MATCH":
+        let out = (ind + "(match " + emit_expr_m2(child_at(s, 0)) + "\n")
+        let ai = 1
+        while ai < len((s).children) bounded 256:
+            let arm = node_at((s).children, ai)
+            let ab = emit_stmts_m2(kids_of(child_at(arm, 0)), (depth + 2))
+            let aind = m2_pad((depth + 1))
+            out = (out + aind + "(arm " + m2_atom((arm).name) + " " + m2_atom((arm).val_str) + "\n" + m2_close_last(ab, ")"))
+            ai += 1
+        return (m2_close_last(out, ")"))
     if k == "SPAWN":
         let args = ""
         for a in (s).children:
@@ -10201,15 +11517,20 @@ action emit_stmt_m2(s: AstNode, depth):
         return (ind + "(cancel " + emit_expr_m2(child_at(s, 0)) + ")\n")
     if k == "SEND":
         return (ind + "(send " + emit_expr_m2(child_at(s, 0)) + " " + emit_expr_m2(child_at(s, 1)) + ")\n")
+    if k == "FAIL_STMT":
+        return (ind + "(fail " + m2_atom((s).name) + ")\n")
     if k == "MOCK":
         let rules = ""
         for mr in (s).children:
+            let pat_s = ""
+            if len((mr).children) > 1:
+                pat_s = (" (pat " + quoted((child_at(mr, 1)).val_str) + ")")
             if (mr).val_str == "fail":
-                rules = (rules + m2_pad(depth + 1) + "(rule " + m2_atom((mr).name) + " fail " + m2_atom((child_at(mr, 0)).val_str) + ")\n")
+                rules = (rules + m2_pad(depth + 1) + "(rule " + m2_atom((mr).name) + " fail " + m2_atom((child_at(mr, 0)).val_str) + pat_s + ")\n")
             elif (mr).val_str == "ok":
-                rules = (rules + m2_pad(depth + 1) + "(rule " + m2_atom((mr).name) + " ok)\n")
+                rules = (rules + m2_pad(depth + 1) + "(rule " + m2_atom((mr).name) + " ok" + pat_s + ")\n")
             else:
-                rules = (rules + m2_pad(depth + 1) + "(rule " + m2_atom((mr).name) + " val " + emit_expr_m2(child_at(mr, 0)) + ")\n")
+                rules = (rules + m2_pad(depth + 1) + "(rule " + m2_atom((mr).name) + " val " + emit_expr_m2(child_at(mr, 0)) + pat_s + ")\n")
         if rules == "":
             return (ind + "(mock " + m2_atom((s).name) + ")\n")
         return (ind + "(mock " + m2_atom((s).name) + "\n" + m2_close_last(rules, ")"))
@@ -10663,6 +11984,8 @@ action lower_expr2(form: AstNode):
         return make_list_expr(items, (form).line)
     if h == "receive":
         return make_receive(lower_expr2(m2_arg(form, 0)), (form).line)
+    if h == "try_prop":
+        return make_try_prop(lower_expr2(m2_arg(form, 0)), (form).line)
     if h == "join":
         return make_join(lower_expr2(m2_arg(form, 0)), (form).line)
     if h == "hole":
@@ -10907,6 +12230,20 @@ action lower_stmt2(form: AstNode):
                 other += [lower_stmt2(part)]
             i += 1
         return make_try(err, make_block("body", body, (form).line), make_block("otherwise", other, (form).line), (form).line)
+    if h == "match":
+        let subj = lower_expr2(m2_arg(form, 0))
+        let arms = []
+        let ai = 1
+        let n = (len((form).children) - 1)
+        while ai < n bounded 256:
+            let af = m2_arg(form, ai)
+            let afs = drop_first(drop_first(drop_first((af).children)))
+            let ab = []
+            for st in afs:
+                ab += [lower_stmt2(st)]
+            arms += [make_match_arm(m_text(m2_arg(af, 0)), m_text(m2_arg(af, 1)), make_block("body", ab, (af).line), (af).line)]
+            ai += 1
+        return make_match(subj, arms, (form).line)
     if h == "spawn":
         let args = []
         let args_form = m2_arg(form, 1)
@@ -10928,6 +12265,8 @@ action lower_stmt2(form: AstNode):
         return make_cancel(lower_expr2(m2_arg(form, 0)), (form).line)
     if h == "send":
         return make_send(lower_expr2(m2_arg(form, 0)), lower_expr2(m2_arg(form, 1)), (form).line)
+    if h == "fail":
+        return make_fail_stmt(m_text(m2_arg(form, 0)), (form).line)
     if h == "mock":
         let fam = m_text(m2_arg(form, 0))
         let rules = []
@@ -10938,12 +12277,25 @@ action lower_stmt2(form: AstNode):
             if m2_head(rf) == "rule":
                 let verb = m_text(m2_arg(rf, 0))
                 let rk = m_text(m2_arg(rf, 1))
+                let pat = ""
+                for rc in drop_first((rf).children):
+                    if ((rc).kind == "L") and (m2_head(rc) == "pat"):
+                        pat = m_text(m2_arg(rc, 0))
                 if rk == "fail":
-                    rules += [make_mock_rule(verb, "fail", make_str(m_text(m2_arg(rf, 2)), (rf).line), (rf).line)]
+                    if pat != "":
+                        rules += [make_mock_rule_pat(verb, "fail", make_str(m_text(m2_arg(rf, 2)), (rf).line), pat, (rf).line)]
+                    else:
+                        rules += [make_mock_rule(verb, "fail", make_str(m_text(m2_arg(rf, 2)), (rf).line), (rf).line)]
                 elif rk == "ok":
-                    rules += [make_mock_rule(verb, "ok", make_bool(1, (rf).line), (rf).line)]
+                    if pat != "":
+                        rules += [make_mock_rule_pat(verb, "ok", make_bool(1, (rf).line), pat, (rf).line)]
+                    else:
+                        rules += [make_mock_rule(verb, "ok", make_bool(1, (rf).line), (rf).line)]
                 else:
-                    rules += [make_mock_rule(verb, "val", lower_expr2(m2_arg(rf, 2)), (rf).line)]
+                    if pat != "":
+                        rules += [make_mock_rule_pat(verb, "val", lower_expr2(m2_arg(rf, 2)), pat, (rf).line)]
+                    else:
+                        rules += [make_mock_rule(verb, "val", lower_expr2(m2_arg(rf, 2)), (rf).line)]
             i += 1
         return make_mock_block(fam, rules, (form).line)
     return make_stmt("EXPR", "", [lower_expr2(form)], (form).line)
@@ -11705,6 +13057,8 @@ action emit_expr_human(e: AstNode):
         return ((e).name + ": " + emit_expr_human(child_at(e, 0)))
     if k == "RECEIVE":
         return ("receive from " + emit_expr_human(child_at(e, 0)))
+    if k == "TRY_PROP":
+        return (emit_expr_human(child_at(e, 0)) + "?")
     if k == "JOIN":
         return ("join " + emit_expr_human(child_at(e, 0)))
     if k == "UNKNOWN":
@@ -11859,6 +13213,17 @@ action emit_stmt_human(s: AstNode, depth, ctx: FmtCtx):
             out = (out + " with " + (s).name)
         out = (out + ":" + f_trail(ctx, (child_at(s, 1)).line) + "\n")
         out += emit_block_human(child_at(s, 1), (depth + 1), ctx)
+        return out
+    if k == "MATCH":
+        let out = (led + ind + "match " + emit_expr_human(child_at(s, 0)) + ":" + tc + "\n")
+        let ai = 1
+        while ai < len((s).children) bounded 256:
+            let arm = node_at((s).children, ai)
+            let hdr = (h_pad((depth + 1)) + (arm).name)
+            if (arm).val_str != "":
+                hdr = (hdr + "(" + (arm).val_str + ")")
+            out = (out + hdr + ":\n" + emit_block_human(child_at(arm, 0), (depth + 2), ctx))
+            ai += 1
         return out
     if k == "SPAWN":
         let args = ""
@@ -12244,9 +13609,11 @@ action kir_side_effect_of(family: text, verb: text) -> text:
         return "ReadOnly"
     if (verb == "set_relay") or (verb == "save") or (verb == "put") or (verb == "write") or (verb == "set") or (verb == "update") or (verb == "announce") or (verb == "info") or (verb == "warn") or (verb == "error") or (verb == "debug"):
         return "IdempotentWrite"
+    if (verb == "append") or (verb == "post") or (verb == "send") or (verb == "tx"):
+        return "NonIdempotentWrite"
     if (verb == "arm") or (verb == "takeoff") or (verb == "land") or (verb == "rtl") or (verb == "disarm") or (verb == "pulse") or (verb == "fire") or (verb == "delete") or (verb == "remove") or (verb == "commit") or (verb == "transfer"):
         return "Irreversible"
-    return "NonIdempotentWrite"
+    return "Irreversible"
 
 action kir_is_secret_name(name: text) -> num:
     if (name == "secret") or (kir_str_prefix(name, "secret_") == 1):
@@ -12717,6 +14084,45 @@ action kir_lower_expr(c: KirFuncCtx, e: AstNode, items: list) -> list:
         return [nc, tv, "val"]
     if k == "BIN":
         return kir_lower_bin(c, e, items)
+    if k == "TRY_PROP":
+        let ir = kir_lower_expr(c, child_at(e, 0), items)
+        let nc = ((ir)[0] otherwise c)
+        let rv = ((ir)[1] otherwise "%v0")
+        let tf = kir_fresh_val(nc)
+        nc = ((tf)[0] otherwise nc)
+        let tag_v = ((tf)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + tag_v + ":val = call __kz_field_get " + rv + " " + kir_escape_str("tag") + " @" + kir_num_text(ln)))
+        let ke = kir_emit_str(nc, "Err", ln)
+        nc = ((ke)[0] otherwise nc)
+        let f_e = kir_fresh_val(nc)
+        nc = ((f_e)[0] otherwise nc)
+        let is_e = ((f_e)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + is_e + ":bool = call __kz_eq " + tag_v + " " + ((ke)[1] otherwise "%v0") + " @" + kir_num_text(ln)))
+        let kn = kir_emit_str(nc, "None", ln)
+        nc = ((kn)[0] otherwise nc)
+        let f_n = kir_fresh_val(nc)
+        nc = ((f_n)[0] otherwise nc)
+        let is_n = ((f_n)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + is_n + ":bool = call __kz_eq " + tag_v + " " + ((kn)[1] otherwise "%v0") + " @" + kir_num_text(ln)))
+        let f_b = kir_fresh_val(nc)
+        nc = ((f_b)[0] otherwise nc)
+        let is_bad = ((f_b)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + is_bad + ":bool = call __kz_or " + is_e + " " + is_n + " @" + kir_num_text(ln)))
+        let br1 = kir_fresh_blk(nc)
+        nc = ((br1)[0] otherwise nc)
+        let b_ret = ((br1)[1] otherwise "b1")
+        let br2 = kir_fresh_blk(nc)
+        nc = ((br2)[0] otherwise nc)
+        let b_ok = ((br2)[1] otherwise "b2")
+        nc = kir_emit_term(nc, ("    cond_br " + is_bad + " " + b_ret + " " + b_ok + " @" + kir_num_text(ln)))
+        nc = kir_start_block(nc, b_ret)
+        nc = kir_emit_ret(nc, rv, ln)
+        nc = kir_start_block(nc, b_ok)
+        let fv = kir_fresh_val(nc)
+        nc = ((fv)[0] otherwise nc)
+        let uv = ((fv)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + uv + ":val = call __kz_field_get " + rv + " " + kir_escape_str("value") + " @" + kir_num_text(ln)))
+        return [nc, uv, "val"]
     if k == "LIST":
         let lr = kir_lower_expr_list(c, (e).children, items)
         let nc = ((lr)[0] otherwise c)
@@ -13210,12 +14616,12 @@ action kir_lower_stmt(c: KirFuncCtx, stmt: AstNode, items: list) -> KirFuncCtx:
         return kir_start_block(nc, b_end)
     if k == "BREAK":
         if len((c).loops) > 0:
-            let top = ((c).loops)[0]
+            let top = (((c).loops)[0] otherwise [])
             return kir_emit_term(c, ("    br " + ((top)[1] otherwise "b0") + " @" + kir_num_text(ln)))
         return c
     if k == "CONTINUE":
         if len((c).loops) > 0:
-            let top = ((c).loops)[0]
+            let top = (((c).loops)[0] otherwise [])
             return kir_emit_term(c, ("    br " + ((top)[0] otherwise "b0") + " @" + kir_num_text(ln)))
         return c
     if k == "TRY":
@@ -13254,6 +14660,66 @@ action kir_lower_stmt(c: KirFuncCtx, stmt: AstNode, items: list) -> KirFuncCtx:
             nc = kir_push_line(nc, ("    " + ev + ":val = call __kz_try_error @" + kir_num_text(ln)))
             nc = kir_emit_store(nc, ((es)[1] otherwise "%v0"), ev, ln)
         nc = kir_lower_stmts(nc, kids_of(child_at(stmt, 1)), items)
+        if (nc).cur_terminated == 0:
+            nc = kir_emit_term(nc, ("    br " + b_join + " @" + kir_num_text(ln)))
+        return kir_start_block(nc, b_join)
+    if k == "MATCH":
+        let sr = kir_lower_expr(c, child_at(stmt, 0), items)
+        let nc = ((sr)[0] otherwise c)
+        let sv = ((sr)[1] otherwise "%v0")
+        let tf = kir_fresh_val(nc)
+        nc = ((tf)[0] otherwise nc)
+        let tag_v = ((tf)[1] otherwise "%v0")
+        nc = kir_push_line(nc, ("    " + tag_v + ":val = call __kz_field_get " + sv + " " + kir_escape_str("tag") + " @" + kir_num_text(ln)))
+        let bj = kir_fresh_blk(nc)
+        nc = ((bj)[0] otherwise nc)
+        let b_join = ((bj)[1] otherwise "b1")
+        let ai = 1
+        let n_arms = len((stmt).children)
+        while ai < n_arms bounded 256:
+            let arm = node_at((stmt).children, ai)
+            let tg = (arm).name
+            let bn = (arm).val_str
+            let aln = kir_safe_line((arm).line)
+            if tg == "_":
+                if bn != "":
+                    let bs = kir_ensure_slot(nc, bn, "val", 0, aln)
+                    nc = ((bs)[0] otherwise nc)
+                    nc = kir_emit_store(nc, ((bs)[1] otherwise "%v0"), sv, aln)
+                nc = kir_lower_stmts(nc, kids_of(child_at(arm, 0)), items)
+                if (nc).cur_terminated == 0:
+                    nc = kir_emit_term(nc, ("    br " + b_join + " @" + kir_num_text(aln)))
+                return kir_start_block(nc, b_join)
+            let kt = kir_emit_str(nc, tg, aln)
+            nc = ((kt)[0] otherwise nc)
+            let fc = kir_fresh_val(nc)
+            nc = ((fc)[0] otherwise nc)
+            let cmp_v = ((fc)[1] otherwise "%v0")
+            nc = kir_push_line(nc, ("    " + cmp_v + ":bool = call __kz_eq " + tag_v + " " + ((kt)[1] otherwise "%v0") + " @" + kir_num_text(aln)))
+            let ba = kir_fresh_blk(nc)
+            nc = ((ba)[0] otherwise nc)
+            let b_arm = ((ba)[1] otherwise "b2")
+            let bnx = kir_fresh_blk(nc)
+            nc = ((bnx)[0] otherwise nc)
+            let b_next = ((bnx)[1] otherwise "b3")
+            nc = kir_emit_term(nc, ("    cond_br " + cmp_v + " " + b_arm + " " + b_next + " @" + kir_num_text(aln)))
+            nc = kir_start_block(nc, b_arm)
+            if bn != "":
+                let fld = "value"
+                if tg == "Err":
+                    fld = "error"
+                let fval = kir_fresh_val(nc)
+                nc = ((fval)[0] otherwise nc)
+                let ev = ((fval)[1] otherwise "%v0")
+                nc = kir_push_line(nc, ("    " + ev + ":val = call __kz_field_get " + sv + " " + kir_escape_str(fld) + " @" + kir_num_text(aln)))
+                let bs = kir_ensure_slot(nc, bn, "val", 0, aln)
+                nc = ((bs)[0] otherwise nc)
+                nc = kir_emit_store(nc, ((bs)[1] otherwise "%v0"), ev, aln)
+            nc = kir_lower_stmts(nc, kids_of(child_at(arm, 0)), items)
+            if (nc).cur_terminated == 0:
+                nc = kir_emit_term(nc, ("    br " + b_join + " @" + kir_num_text(aln)))
+            nc = kir_start_block(nc, b_next)
+            ai += 1
         if (nc).cur_terminated == 0:
             nc = kir_emit_term(nc, ("    br " + b_join + " @" + kir_num_text(ln)))
         return kir_start_block(nc, b_join)
@@ -13311,6 +14777,15 @@ action kir_lower_stmt(c: KirFuncCtx, stmt: AstNode, items: list) -> KirFuncCtx:
         nc = ((fv)[0] otherwise nc)
         nc = kir_push_line(nc, ("    " + ((fv)[1] otherwise "%v0") + ":void = call __kz_chan_send " + ((r1)[1] otherwise "%v0") + " " + ((r0)[1] otherwise "%v0") + " @" + kir_num_text(ln)))
         return nc
+    if k == "FAIL_STMT":
+        if (c).active_try_err != "":
+            let cs = kir_emit_str(c, (stmt).name, ln)
+            let nc = ((cs)[0] otherwise c)
+            let fv = kir_fresh_val(nc)
+            nc = ((fv)[0] otherwise nc)
+            nc = kir_push_line(nc, ("    " + ((fv)[1] otherwise "%v0") + ":val = call __kz_try_raise " + ((cs)[1] otherwise "%v0") + " @" + kir_num_text(ln)))
+            return kir_emit_term(nc, ("    br " + (nc).active_try_err + " @" + kir_num_text(ln)))
+        return kir_emit_trap(c, "Recoverable", (stmt).name, ln)
     if k == "MOCK":
         let fam = (stmt).name
         let nc = c
@@ -13318,6 +14793,9 @@ action kir_lower_stmt(c: KirFuncCtx, stmt: AstNode, items: list) -> KirFuncCtx:
             let verb = (mr).name
             let rk = (mr).val_str
             let ml = (mr).line
+            let pat = ""
+            if len((mr).children) > 1:
+                pat = (child_at(mr, 1)).val_str
             let fs = kir_emit_str(nc, fam, ml)
             nc = ((fs)[0] otherwise nc)
             let fv_s = ((fs)[1] otherwise "%v0")
@@ -13329,17 +14807,33 @@ action kir_lower_stmt(c: KirFuncCtx, stmt: AstNode, items: list) -> KirFuncCtx:
                 let cs = kir_emit_str(nc, code, ml)
                 nc = ((cs)[0] otherwise nc)
                 let cv_s = ((cs)[1] otherwise "%v0")
-                let fv = kir_fresh_val(nc)
-                nc = ((fv)[0] otherwise nc)
-                let tv = ((fv)[1] otherwise "%v0")
-                nc = kir_push_line(nc, ("    " + tv + ":val = call __kz_mock_fail " + fv_s + " " + vv_s + " " + cv_s + " @" + kir_num_text(ml)))
+                if pat != "":
+                    let ps = kir_emit_str(nc, pat, ml)
+                    nc = ((ps)[0] otherwise nc)
+                    let pv_s = ((ps)[1] otherwise "%v0")
+                    let fvp = kir_fresh_val(nc)
+                    nc = ((fvp)[0] otherwise nc)
+                    nc = kir_push_line(nc, ("    " + ((fvp)[1] otherwise "%v0") + ":val = call __kz_mock_fail_pat " + fv_s + " " + vv_s + " " + pv_s + " " + cv_s + " @" + kir_num_text(ml)))
+                else:
+                    let fv = kir_fresh_val(nc)
+                    nc = ((fv)[0] otherwise nc)
+                    let tv = ((fv)[1] otherwise "%v0")
+                    nc = kir_push_line(nc, ("    " + tv + ":val = call __kz_mock_fail " + fv_s + " " + vv_s + " " + cv_s + " @" + kir_num_text(ml)))
             else:
                 let rv = kir_lower_expr(nc, child_at(mr, 0), items)
                 nc = ((rv)[0] otherwise nc)
-                let fv2 = kir_fresh_val(nc)
-                nc = ((fv2)[0] otherwise nc)
-                let tv2 = ((fv2)[1] otherwise "%v0")
-                nc = kir_push_line(nc, ("    " + tv2 + ":val = call __kz_mock_set " + fv_s + " " + vv_s + " " + ((rv)[1] otherwise "%v0") + " @" + kir_num_text(ml)))
+                if pat != "":
+                    let ps2 = kir_emit_str(nc, pat, ml)
+                    nc = ((ps2)[0] otherwise nc)
+                    let pv2_s = ((ps2)[1] otherwise "%v0")
+                    let fvp2 = kir_fresh_val(nc)
+                    nc = ((fvp2)[0] otherwise nc)
+                    nc = kir_push_line(nc, ("    " + ((fvp2)[1] otherwise "%v0") + ":val = call __kz_mock_set_pat " + fv_s + " " + vv_s + " " + pv2_s + " " + ((rv)[1] otherwise "%v0") + " @" + kir_num_text(ml)))
+                else:
+                    let fv2 = kir_fresh_val(nc)
+                    nc = ((fv2)[0] otherwise nc)
+                    let tv2 = ((fv2)[1] otherwise "%v0")
+                    nc = kir_push_line(nc, ("    " + tv2 + ":val = call __kz_mock_set " + fv_s + " " + vv_s + " " + ((rv)[1] otherwise "%v0") + " @" + kir_num_text(ml)))
         return nc
     return c
 
@@ -13425,12 +14919,13 @@ action kir_calls_reach(graph: list, names: list, start: text, target: text, visi
     let qi = 0
     let n_names = len(names)
     while qi < q_len bounded 4096:
-        let cur = (vbuf_at(q, qi) otherwise "")
+        let cur = vbuf_at(q, qi)
         qi += 1
         let already = 0
         let si = 0
         while si < seen_n bounded 4096:
-            if (vbuf_at(seen, si) otherwise "") == cur:
+            let sv = vbuf_at(seen, si)
+            if sv == cur:
                 already = 1
                 break
             si += 1
@@ -13475,6 +14970,8 @@ action kir_emit_func(item: AstNode, idx: num, mod_needs: list, user_funcs: list,
         c = ((fv)[0] otherwise c)
         let pv = ((fv)[1] otherwise "%v0")
         let is_sec = kir_is_secret_name(pn)
+        if kir_str_prefix((p).val_str, "secret<") == 1:
+            is_sec = 1
         p_decls += [(pv + ":" + pty + ":r0")]
         p_names += [[pn, pv, pty, is_sec]]
     # For fibers, add explicit state:i64 parameter so yield resumes via switch in b0
@@ -14080,7 +15577,8 @@ action kir_to_c99_emit(kir_src: text, with_main: num) -> text:
     buf_add(out_b, "#include \"kaze_kir_rt.h\"\n")
     buf_add(out_b, "#ifdef KAZE_KIR_HAVE_EXT\n#include \"kaze_kir_ext.h\"\n#endif\n")
     buf_add(out_b, "#ifdef KAZE_KIR_HAVE_ML\n#include \"kaze_kir_ml.h\"\n#endif\n")
-    buf_add(out_b, "#ifdef KAZE_KIR_HAVE_HTTP\n#include \"kaze_kir_http.h\"\n#endif\n\n")
+    buf_add(out_b, "#ifdef KAZE_KIR_HAVE_HTTP\n#include \"kaze_kir_http.h\"\n#endif\n")
+    buf_add(out_b, "#ifdef KAZE_EXT_BOOT\nvoid kz_ext_boot(void);\n#endif\n\n")
     # Forward declarations
     for row in pcounts:
         let fnm = ((row)[0] otherwise "")
@@ -14129,6 +15627,7 @@ action kir_to_c99_emit(kir_src: text, with_main: num) -> text:
         buf_add(out_b, "#ifdef KAZE_KIR_HAVE_EXT\n    kz_kir_ext_register();\n#endif\n")
         buf_add(out_b, "#ifdef KAZE_KIR_HAVE_ML\n    kz_kir_ml_register();\n#endif\n")
         buf_add(out_b, "#ifdef KAZE_KIR_HAVE_HTTP\n    kz_kir_http_register();\n#endif\n")
+        buf_add(out_b, "#ifdef KAZE_EXT_BOOT\n    kz_ext_boot();\n#endif\n")
         if entry_fn != "":
             let pspecs = kenc_func_param_specs(lines, entry_fn)
             let call_args = ""
@@ -14178,6 +15677,34 @@ action kqbe_arg_val(tok: text, strs: list) -> list:
         return [((ir)[0] otherwise strs), ((ir)[1] otherwise "$ks_0"), 1]
     return [strs, tok, 0]
 
+# Builtin and call_cap argument buffers. QBE alloc8 lives until the function
+# returns, so a call inside a loop must reuse a start-block slot.
+action kqbe_argbuf_nargs(ts: list, user_funcs: list) -> num:
+    let opi = 0
+    if (len(ts) >= 3) and (((ts)[1] otherwise "") == "="):
+        opi = 2
+    let op = ((ts)[opi] otherwise "")
+    if op == "call_cap":
+        let nargs = (len(ts) - (opi + 4))
+        if nargs > 0:
+            return nargs
+        return 0
+    if op == "call":
+        let callee = ((ts)[(opi + 1)] otherwise "")
+        if callee == "__kz_store":
+            return 0
+        if callee == "__kz_load":
+            return 0
+        if callee == "__kz_field_get":
+            return 0
+        if kir_list_contains(user_funcs, callee) == 1:
+            return 0
+        let nargs = (len(ts) - (opi + 2))
+        if nargs > 0:
+            return nargs
+        return 0
+    return 0
+
 action kqbe_emit_func(fn_name: text, flines: list, user_funcs: list, strs: list) -> list:
     let params = []
     let strs_cur = strs
@@ -14193,8 +15720,22 @@ action kqbe_emit_func(fn_name: text, flines: list, user_funcs: list, strs: list)
         sig += ("l %" + p)
         pi += 1
     sig += ") {\n"
+    let alloc_sizes = []
+    for ln in flines:
+        let raw_pre = kenc_toks(ln)
+        if len(raw_pre) == 0:
+            continue
+        let pair_pre = kenc_strip_at(raw_pre)
+        let ts_pre = ((pair_pre)[0] otherwise [])
+        if len(ts_pre) == 0:
+            continue
+        let need = kqbe_argbuf_nargs(ts_pre, user_funcs)
+        if need > 0:
+            alloc_sizes += [need]
     let out = sig
     let tmp_n = 0
+    let alloc_i = 0
+    let saw_block = 0
     for ln in flines:
         let raw_ts = kenc_toks(ln)
         if len(raw_ts) == 0:
@@ -14207,6 +15748,12 @@ action kqbe_emit_func(fn_name: text, flines: list, user_funcs: list, strs: list)
         let t0 = ((ts)[0] otherwise "")
         if t0 == "block":
             out += ("@" + kenc_block_name(((ts)[1] otherwise "b0")) + "\n")
+            if saw_block == 0:
+                let hi = 0
+                for sz in alloc_sizes:
+                    out += ("    %qa_h" + kir_num_text(hi) + " =l alloc8 " + kir_num_text((sz * 8)) + "\n")
+                    hi += 1
+                saw_block = 1
             continue
         let lhs = ""
         let opi = 0
@@ -14322,9 +15869,8 @@ action kqbe_emit_func(fn_name: text, flines: list, user_funcs: list, strs: list)
             if nargs <= 0:
                 out += ("    " + assign + "call $kz_kir_call_cap(l " + ((irf)[1] otherwise "$ks_0") + ", l " + ((irv)[1] otherwise "$ks_0") + ", l " + ((ire)[1] otherwise "$ks_0") + ", l 0, l 0)\n")
             else:
-                let arr_v = ("%qa_" + kir_num_text(tmp_n))
-                tmp_n += 1
-                out += ("    " + arr_v + " =l alloc8 " + kir_num_text((nargs * 8)) + "\n")
+                let arr_v = ("%qa_h" + kir_num_text(alloc_i))
+                alloc_i += 1
                 let ai = 0
                 while ai < nargs bounded 256:
                     let av = kqbe_arg_val(((ts)[(opi + 4 + ai)] otherwise "%v0"), strs_cur)
@@ -14377,9 +15923,8 @@ action kqbe_emit_func(fn_name: text, flines: list, user_funcs: list, strs: list)
                 if nargs <= 0:
                     out += ("    " + assign + "call $kz_kir_builtin(l " + ((irc)[1] otherwise "$ks_0") + ", l 0, l 0)\n")
                 else:
-                    let arr_v = ("%qa_" + kir_num_text(tmp_n))
-                    tmp_n += 1
-                    out += ("    " + arr_v + " =l alloc8 " + kir_num_text((nargs * 8)) + "\n")
+                    let arr_v = ("%qa_h" + kir_num_text(alloc_i))
+                    alloc_i += 1
                     let ai = 0
                     while ai < nargs bounded 256:
                         let av = kqbe_arg_val(((ts)[(opi + 2 + ai)] otherwise "%v0"), strs_cur)
@@ -15514,10 +17059,31 @@ action lsp_publish(uri, text, eol):
 
 # ── hover and definition ───────────────────────────────────────────────
 
+action lsp_std_summary(text, want_line):
+    let line = lsp_line_text(text, want_line)
+    if lsp_contains(line, "std/") == 0:
+        return ""
+    if lsp_contains(line, "std/json") == 1:
+        return "std/json -- RFC 8259 parse and stringify"
+    if lsp_contains(line, "std/fs") == 1:
+        return "std/fs -- capability-gated filesystem access"
+    if lsp_contains(line, "std/csv") == 1:
+        return "std/csv -- RFC 4180 rows"
+    if lsp_contains(line, "std/toml") == 1:
+        return "std/toml -- practical TOML subset"
+    if lsp_contains(line, "std/") == 1:
+        return "std/ module -- see lib/README.md"
+    return ""
+
 action lsp_hover_result(text, want_line, want_char, uri):
     let word = lsp_word_at(text, want_line, want_char)
     let decls = lsp_scan_decls(text)
     let d = lsp_find_decl(decls, ((word)[0] otherwise ""))
+    let summary = lsp_std_summary(text, want_line)
+    if (len((d).name) == 0) and (summary != ""):
+        let markdown = summary
+        let range = lsp_range_json(want_line, ((word)[1] otherwise 0), ((word)[2] otherwise 0))
+        return ("{\"contents\":{\"kind\":\"markdown\",\"value\":" + lsp_jstr(markdown) + "},\"range\":" + range + "}")
     if len((d).name) == 0:
         return "null"
     let markdown = ("```kaze\n" + (d).signature + "\n```\n\nDeclared at line " + (d).line + " of " + uri + ".")
@@ -17910,13 +19476,16 @@ action bc_serialize(needs, consts, caps, items):
 # instead of failing, so a module must not be written for a tree that holds
 # one: the reference engine refuses the file outright.
 action bc_first_unknown(n: AstNode):
-    recursion bounded 200
-    if (n).kind == "UNKNOWN":
-        return bc_num_text((n).line)
-    for c in (n).children:
-        let r = bc_first_unknown(c)
-        if len(r) > 0:
-            return r
+    # Iterative worklist (no recursion ceiling hit on large monolith ASTs).
+    let stack = [n]
+    let i = 0
+    while i < len(stack) bounded 5000000:
+        let cur = node_at(stack, i)
+        if (cur).kind == "UNKNOWN":
+            return bc_num_text((cur).line)
+        for c in (cur).children:
+            stack += [c]
+        i += 1
     return ""
 
 # The compile command: parse, check, and print the module as hex.
@@ -17941,12 +19510,17 @@ action bc_concurrency_line(prog: AstNode) -> num:
     return 0
 
 action bc_nodes_of(n: AstNode, want, out) -> list:
-    recursion bounded 64
+    # Iterative worklist (no recursion ceiling hit on large monolith ASTs).
     let acc = out
-    if (n).kind == want:
-        acc += [n]
-    for c in (n).children:
-        acc = bc_nodes_of(c, want, acc)
+    let stack = [n]
+    let i = 0
+    while i < len(stack) bounded 5000000:
+        let cur = node_at(stack, i)
+        if (cur).kind == want:
+            acc += [cur]
+        for c in (cur).children:
+            stack += [c]
+        i += 1
     return acc
 
 action compile_program(program: AstNode) -> text:

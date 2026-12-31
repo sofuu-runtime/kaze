@@ -1,0 +1,73 @@
+# lib/ignore.kaze -- gitignore subset: *, ?, leading /. * does not cross /.
+
+action ignore_match(pattern: text, path: text) -> bool:
+    let pat = pattern
+    let pth = path
+    if (len(pat) == 0) or (len(pth) == 0):
+        return false
+    if ((pat)[0] otherwise "") == "#":
+        return false
+    if ((pat)[(len(pat) - 1)] otherwise "") == "/":
+        pat = ignore_slice(pat, 0, (len(pat) - 1))
+    let anchored = 0
+    if ((pat)[0] otherwise "") == "/":
+        anchored = 1
+        pat = ignore_slice(pat, 1, len(pat))
+    if ignore_has_slash(pat):
+        return ignore_glob(pat, pth)
+    if anchored == 1:
+        return ignore_glob(pat, pth)
+    if ignore_glob(pat, pth):
+        return true
+    let base = ignore_basename(pth)
+    return ignore_glob(pat, base)
+
+action ignore_has_slash(t: text) -> bool:
+    let i = 0
+    while i < len(t) bounded 4096:
+        if ((t)[i] otherwise "") == "/":
+            return true
+        i += 1
+    return false
+
+action ignore_basename(t: text) -> text:
+    let last = 0
+    let i = 0
+    while i < len(t) bounded 4096:
+        if ((t)[i] otherwise "") == "/":
+            last = (i + 1)
+        i += 1
+    return ignore_slice(t, last, len(t))
+
+action ignore_slice(t: text, start: num, stop: num) -> text:
+    let out = ""
+    let i = start
+    while (i < stop) and (i < len(t)) bounded 4096:
+        out += ((t)[i] otherwise "")
+        i += 1
+    return out
+
+action ignore_glob(pattern: text, text: text) -> bool:
+    return ignore_glob_at(pattern, 0, text, 0)
+
+action ignore_glob_at(pattern: text, pi: num, text: text, ti: num) -> bool:
+    recursion bounded 256
+    if pi >= len(pattern):
+        return ti >= len(text)
+    let pc = ((pattern)[pi] otherwise "")
+    if pc == "*":
+        if ignore_glob_at(pattern, (pi + 1), text, ti):
+            return true
+        if (ti < len(text)) and (((text)[ti] otherwise "") != "/"):
+            return ignore_glob_at(pattern, pi, text, (ti + 1))
+        return false
+    if ti >= len(text):
+        return false
+    let tc = ((text)[ti] otherwise "")
+    if pc == "?":
+        if tc == "/":
+            return false
+        return ignore_glob_at(pattern, (pi + 1), text, (ti + 1))
+    if pc == tc:
+        return ignore_glob_at(pattern, (pi + 1), text, (ti + 1))
+    return false

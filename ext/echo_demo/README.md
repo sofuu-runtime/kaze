@@ -7,6 +7,7 @@ Tiny opt-in native extension used as the ABI acceptance sample.
 - Shutdown is invoked from `kz_kir_rt_shutdown()`.
 - Declared in `kaze.toml` `[extensions.echo]`; the compiler and CLI need no
   per-package edits beyond the generic Plan 36 E0 seam.
+- `targets` include `native` and `wasm32`.
 
 ```
 kaze run ext/echo_demo/main.kaze

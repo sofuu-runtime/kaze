@@ -1,0 +1,62 @@
+# lib/mime.kaze -- extension to media type map.
+
+action mime_of_ext(ext: text) -> text:
+    let e = ext
+    if (len(e) > 0) and (((e)[0] otherwise "") == "."):
+        e = mime_drop_dot(e)
+    if (e == "txt") or (e == "kaze"):
+        return "text/plain"
+    if e == "json":
+        return "application/json"
+    if e == "csv":
+        return "text/csv"
+    if e == "toml":
+        return "application/toml"
+    if e == "html":
+        return "text/html"
+    if e == "css":
+        return "text/css"
+    if e == "js":
+        return "text/javascript"
+    if e == "png":
+        return "image/png"
+    if (e == "jpg") or (e == "jpeg"):
+        return "image/jpeg"
+    if e == "webp":
+        return "image/webp"
+    if e == "wav":
+        return "audio/wav"
+    if e == "gz":
+        return "application/gzip"
+    if e == "zip":
+        return "application/zip"
+    if e == "pdf":
+        return "application/pdf"
+    if e == "wasm":
+        return "application/wasm"
+    return "application/octet-stream"
+
+action mime_drop_dot(ext: text) -> text:
+    let out = ""
+    let i = 1
+    while i < len(ext) bounded 32:
+        out += ((ext)[i] otherwise "")
+        i += 1
+    return out
+
+action mime_ext_of(mime: text) -> text:
+    if mime == "text/plain":
+        return ".txt"
+    if mime == "application/json":
+        return ".json"
+    if mime == "text/csv":
+        return ".csv"
+    if mime == "image/png":
+        return ".png"
+    if mime == "image/jpeg":
+        return ".jpg"
+    if mime == "audio/wav":
+        return ".wav"
+    if mime == "application/pdf":
+        return ".pdf"
+    return ""

@@ -1,0 +1,16 @@
+use "./../../lib/hkdf.kaze"
+use "./../../lib/bytes.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    # RFC 5869 test case 1
+    let ikm = [11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11]
+    let salt = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    let info = [240, 241, 242, 243, 244, 245, 246, 247, 248, 249]
+    let okm = hkdf_sha256(salt, ikm, info, 42)
+    t = assert_eq_num(t, "len", len(okm), 42)
+    t = assert_eq(t, "rfc5869", bytes_hex(okm), "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865")
+    t = assert_true(t, "eq", crypto_eq(okm, okm))
+    return tally_done(t, "hkdf")

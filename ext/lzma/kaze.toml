@@ -1,0 +1,15 @@
+[package]
+name = "kaze-lzma"
+version = "0.1.0"
+entry = "lzma.kaze"
+
+[capabilities]
+allow = []
+
+[extensions.lzma]
+path = "."
+header = "kaze_ext_lzma.h"
+sources = ["kaze_ext_lzma.c"]
+system_libs = ["lzma"]
+needs = []
+targets = ["native"]

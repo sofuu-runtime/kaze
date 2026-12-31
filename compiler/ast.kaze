@@ -536,8 +536,10 @@ action is_angle_unit(u):
 # Declared capability names resolve to a family: fan is a device instance,
 # lidar a sensor, and a family name is itself.
 action family_of_word(w):
-    if (w == "drone") or (w == "rover") or (w == "sensor") or (w == "device") or (w == "memory") or (w == "policy") or (w == "log") or (w == "alert") or (w == "ai") or (w == "tool") or (w == "swarm"):
+    if (w == "drone") or (w == "rover") or (w == "sensor") or (w == "device") or (w == "memory") or (w == "policy") or (w == "log") or (w == "alert") or (w == "ai") or (w == "tool") or (w == "swarm") or (w == "storage") or (w == "media") or (w == "net") or (w == "proc"):
         return w
+    if w == "fs":
+        return "memory"
     if w == "tools":
         return "tool"
     if (w == "agent") or (w == "model") or (w == "llm"):

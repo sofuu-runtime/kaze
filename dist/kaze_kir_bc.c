@@ -27,9 +27,9 @@
 #define KB_MAX_BLOCKS  1024u
 #define KB_MAX_INSTRS  8192u
 #define KB_MAX_REGS    8192u
-#define KB_MAX_ARGS    64u
+#define KB_MAX_ARGS    128u
 #define KB_MAX_PARAMS  64u
-#define KB_MAX_TOKS    128u
+#define KB_MAX_TOKS    256u
 #define KB_NAME_LEN    64u
 #define KB_CALL_MAX    128u
 

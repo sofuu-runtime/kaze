@@ -1,0 +1,27 @@
+use "./../../lib/uuid.kaze"
+use "./../../lib/assert.kaze"
+# tests/stdlib/uuid_test.kaze -- format, parse, seeded v4, live v4.
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let a = uuid_from_seed(1)
+    let b = uuid_from_seed(1)
+    let c = uuid_from_seed(2)
+    t = assert_eq(t, "seed deterministic", a, b)
+    t = assert_true(t, "seed valid", uuid_is_valid(a))
+    t = assert_false(t, "different seeds", a == c)
+    t = assert_eq_num(t, "seed length", len(a), 36)
+    t = assert_eq(t, "version nibble", slice(a, 14, 15), "4")
+    let parsed = uuid_parse(a)
+    t = assert_eq_num(t, "parse 16 bytes", len(parsed), 16)
+    t = assert_eq(t, "roundtrip", uuid_format(parsed), a)
+    t = assert_false(t, "reject short", uuid_is_valid("abc"))
+    t = assert_eq_num(t, "reject parse", len(uuid_parse("nope")), 0)
+    let live = uuid_v4()
+    t = assert_true(t, "v4 valid", uuid_is_valid(live))
+    t = assert_eq(t, "v4 version", slice(live, 14, 15), "4")
+    let v7 = uuid_v7()
+    t = assert_true(t, "v7 valid", uuid_is_valid(v7))
+    t = assert_eq(t, "v7 version", slice(v7, 14, 15), "7")
+    return tally_done(t, "uuid")

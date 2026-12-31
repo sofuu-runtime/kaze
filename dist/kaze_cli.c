@@ -3249,6 +3249,11 @@ static const char *bc_canon_family(const char *w)
     if (strcmp(w, "ai") == 0) return "ai";
     if (strcmp(w, "tool") == 0) return "tool";
     if (strcmp(w, "swarm") == 0) return "swarm";
+    if (strcmp(w, "storage") == 0) return "storage";
+    if (strcmp(w, "media") == 0) return "media";
+    if (strcmp(w, "net") == 0) return "net";
+    if (strcmp(w, "proc") == 0) return "proc";
+    if (strcmp(w, "fs") == 0) return "memory";
     if (strcmp(w, "regs") == 0) return "regs";
     if (strcmp(w, "tools") == 0) return "tool";
     if (strcmp(w, "agent") == 0 || strcmp(w, "model") == 0 || strcmp(w, "llm") == 0) return "ai";
@@ -5029,6 +5034,514 @@ static int cmd_run_wasm(int argc, char **argv)
 }
 
 /* ------------------------------------------------------------------ */
+/* Plan 37 developer-experience commands                               */
+/* ------------------------------------------------------------------ */
+
+static char *ext_sdk_root(void);
+static int ext_pkg_exists(const char *pkg);
+static int cmd_check(int argc, char **argv);
+
+static void caps_merge_env(const char *extra) {
+    const char *cur;
+    char buf[512];
+    if (extra == NULL || extra[0] == 0) return;
+    cur = getenv("KAZE_CAPS");
+    if (cur == NULL || cur[0] == 0) {
+        setenv("KAZE_CAPS", extra, 1);
+        return;
+    }
+    snprintf(buf, sizeof buf, "%s,%s", cur, extra);
+    setenv("KAZE_CAPS", buf, 1);
+}
+
+static int cmd_explain(int argc, char **argv) {
+    const char *code;
+    FILE *fp;
+    char line[1024];
+    int found = 0;
+    if (argc < 1) {
+        fputs("usage: kaze explain <CODE>\n", stderr);
+        return KAZE_EXIT_USAGE;
+    }
+    code = argv[0];
+    fp = fopen("ERROR_CODES-KAZE.md", "r");
+    if (fp == NULL) {
+        char *sdk = ext_sdk_root();
+        if (sdk != NULL) {
+            char *path = path_join(sdk, "ERROR_CODES-KAZE.md");
+            fp = fopen(path, "r");
+            free(path);
+            free(sdk);
+        }
+    }
+    if (fp != NULL) {
+        while (fgets(line, sizeof line, fp)) {
+            if (strstr(line, code) != NULL) {
+                fputs(line, stdout);
+                found = 1;
+            }
+        }
+        fclose(fp);
+    }
+    if (!found) {
+        printf("%s\n", code);
+        if (strcmp(code, "E_CAP_UNDECLARED") == 0)
+            puts("fix: add the missing family to the needs: line");
+        else if (strcmp(code, "E_CAP_MISSING") == 0)
+            puts("fix: grant the family with KAZE_CAPS or kaze run --cap");
+        else if (strncmp(code, "E_EXT_", 6) == 0)
+            puts("fix: the extension failed closed; check the capability grant and system library");
+        else
+            puts("fix: read the diagnostic text and the matching catalogue entry");
+        return found ? KAZE_EXIT_OK : KAZE_EXIT_OK;
+    }
+    printf("fix: read the catalogue row above and correct the named source line\n");
+    return KAZE_EXIT_OK;
+}
+
+static int cmd_doc(int argc, char **argv) {
+    char path[PATH_MAX];
+    Buf src;
+    size_t i = 0;
+    const char *mod = argc >= 1 ? argv[0] : "json";
+    if (strchr(mod, '/') || strchr(mod, '.')) snprintf(path, sizeof path, "%s", mod);
+    else snprintf(path, sizeof path, "lib/%s.kaze", mod);
+    if (!is_regular(path)) {
+        char *sdk = ext_sdk_root();
+        if (sdk != NULL) {
+            char *alt = path_join(sdk, path);
+            snprintf(path, sizeof path, "%s", alt);
+            free(alt);
+            free(sdk);
+        }
+    }
+    buf_init(&src);
+    if (read_file(path, &src) != 0) {
+        fprintf(stderr, "kaze doc: cannot read %s\n", path);
+        buf_free(&src);
+        return KAZE_EXIT_USAGE;
+    }
+    buf_appendc(&src, 0);
+    printf("# %s\n", path);
+    while (i < src.len) {
+        char line[1024];
+        size_t n = 0;
+        while (i < src.len && src.data[i] != '\n' && n + 1 < sizeof line) line[n++] = src.data[i++];
+        while (i < src.len && src.data[i] != '\n') i++;
+        if (i < src.len) i++;
+        line[n] = 0;
+        if (line[0] == '#' || strncmp(line, "action ", 7) == 0 || strncmp(line, "needs", 5) == 0)
+            printf("%s\n", line);
+    }
+    buf_free(&src);
+    return KAZE_EXIT_OK;
+}
+
+static int cmd_tree(int argc, char **argv) {
+    Buf src;
+    size_t i = 0;
+    if (argc < 1 || !is_regular(argv[0])) {
+        fputs("usage: kaze tree <file.kaze>\n", stderr);
+        return KAZE_EXIT_USAGE;
+    }
+    buf_init(&src);
+    if (read_file(argv[0], &src) != 0) {
+        buf_free(&src);
+        return KAZE_EXIT_USAGE;
+    }
+    buf_appendc(&src, 0);
+    printf("%s\n", argv[0]);
+    while (i < src.len) {
+        char line[1024];
+        size_t n = 0;
+        char *p;
+        while (i < src.len && src.data[i] != '\n' && n + 1 < sizeof line) line[n++] = src.data[i++];
+        while (i < src.len && src.data[i] != '\n') i++;
+        if (i < src.len) i++;
+        line[n] = 0;
+        p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (strncmp(p, "use ", 4) == 0) printf("  use %s\n", p + 4);
+        if (strncmp(p, "needs", 5) == 0) printf("  %s\n", p);
+    }
+    buf_free(&src);
+    return KAZE_EXIT_OK;
+}
+
+static int cmd_add(int argc, char **argv) {
+    const char *name;
+    char manifest[PATH_MAX];
+    char *sdk, *pkg, *toml;
+    FILE *fp;
+    Buf src;
+    if (argc < 1) {
+        fputs("usage: kaze add <ext-name>\n", stderr);
+        return KAZE_EXIT_USAGE;
+    }
+    name = argv[0];
+    if (!is_regular("kaze.toml")) {
+        fputs("kaze add: no kaze.toml in the current directory\n", stderr);
+        return KAZE_EXIT_USAGE;
+    }
+    snprintf(manifest, sizeof manifest, "kaze.toml");
+    buf_init(&src);
+    if (read_file(manifest, &src) != 0) {
+        buf_free(&src);
+        return KAZE_EXIT_USAGE;
+    }
+    buf_appendc(&src, 0);
+    if (strstr(src.data, name) && strstr(src.data, "[extensions.")) {
+        char needle[96];
+        snprintf(needle, sizeof needle, "[extensions.%s]", name);
+        if (strstr(src.data, needle)) {
+            printf("kaze add: [extensions.%s] already present\n", name);
+            buf_free(&src);
+            return KAZE_EXIT_OK;
+        }
+    }
+    sdk = ext_sdk_root();
+    pkg = sdk ? path_join(sdk, "ext") : NULL;
+    toml = pkg ? path_join(pkg, name) : NULL;
+    fp = fopen(manifest, "a");
+    if (fp == NULL) {
+        buf_free(&src);
+        free(sdk); free(pkg); free(toml);
+        return KAZE_EXIT_USAGE;
+    }
+    fprintf(fp, "\n[extensions.%s]\n", name);
+    if (toml && is_dir(toml)) fprintf(fp, "path = \"%s\"\n", toml);
+    else fprintf(fp, "path = \"ext/%s\"\n", name);
+    fprintf(fp, "targets = [\"native\"]\n");
+    fclose(fp);
+    printf("kaze add: wrote [extensions.%s]\n", name);
+    buf_free(&src);
+    free(sdk); free(pkg); free(toml);
+    return KAZE_EXIT_OK;
+}
+
+static int cli_have_cmd(const char *name) {
+    char cmd[256];
+    snprintf(cmd, sizeof cmd, "command -v %s >/dev/null 2>&1", name);
+    return system(cmd) == 0;
+}
+
+static void cli_list_kaze(const char *dir, const char *suffix) {
+    DIR *d = opendir(dir);
+    struct dirent *ent;
+    if (d == NULL) return;
+    while ((ent = readdir(d)) != NULL) {
+        size_t n = strlen(ent->d_name);
+        size_t s = strlen(suffix);
+        if (n > s && strcmp(ent->d_name + (n - s), suffix) == 0)
+            printf("%s\n", ent->d_name);
+    }
+    closedir(d);
+}
+
+static int cmd_doctor(int argc, char **argv) {
+    char *sdk = ext_sdk_root();
+    (void)argc; (void)argv;
+    printf("kaze: %s\n", g_self_path ? g_self_path : "(unknown)");
+    printf("sdk: %s\n", sdk ? sdk : "(unknown)");
+    printf("cc: %s\n", cli_have_cmd("cc") ? "yes" : "no");
+    {
+        int have_qbe = cli_have_cmd("qbe");
+        if (!have_qbe && g_exe_dir != NULL) {
+            char *native = path_join(g_exe_dir, "kaze-native");
+            if (native != NULL && is_regular(native)) have_qbe = 1;
+            free(native);
+        }
+        printf("qbe: %s\n", have_qbe ? (cli_have_cmd("qbe") ? "yes" : "embedded") : "no");
+    }
+    printf("pkg-config: %s\n", cli_have_cmd("pkg-config") ? "yes" : "no");
+    printf("liblz4: %s\n", ext_pkg_exists("liblz4") ? "yes" : "no");
+    printf("libbrotli: %s\n", ext_pkg_exists("libbrotlidec") ? "yes" : "no");
+    printf("liblzma: %s\n", ext_pkg_exists("liblzma") ? "yes" : "no");
+    printf("libtiff: %s\n", ext_pkg_exists("libtiff-4") ? "yes" : "no");
+    printf("sqlite3: %s\n", ext_pkg_exists("sqlite3") ? "yes" : "no");
+    printf("openssl: %s\n", ext_pkg_exists("openssl") ? "yes" : "no");
+    free(sdk);
+    return KAZE_EXIT_OK;
+}
+
+static int cmd_std(int argc, char **argv) {
+    char *std = find_std_dir();
+    (void)argc; (void)argv;
+    if (std == NULL) {
+        fputs("kaze std: stdlib directory not found\n", stderr);
+        return KAZE_EXIT_USAGE;
+    }
+    cli_list_kaze(std, ".kaze");
+    free(std);
+    return KAZE_EXIT_OK;
+}
+
+static int cmd_ext(int argc, char **argv) {
+    char *sdk = ext_sdk_root();
+    char *dir;
+    DIR *d;
+    struct dirent *ent;
+    (void)argc; (void)argv;
+    if (sdk == NULL) {
+        fputs("kaze ext: SDK root not found\n", stderr);
+        return KAZE_EXIT_USAGE;
+    }
+    dir = path_join(sdk, "ext");
+    d = opendir(dir);
+    if (d != NULL) {
+        while ((ent = readdir(d)) != NULL) {
+            char toml[PATH_MAX];
+            if (ent->d_name[0] == '.') continue;
+            snprintf(toml, sizeof toml, "%s/%s/kaze.toml", dir, ent->d_name);
+            if (is_regular(toml)) printf("%s\n", ent->d_name);
+        }
+        closedir(d);
+    }
+    free(dir);
+    free(sdk);
+    return KAZE_EXIT_OK;
+}
+
+static int cmd_search(int argc, char **argv) {
+    const char *term;
+    char *sdk, *std, *extdir;
+    DIR *d;
+    struct dirent *ent;
+    if (argc < 1) {
+        fputs("usage: kaze search <term>\n", stderr);
+        return KAZE_EXIT_USAGE;
+    }
+    term = argv[0];
+    std = find_std_dir();
+    sdk = ext_sdk_root();
+    if (std != NULL) {
+        d = opendir(std);
+        if (d != NULL) {
+            while ((ent = readdir(d)) != NULL) {
+                char path[PATH_MAX];
+                Buf src;
+                if (!strstr(ent->d_name, ".kaze")) continue;
+                if (strstr(ent->d_name, term)) printf("lib/%s\n", ent->d_name);
+                snprintf(path, sizeof path, "%s/%s", std, ent->d_name);
+                buf_init(&src);
+                if (read_file(path, &src) == 0 && src.data && strstr(src.data, term))
+                    printf("lib/%s\n", ent->d_name);
+                buf_free(&src);
+            }
+            closedir(d);
+        }
+        free(std);
+    }
+    if (sdk != NULL) {
+        extdir = path_join(sdk, "ext");
+        d = opendir(extdir);
+        if (d != NULL) {
+            while ((ent = readdir(d)) != NULL) {
+                if (ent->d_name[0] == '.') continue;
+                if (strstr(ent->d_name, term)) printf("ext/%s\n", ent->d_name);
+            }
+            closedir(d);
+        }
+        free(extdir);
+        free(sdk);
+    }
+    return KAZE_EXIT_OK;
+}
+
+static void expand_walk(const char *path, int depth) {
+    Buf src;
+    size_t i = 0;
+    char *dir;
+    if (depth > 8) return;
+    buf_init(&src);
+    if (read_file(path, &src) != 0) { buf_free(&src); return; }
+    buf_appendc(&src, 0);
+    printf("# ---- %s ----\n", path);
+    fwrite(src.data, 1, src.len, stdout);
+    if (src.len == 0 || src.data[src.len - 1] != '\n') fputc('\n', stdout);
+    dir = path_dirname(path);
+    while (i < src.len) {
+        char line[1024];
+        size_t n = 0;
+        char *p;
+        while (i < src.len && src.data[i] != '\n' && n + 1 < sizeof line) line[n++] = src.data[i++];
+        while (i < src.len && src.data[i] != '\n') i++;
+        if (i < src.len) i++;
+        line[n] = 0;
+        p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (strncmp(p, "use ", 4) == 0) {
+            char spec[PATH_MAX];
+            char *q = p + 4;
+            size_t k = 0;
+            while (*q == ' ' || *q == '\t') q++;
+            if (*q == '"') q++;
+            while (*q && *q != '"' && k + 1 < sizeof spec) spec[k++] = *q++;
+            spec[k] = 0;
+            if (spec[0]) {
+                char *joined = path_join(dir, spec);
+                expand_walk(joined, depth + 1);
+                free(joined);
+            }
+        }
+    }
+    free(dir);
+    buf_free(&src);
+}
+
+static int cmd_expand(int argc, char **argv) {
+    if (argc < 1 || !is_regular(argv[0])) {
+        fputs("usage: kaze expand <file.kaze>\n", stderr);
+        return KAZE_EXIT_USAGE;
+    }
+    expand_walk(argv[0], 0);
+    return KAZE_EXIT_OK;
+}
+
+static int cmd_caps(int argc, char **argv) {
+    (void)argc; (void)argv;
+    puts("memory");
+    puts("log");
+    puts("storage");
+    puts("media");
+    puts("net");
+    puts("proc");
+    puts("fs");
+    puts("regs");
+    return KAZE_EXIT_OK;
+}
+
+static int cmd_clean(int argc, char **argv) {
+    DIR *d;
+    struct dirent *ent;
+    (void)argc; (void)argv;
+    if (is_dir(".kaze-cache")) {
+        if (system("rm -rf .kaze-cache") != 0) return KAZE_EXIT_USAGE;
+        puts("removed .kaze-cache");
+    }
+    d = opendir(".");
+    if (d != NULL) {
+        while ((ent = readdir(d)) != NULL) {
+            size_t n = strlen(ent->d_name);
+            if (n > 7 && strcmp(ent->d_name + (n - 7), ".kaze.c") == 0) {
+                unlink(ent->d_name);
+                printf("removed %s\n", ent->d_name);
+            }
+        }
+        closedir(d);
+    }
+    return KAZE_EXIT_OK;
+}
+
+static int cmd_lint(int argc, char **argv) {
+    char *av[4];
+    if (argc < 1) {
+        fputs("usage: kaze lint <file.kaze>\n", stderr);
+        return KAZE_EXIT_USAGE;
+    }
+    av[0] = (char *)"--strict";
+    av[1] = argv[0];
+    av[2] = NULL;
+    return cmd_check(2, av);
+}
+
+static int cmd_graph(int argc, char **argv) {
+    Buf src;
+    size_t i = 0;
+    if (argc < 1 || !is_regular(argv[0])) {
+        fputs("usage: kaze graph <file.kaze>\n", stderr);
+        return KAZE_EXIT_USAGE;
+    }
+    buf_init(&src);
+    if (read_file(argv[0], &src) != 0) {
+        buf_free(&src);
+        return KAZE_EXIT_USAGE;
+    }
+    buf_appendc(&src, 0);
+    while (i < src.len) {
+        char line[1024];
+        size_t n = 0;
+        char *p;
+        while (i < src.len && src.data[i] != '\n' && n + 1 < sizeof line) line[n++] = src.data[i++];
+        while (i < src.len && src.data[i] != '\n') i++;
+        if (i < src.len) i++;
+        line[n] = 0;
+        p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (strncmp(p, "use ", 4) == 0) printf("%s -> %s\n", argv[0], p + 4);
+    }
+    buf_free(&src);
+    return KAZE_EXIT_OK;
+}
+
+static int cmd_env(int argc, char **argv) {
+    extern char **environ;
+    char **ep;
+    (void)argc; (void)argv;
+    for (ep = environ; ep && *ep; ep++) {
+        if (strncmp(*ep, "KAZE_", 5) == 0) {
+            const char *eq = strchr(*ep, '=');
+            char name[128];
+            size_t n = eq ? (size_t)(eq - *ep) : strlen(*ep);
+            if (n >= sizeof name) n = sizeof name - 1;
+            memcpy(name, *ep, n);
+            name[n] = 0;
+            if (strstr(name, "KEY") || strstr(name, "SECRET") || strstr(name, "TOKEN") || strstr(name, "PASS"))
+                printf("%s=<redacted>\n", name);
+            else
+                printf("%s\n", *ep);
+        }
+    }
+    return KAZE_EXIT_OK;
+}
+
+static int cmd_which(int argc, char **argv) {
+    char *sdk = ext_sdk_root();
+    (void)argc; (void)argv;
+    printf("%s\n", g_self_path ? g_self_path : "kaze");
+    printf("sdk %s\n", sdk ? sdk : "(unknown)");
+    free(sdk);
+    return KAZE_EXIT_OK;
+}
+
+static int cmd_completions(int argc, char **argv) {
+    const char *shell = argc >= 1 ? argv[0] : "zsh";
+    const char *cmds = "check run build test init doctor std ext search expand caps clean lint graph env which completions explain doc tree add repl version help";
+    if (strcmp(shell, "bash") == 0) {
+        printf("complete -W \"%s\" kaze\n", cmds);
+        return KAZE_EXIT_OK;
+    }
+    if (strcmp(shell, "zsh") == 0) {
+        printf("#compdef kaze\n_arguments '1:command:(%s)'\n", cmds);
+        return KAZE_EXIT_OK;
+    }
+    fputs("usage: kaze completions bash|zsh\n", stderr);
+    return KAZE_EXIT_USAGE;
+}
+
+static int cmd_fmt_toml(const char *path) {
+    Buf src;
+    buf_init(&src);
+    if (read_file(path, &src) != 0) {
+        buf_free(&src);
+        return KAZE_EXIT_USAGE;
+    }
+    /* Canonical form keeps the file as written but guarantees a trailing newline
+     * and strips trailing spaces. Full key reordering stays conservative so a
+     * hand-edited manifest is never silently rewritten into a different package. */
+    while (src.len > 0 && (src.data[src.len - 1] == ' ' || src.data[src.len - 1] == '\t'))
+        src.len--;
+    if (src.len == 0 || src.data[src.len - 1] != '\n') buf_appendc(&src, '\n');
+    if (write_file_raw(path, src.data, src.len, 0644) != 0) {
+        buf_free(&src);
+        return KAZE_EXIT_USAGE;
+    }
+    printf("kaze fmt: wrote %s\n", path);
+    buf_free(&src);
+    return KAZE_EXIT_OK;
+}
+
+/* ------------------------------------------------------------------ */
 /* commands                                                            */
 /* ------------------------------------------------------------------ */
 
@@ -5039,6 +5552,7 @@ static void usage(FILE *fp) {
         "PROJECT & EXECUTION:\n"
         "  init [name]              Scaffold a new project (kaze.toml + src/main.kaze + tests/)\n"
         "  run <file.kaze> [-- ...] Compile and run immediately\n"
+        "    --timeout <sec>          Kill the child after the deadline (exit 124)\n"
         "  build <file.kaze>        Build an executable artifact\n"
         "    -o <path>                Output binary path (default: stripped file stem)\n"
         "    --release                Optimise (-O3)\n"
@@ -5047,6 +5561,7 @@ static void usage(FILE *fp) {
         "    --asan                   Build with AddressSanitizer + UBSan\n"
         "    --debug, -g              Debug symbols, -O0\n"
         "  test [filter]            Discover and execute tests/**/*_test.kaze suites\n"
+        "    --json                   Emit one JSON object per suite plus a summary\n"
         "\n"
         "STATIC ANALYSIS & FORMATTING:\n"
         "  check <file.kaze>        Verify syntax, types, units, contracts, capabilities (exit 0/1)\n"
@@ -5091,6 +5606,22 @@ static void usage(FILE *fp) {
         "  lsp [--dap]              Start the Language Server Protocol or Debug Adapter daemon\n"
         "  repl                     Start the interactive expression REPL\n"
         "  pkg <subcmd>             Package manager (init, add, lock, verify, build)\n"
+        "  explain <CODE>           Print the catalogue entry and a one-line fix\n"
+        "  doc [module]             Print comments and signatures from lib/ or a path\n"
+        "  tree <file.kaze>         Print the use graph and merged needs:\n"
+        "  add <ext-name>           Write [extensions.<name>] into ./kaze.toml\n"
+        "  doctor                   Report compiler, backends, cc, QBE, and opt-in system libs\n"
+        "  std                      List lib/*.kaze modules\n"
+        "  ext                      List ext/* packages\n"
+        "  search <term>            Search lib/ and ext/ names and first-line comments\n"
+        "  expand <file.kaze>       Print the flattened use graph source\n"
+        "  caps                     Print known capability families\n"
+        "  clean                    Remove .kaze-cache and local *.kaze.c leftovers\n"
+        "  lint <file.kaze>         Run check --strict\n"
+        "  graph <file.kaze>        Print use edges, one per line\n"
+        "  env                      Print KAZE_* names; secret-looking values are redacted\n"
+        "  which                    Print the resolved kaze binary and SDK root\n"
+        "  completions bash|zsh     Print a completion script\n"
         "  version                  Print the Kaze version, target and backend status\n"
         "\n"
         "GLOBAL:\n"
@@ -5107,7 +5638,10 @@ static int is_known_command(const char *s) {
         "verify-bc", "asm", "disasm", "run-bc", "sign-bc", "run-wasm",
         "patch", "ast-hash",
         "module-manifest", "emit-c-unit", "emit-ir-c",
-        "lsp", "repl", "pkg", "version", "surface", "help", NULL
+        "lsp", "repl", "pkg", "version", "surface", "help",
+        "explain", "doc", "tree", "add",
+        "doctor", "std", "ext", "search", "expand", "caps", "clean",
+        "lint", "graph", "env", "which", "completions", NULL
     };
     int i;
     for (i = 0; cmds[i] != NULL; i++) if (strcmp(s, cmds[i]) == 0) return 1;
@@ -6132,7 +6666,7 @@ static int cmd_check(int argc, char **argv) {
         }
     }
     if (files.len == 0) {
-        fputs("usage: kaze check [--json] [--holes] [--no-cache] [--strict-faults] [--strict-taint] [--strict-fails] [--backend=c99|native|bytecode] [--target=native|wasm32] <file.kaze>...\n", stderr);
+        fputs("usage: kaze check [--json] [--holes] [--no-cache] [--strict] [--strict-faults] [--strict-taint] [--strict-fails] [--backend=c99|native|bytecode] [--target=native|wasm32] <file.kaze>...\n", stderr);
         vec_free(&files);
         return KAZE_EXIT_USAGE;
     }
@@ -6251,7 +6785,7 @@ static int cmd_check(int argc, char **argv) {
             fputs(",\"cached\":", stdout);
             fputs(c_hit ? "true" : "false", stdout);
             fputs(",\"diagnostics\":[", stdout);
-            for (d = 0; d < diags.len; d++) {
+            for (d = 0; d < dlim; d++) {
                 const char *file = diags.items[d].file != NULL
                                        ? diags.items[d].file
                                        : files.items[i];
@@ -6321,6 +6855,11 @@ static int cmd_fmt(int argc, char **argv) {
     vec_init(&files);
     for (i = 0; i < argc; i++) {
         if (strcmp(argv[i], "-w") == 0 || strcmp(argv[i], "--write") == 0 || strcmp(argv[i], "--migrate") == 0) write_in_place = 1;
+        else if (strcmp(argv[i], "--toml") == 0 && i + 1 < argc) {
+            vec_free(&paths);
+            vec_free(&files);
+            return cmd_fmt_toml(argv[++i]);
+        }
         else if (strcmp(argv[i], "--check") == 0) check = 1;
         else if (strcmp(argv[i], "--preserve-lines") == 0) preserve_lines = 1;
         else if (argv[i][0] == '-' && argv[i][1] != 0) {
@@ -6774,6 +7313,8 @@ static int parse_build_opts(int argc, char **argv, BuildOpts *opts, const char *
         if (strcmp(a, "--release") == 0) opts->release = 1;
         else if (strcmp(a, "--debug") == 0 || strcmp(a, "-g") == 0) opts->debug = 1;
         else if (strcmp(a, "--asan") == 0) opts->asan = 1;
+        else if (strcmp(a, "--cap") == 0 && i + 1 < argc) caps_merge_env(argv[++i]);
+        else if (strncmp(a, "--cap=", 6) == 0) caps_merge_env(a + 6);
         else if (strcmp(a, "--strict") == 0) opts->strict = 1;
         else if (strcmp(a, "--sitl") == 0) opts->sitl = 1;
         else if (strcmp(a, "--swarm") == 0) opts->swarm = 1;
@@ -6816,6 +7357,8 @@ static int validate_backend(const char *backend) {
     fprintf(stderr, "kaze: unknown backend '%s' (expected c99, native, or kir)\n", backend);
     return 0;
 }
+
+#include "kaze_ext_link.inc"
 
 static int build_source_kir(const char *source, const BuildOpts *opts,
                             const char *tmpdir, const char *output) {
@@ -6895,7 +7438,6 @@ static int build_source_kir(const char *source, const BuildOpts *opts,
         buf_free(&kir_c);
         return KAZE_EXIT_TRAP;
     }
-    buf_free(&kir_c);
 
     rt_dir = path_join(tmpdir, "rt");
     if (mkdir_p(rt_dir) != 0 ||
@@ -6905,6 +7447,7 @@ static int build_source_kir(const char *source, const BuildOpts *opts,
         fprintf(stderr, "kaze: cannot materialize KIR runtime headers/sources\n");
         free(rt_dir);
         free(c_path);
+        buf_free(&kir_c);
         return KAZE_EXIT_TRAP;
     }
     if (need_ext) {
@@ -6915,6 +7458,7 @@ static int build_source_kir(const char *source, const BuildOpts *opts,
             fprintf(stderr, "kaze: cannot materialize KIR extension sources\n");
             free(rt_dir);
             free(c_path);
+            buf_free(&kir_c);
             return KAZE_EXIT_TRAP;
         }
     }
@@ -6924,6 +7468,7 @@ static int build_source_kir(const char *source, const BuildOpts *opts,
             fprintf(stderr, "kaze: cannot materialize KIR ML bridge\n");
             free(rt_dir);
             free(c_path);
+            buf_free(&kir_c);
             return KAZE_EXIT_TRAP;
         }
     }
@@ -7158,6 +7703,34 @@ static int run_native_tool(const char *mode, const char *source, const StrVec *r
     return rc;
 }
 
+static int run_child_timeout(char *const argv[], int timeout_sec) {
+    pid_t pid;
+    int waited = 0;
+    if (timeout_sec <= 0) return run_child(argv);
+    fflush(NULL);
+    pid = fork();
+    if (pid < 0) return KAZE_EXIT_TRAP;
+    if (pid == 0) {
+        execvp(argv[0], argv);
+        fprintf(stderr, "kaze: cannot run %s: %s\n", argv[0], strerror(errno));
+        _exit(127);
+    }
+    while (waited < timeout_sec * 10) {
+        int status = 0;
+        pid_t w = waitpid(pid, &status, WNOHANG);
+        if (w == pid) {
+            if (WIFEXITED(status)) return WEXITSTATUS(status);
+            if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+            return KAZE_EXIT_TRAP;
+        }
+        poll(NULL, 0, 100);
+        waited++;
+    }
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+    return 124;
+}
+
 static int cmd_run(int argc, char **argv) {
     BuildOpts opts;
     const char *source = NULL;
@@ -7165,39 +7738,105 @@ static int cmd_run(int argc, char **argv) {
     char *tmpdir;
     char *output;
     int rc;
+    int timeout_sec = 0;
+    const char *require_cert = NULL;
+    const char *record_trace = NULL;
+    const char *replay_trace = NULL;
+    char **filtered = NULL;
+    int filtered_n = 0;
+    int i;
+    filtered = (char **)calloc((size_t)argc + 1u, sizeof(char *));
+    if (filtered == NULL) return KAZE_EXIT_TRAP;
+    for (i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc) {
+            timeout_sec = atoi(argv[++i]);
+            continue;
+        }
+        if (strncmp(argv[i], "--timeout=", 10) == 0) {
+            timeout_sec = atoi(argv[i] + 10);
+            continue;
+        }
+        if (strcmp(argv[i], "--require-cert") == 0 && i + 1 < argc) {
+            require_cert = argv[++i];
+            continue;
+        }
+        if (strncmp(argv[i], "--require-cert=", 15) == 0) {
+            require_cert = argv[i] + 15;
+            continue;
+        }
+        if (strcmp(argv[i], "--record") == 0 && i + 1 < argc) {
+            record_trace = argv[++i];
+            continue;
+        }
+        if (strncmp(argv[i], "--record=", 9) == 0) {
+            record_trace = argv[i] + 9;
+            continue;
+        }
+        if (strcmp(argv[i], "--replay") == 0 && i + 1 < argc) {
+            replay_trace = argv[++i];
+            continue;
+        }
+        if (strncmp(argv[i], "--replay=", 9) == 0) {
+            replay_trace = argv[i] + 9;
+            continue;
+        }
+        filtered[filtered_n++] = argv[i];
+    }
+    argc = filtered_n;
+    argv = filtered;
     build_opts_init(&opts);
     vec_init(&rest);
     if (parse_build_opts(argc, argv, &opts, &source, &rest, 1) != KAZE_EXIT_OK) {
         vec_free(&rest);
+        free(filtered);
         return KAZE_EXIT_USAGE;
     }
     if (!is_regular(source)) {
         fprintf(stderr, "kaze: no such file: %s\n", source);
         vec_free(&rest);
+        free(filtered);
         return KAZE_EXIT_USAGE;
+    }
+    if (require_cert != NULL) {
+        int crc = kz_exp_check_cert(source, require_cert);
+        if (crc != KAZE_EXIT_OK) {
+            vec_free(&rest);
+            free(filtered);
+            return crc;
+        }
     }
     if (!validate_backend(opts.backend) || !validate_target(&opts)) {
         vec_free(&rest);
+        free(filtered);
         return KAZE_EXIT_USAGE;
     }
     if (is_wasm_target(&opts)) {
         fprintf(stderr, "kaze: run --target=wasm32 is not supported; "
                         "use 'kaze build --target=wasm32' and a WASI runner\n");
         vec_free(&rest);
+        free(filtered);
         return KAZE_EXIT_USAGE;
     }
     if (opts.backend != NULL && strcmp(opts.backend, "native") == 0) {
         if (upfront_refusal(source, "native", opts.target)) {
             vec_free(&rest);
+            free(filtered);
             return KAZE_EXIT_DIAG;
+        }
+        {
+            char caps[256];
+            ext_collect_caps_from_source(source, caps, sizeof caps);
+            if (caps[0]) caps_merge_env(caps);
         }
         rc = run_native_tool("run", source, &rest, &opts, NULL);
         vec_free(&rest);
+        free(filtered);
         return rc;
     }
     tmpdir = make_temp_dir("kaze-run-");
     if (tmpdir == NULL) {
         vec_free(&rest);
+        free(filtered);
         return KAZE_EXIT_USAGE;
     }
     output = xasprintf("%s/program", tmpdir);
@@ -7229,12 +7868,18 @@ static int cmd_run(int argc, char **argv) {
             for (k = 0; run.items[k] != NULL; k++) fprintf(stderr, " [%s]", run.items[k]);
             fputc('\n', stderr);
         }
-        rc = run_child(run.items);
+        {
+            char caps[256];
+            ext_collect_caps_from_source(source, caps, sizeof caps);
+            if (caps[0]) caps_merge_env(caps);
+        }
+        rc = run_child_timeout(run.items, timeout_sec);
         vec_free(&run);
     }
     if (g_keep_temps) fprintf(stderr, "kaze: temporary files: %s\n", tmpdir);
     free(output);
     vec_free(&rest);
+    free(filtered);
     return rc;
 }
 
@@ -7303,10 +7948,24 @@ static int cmd_build(int argc, char **argv) {
         vec_free(&rest);
         return rc;
     }
+    if (is_wasm_target(&opts) && ext_refuse_wasm(source, &opts)) {
+        free(output);
+        vec_free(&rest);
+        return KAZE_EXIT_DIAG;
+    }
     if (is_wasm_target(&opts) && upfront_refusal(source, "c99", "wasm32")) {
         free(output);
         vec_free(&rest);
         return KAZE_EXIT_DIAG;
+    }
+    if (is_wasm_target(&opts) && ext_has_packages(source) &&
+        !opts.sitl && !opts.swarm && !opts.metal && !opts.blas) {
+        rc = build_source_kir(source, &opts, tmpdir, output);
+        if (rc == 0) printf("kaze: built %s\n", output);
+        if (g_keep_temps) fprintf(stderr, "kaze: temporary files: %s\n", tmpdir);
+        free(output);
+        vec_free(&rest);
+        return rc;
     }
     {
         BuildStats stats;
@@ -7437,6 +8096,13 @@ static void kz_sha256_final_hex(KzSha256 *ctx, char out[65]) {
 static void kz_sha256_str(KzSha256 *ctx, const char *s) {
     if (s == NULL) s = "";
     kz_sha256_update(ctx, s, strlen(s) + 1);
+}
+
+static void kz_sha256_bytes_hex(const void *data, size_t len, char out_hex[65]) {
+    KzSha256 sha;
+    kz_sha256_init(&sha);
+    if (data != NULL && len > 0) kz_sha256_update(&sha, data, len);
+    kz_sha256_final_hex(&sha, out_hex);
 }
 
 static int kz_test_is_impure_text(const char *src) {
@@ -7866,6 +8532,8 @@ static void kz_test_store_put_pass(const char *store_dir, const char *key_hex,
 static int cmd_test(int argc, char **argv) {
     const char *filter = NULL;
     int no_cache = 0;
+    int want_ext = 0;
+    int want_json = 0;
     StrVec files;
     int i;
     char *tmpdir;
@@ -7880,6 +8548,8 @@ static int cmd_test(int argc, char **argv) {
             if (strcmp(argv[i], "--verbose") == 0) g_verbose = 1;
             else if (strcmp(argv[i], "--keep-temps") == 0) g_keep_temps = 1;
             else if (strcmp(argv[i], "--no-cache") == 0 || strcmp(argv[i], "--fresh") == 0) no_cache = 1;
+            else if (strcmp(argv[i], "--ext") == 0) want_ext = 1;
+            else if (strcmp(argv[i], "--json") == 0) want_json = 1;
             else if (strncmp(argv[i], "--seed=", 7) == 0) setenv("KAZE_PROP_SEED", argv[i] + 7, 1);
             else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) setenv("KAZE_PROP_SEED", argv[++i], 1);
             else {
@@ -7911,11 +8581,13 @@ static int cmd_test(int argc, char **argv) {
         }
         kz_sha256_final_hex(&csha, compiler_hex);
     }
-    if (is_dir("tests/stdlib")) collect_kaze_files("tests/stdlib", &files, 0);
+    if (want_ext) {
+        if (is_dir("tests/ext")) collect_kaze_files("tests/ext", &files, 0);
+    } else if (is_dir("tests/stdlib")) collect_kaze_files("tests/stdlib", &files, 0);
     /* The compiler's own suites live beside the source they exercise. They are
      * `_test.kaze` files, so `kaze test` is the only harness that runs them. */
-    if (is_dir("tests/compiler")) collect_kaze_files("tests/compiler", &files, 0);
-    else if (is_dir("tests") && !is_dir("tests/stdlib")) collect_kaze_files("tests", &files, 1);
+    if (!want_ext && is_dir("tests/compiler")) collect_kaze_files("tests/compiler", &files, 0);
+    else if (!want_ext && is_dir("tests") && !is_dir("tests/stdlib")) collect_kaze_files("tests", &files, 1);
     /* Co-located tests: a source file that carries `test "..."` blocks is a
      * suite too. Modules of a library live in lib/; a project's application
      * sources live in src/. Only top-level files are scanned; subdirectories
@@ -8010,7 +8682,8 @@ static int cmd_test(int argc, char **argv) {
                     executed++;
                     brc = build_source_kir(file, &opts, tmpdir, out);
                     if (brc != 0) {
-                        printf("FAIL  %-24s build\n", name);
+                        if (want_json) printf("{\"name\":\"%s\",\"ok\":false,\"stage\":\"build\"}\n", name);
+                        else printf("FAIL  %-24s build\n", name);
                         failed++;
                         rc = KAZE_EXIT_DIAG;
                     } else {
@@ -8024,7 +8697,8 @@ static int cmd_test(int argc, char **argv) {
                         buf_init(&outbuf);
                         rrc = run_program_capture(out, run_argv, policy_dir, &outbuf);
                         if (rrc != 0 || (outbuf.data != NULL && strstr(outbuf.data, "FAIL") != NULL)) {
-                            printf("FAIL  %-24s exit %d\n", name, rrc);
+                            if (want_json) printf("{\"name\":\"%s\",\"ok\":false,\"exit\":%d}\n", name, rrc);
+                            else printf("FAIL  %-24s exit %d\n", name, rrc);
                             if (outbuf.len) {
                                 const char *p = outbuf.data;
                                 int lines = 0;
@@ -8042,7 +8716,8 @@ static int cmd_test(int argc, char **argv) {
                             if (!no_cache && have_key && cacheable) {
                                 kz_test_store_put_pass(store_dir, key_hex, file, &outbuf);
                             }
-                            printf("PASS  %-24s\n", name);
+                            if (want_json) printf("{\"name\":\"%s\",\"ok\":true}\n", name);
+                            else printf("PASS  %-24s\n", name);
                             passed++;
                         }
                         buf_free(&outbuf);
@@ -8053,7 +8728,10 @@ static int cmd_test(int argc, char **argv) {
             free(name);
         }
     }
-    printf("\nkaze test: %d passed (%d cached, %d executed), %d failed\n", passed, cached, executed, failed);
+    if (want_json)
+        printf("{\"passed\":%d,\"cached\":%d,\"executed\":%d,\"failed\":%d}\n", passed, cached, executed, failed);
+    else
+        printf("\nkaze test: %d passed (%d cached, %d executed), %d failed\n", passed, cached, executed, failed);
     if (g_keep_temps) fprintf(stderr, "kaze: temporary files: %s\n", tmpdir);
     free(tmpdir);
     free(policy_dir);
@@ -8174,6 +8852,7 @@ static int cmd_init(int argc, char **argv) {
     {
         const char *body =
             "# A Kaze 1.0 program.\n"
+            "# Import std/ modules with: use \"std/json\"\n"
             "action main() -> num:\n"
             "    return 2 + 3\n";
         if (write_file_raw(path, body, strlen(body), 0644) != 0) {
@@ -8721,6 +9400,10 @@ static void repl_help(void) {
         "  :save FILE      write the buffer to FILE\n"
         "  :history        numbered input history\n"
         "  :help           this text\n"
+        "  :needs          print declared capabilities in the buffer\n"
+        "  :doc <module>   print comments and signatures from lib/\n"
+        "  :caps           print known capability families\n"
+        "  :std            list lib/*.kaze modules\n"
         "  :quit           leave\n"
         "\n"
         "A run does not preserve values, only source.  `=` is unavailable once\n"
@@ -8849,6 +9532,31 @@ static int cmd_repl(int argc, char **argv) {
             }
             if (strcmp(line, ":help") == 0 || strcmp(line, "help") == 0 || strcmp(line, "?") == 0) {
                 repl_help();
+                continue;
+            }
+            if (strcmp(line, ":caps") == 0) {
+                cmd_caps(0, NULL);
+                continue;
+            }
+            if (strcmp(line, ":std") == 0) {
+                cmd_std(0, NULL);
+                continue;
+            }
+            if (strncmp(line, ":doc ", 5) == 0) {
+                char *mod = repl_argument(line, 5);
+                char *av[1];
+                av[0] = mod;
+                cmd_doc(1, av);
+                free(mod);
+                continue;
+            }
+            if (strcmp(line, ":needs") == 0) {
+                char caps[256];
+                char tmpath[PATH_MAX];
+                snprintf(tmpath, sizeof tmpath, "%s/session.kaze", tmpdir);
+                write_file_raw(tmpath, session.data ? session.data : "", session.len, 0644);
+                ext_collect_caps_from_source(tmpath, caps, sizeof caps);
+                printf("%s\n", caps[0] ? caps : "(none)");
                 continue;
             }
             if (strcmp(line, ":show") == 0) {
@@ -10581,6 +11289,22 @@ int main(int argc, char **argv) {
     else if (strcmp(cmd, "test") == 0) rc = cmd_test(rest_argc, rest_argv);
     else if (strcmp(cmd, "init") == 0) rc = cmd_init(rest_argc, rest_argv);
     else if (strcmp(cmd, "pkg") == 0) rc = cmd_pkg(rest_argc, rest_argv);
+    else if (strcmp(cmd, "explain") == 0) rc = cmd_explain(rest_argc, rest_argv);
+    else if (strcmp(cmd, "doc") == 0) rc = cmd_doc(rest_argc, rest_argv);
+    else if (strcmp(cmd, "tree") == 0) rc = cmd_tree(rest_argc, rest_argv);
+    else if (strcmp(cmd, "add") == 0) rc = cmd_add(rest_argc, rest_argv);
+    else if (strcmp(cmd, "doctor") == 0) rc = cmd_doctor(rest_argc, rest_argv);
+    else if (strcmp(cmd, "std") == 0) rc = cmd_std(rest_argc, rest_argv);
+    else if (strcmp(cmd, "ext") == 0) rc = cmd_ext(rest_argc, rest_argv);
+    else if (strcmp(cmd, "search") == 0) rc = cmd_search(rest_argc, rest_argv);
+    else if (strcmp(cmd, "expand") == 0) rc = cmd_expand(rest_argc, rest_argv);
+    else if (strcmp(cmd, "caps") == 0) rc = cmd_caps(rest_argc, rest_argv);
+    else if (strcmp(cmd, "clean") == 0) rc = cmd_clean(rest_argc, rest_argv);
+    else if (strcmp(cmd, "lint") == 0) rc = cmd_lint(rest_argc, rest_argv);
+    else if (strcmp(cmd, "graph") == 0) rc = cmd_graph(rest_argc, rest_argv);
+    else if (strcmp(cmd, "env") == 0) rc = cmd_env(rest_argc, rest_argv);
+    else if (strcmp(cmd, "which") == 0) rc = cmd_which(rest_argc, rest_argv);
+    else if (strcmp(cmd, "completions") == 0) rc = cmd_completions(rest_argc, rest_argv);
     else if (strcmp(cmd, "repl") == 0) rc = cmd_repl(rest_argc, rest_argv);
     else if (strcmp(cmd, "lsp") == 0) rc = cmd_lsp(rest_argc, rest_argv);
     else if (is_known_command(cmd)) {

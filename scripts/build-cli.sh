@@ -143,7 +143,8 @@ say "linking bin/kaze"
     $( [ "$verify_ok" -eq 1 ] && printf '%s' "$VERIFY_O" ) \
     $( [ "$embed_ok" -eq 1 ] && printf '%s' "$EMBED_O" ) \
     "$BCV_O" "$KIRV_O" "$KIRRT_O" "$KIRBC_O" "$VM_O" \
-    "$ROOT/dist/kaze_rt.c" -lm -o "$tmp_bin"
+    "$ROOT/dist/kaze_rt.c" "$ROOT/dist/kaze_kir_ext.c" "$ROOT/dist/kaze_fs.c" \
+    "$ROOT/dist/kaze_bitfield.c" "$ROOT/dist/kaze_ioq.c" -lm -pthread -o "$tmp_bin"
 chmod 755 "$tmp_bin"
 mv "$tmp_bin" "$OUT"
 trap - EXIT

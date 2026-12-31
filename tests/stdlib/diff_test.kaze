@@ -1,0 +1,9 @@
+use "./../../lib/diff.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq(t, "same", diff_lines("a\nb", "a\nb"), "  a\n  b\n")
+    t = assert_eq(t, "change", diff_lines("a", "b"), "- a\n+ b\n")
+    return tally_done(t, "diff")

@@ -1,0 +1,2 @@
+# ext/dns/dns.kaze -- Plan 37 wrapper. C owns dns_*.
+needs net

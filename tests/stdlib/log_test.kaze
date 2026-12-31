@@ -1,0 +1,10 @@
+use "./../../lib/log.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq(t, "plain", log_redact("hello"), "hello")
+    t = assert_eq(t, "secret", log_redact("my secret value"), "[redacted]")
+    t = assert_eq(t, "line", log_line("info", "ok", "n", "1"), "info ok n=1")
+    return tally_done(t, "log")

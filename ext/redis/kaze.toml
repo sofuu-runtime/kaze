@@ -1,0 +1,15 @@
+[package]
+name = "kaze-redis"
+version = "0.1.0"
+entry = "redis.kaze"
+
+[capabilities]
+allow = ["net"]
+
+[extensions.redis]
+path = "."
+header = "kaze_ext_redis.h"
+sources = ["kaze_ext_redis.c"]
+system_libs = []
+needs = ["net"]
+targets = ["native"]

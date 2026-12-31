@@ -1,0 +1,9 @@
+use "./../../lib/wrap.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq(t, "wrap", wrap_text("one two three", 7), "one two\nthree")
+    t = assert_eq(t, "short", wrap_text("hi", 10), "hi")
+    return tally_done(t, "wrap")

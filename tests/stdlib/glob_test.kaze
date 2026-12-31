@@ -1,0 +1,11 @@
+use "./../../lib/glob.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_true(t, "star", glob_match("*.kaze", "main.kaze"))
+    t = assert_true(t, "q", glob_match("a?c", "abc"))
+    t = assert_false(t, "miss", glob_match("*.kaze", "main.c"))
+    t = assert_true(t, "exact", glob_match("abc", "abc"))
+    return tally_done(t, "glob")

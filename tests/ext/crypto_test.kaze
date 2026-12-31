@@ -1,0 +1,23 @@
+use "./../../ext/crypto/crypto.kaze"
+use "./../../lib/assert.kaze"
+use "./../../lib/ed25519.kaze"
+use "./../../lib/text.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    let nonce = "000000000000000000000000"
+    t = assert_true(t, "available", crypto_available())
+    let sealed = crypto_aead_seal(key, nonce, "hello")
+    t = assert_true(t, "sealed", len(sealed) > 0)
+    t = assert_eq(t, "open", crypto_aead_open(key, nonce, sealed), "hello")
+    let pair = crypto_sign_keypair()
+    t = assert_true(t, "pair", len(pair) > 64)
+    let parts = text_split(pair, ":")
+    let pk = ((parts)[0] otherwise "")
+    let sk = ((parts)[1] otherwise "")
+    let sig = crypto_sign(sk, "hello")
+    t = assert_eq_num(t, "sig", len(sig), 128)
+    t = assert_eq_num(t, "verify", ed25519_verify(pk, "hello", sig), 1)
+    return tally_done(t, "crypto")

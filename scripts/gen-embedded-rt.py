@@ -32,6 +32,7 @@ FILES = [
     "kaze_rt.c",
     "kaze_kir_rt.h",
     "kaze_kir_rt.c",
+    "kaze_ext_abi.h",
     "kaze_kir_ext.h",
     "kaze_kir_ext.c",
     "kaze_kir_ml.h",

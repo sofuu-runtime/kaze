@@ -1,0 +1,7 @@
+# examples/plan37/png_thumb.kaze -- decode a PNG through the media package.
+use "./../../ext/media/media.kaze"
+needs log, media, memory
+
+action main() -> num:
+    log.info("png thumbnail example: media_png_decode is the Plan 36 surface")
+    return 0

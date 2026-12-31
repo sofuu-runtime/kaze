@@ -1,0 +1,80 @@
+# lib/totp.kaze -- RFC 6238 TOTP with HMAC-SHA-1. Explicit unix time.
+
+use "./sha1.kaze"
+
+action totp_hmac_sha1(key: list, msg: list) -> list:
+    let block = key
+    if len(block) > 64:
+        block = sha1_of_bytes(block)
+    let ipad = []
+    let opad = []
+    let i = 0
+    while i < 64 bounded 64:
+        let b = 0
+        if i < len(block):
+            b = ((block)[i] otherwise 0)
+        list_push(ipad, (b ^ 54))
+        list_push(opad, (b ^ 92))
+        i += 1
+    let inner = sha1_of_bytes((ipad + msg))
+    return sha1_of_bytes((opad + inner))
+
+action totp_sha1(key: text, unix_secs: num, digits: num) -> text:
+    let step = 30
+    let counter = totp_idiv(unix_secs, step)
+    let msg = [0, 0, 0, 0, 0, 0, 0, 0]
+    let i = 7
+    let c = counter
+    while i >= 0 bounded 8:
+        msg = totp_set(msg, i, ((c % 256) otherwise 0))
+        c = totp_idiv(c, 256)
+        i = (i - 1)
+    let key_bytes = []
+    i = 0
+    while i < len(key) bounded 128:
+        list_push(key_bytes, code(((key)[i] otherwise "")))
+        i += 1
+    let mac = totp_hmac_sha1(key_bytes, msg)
+    let off = (((mac)[19] otherwise 0) & 15)
+    let bin = ((((((mac)[off] otherwise 0) & 127) * 16777216) + (((mac)[(off + 1)] otherwise 0) * 65536)) + (((mac)[(off + 2)] otherwise 0) * 256))
+    bin = (bin + ((mac)[(off + 3)] otherwise 0))
+    let mod = 1000000
+    if digits == 8:
+        mod = 100000000
+    let otp = ((bin % mod) otherwise 0)
+    let out = ""
+    let d = digits
+    if d < 6:
+        d = 6
+    i = 0
+    let tmp = otp
+    let chars = []
+    while i < d bounded 8:
+        list_push(chars, ((tmp % 10) otherwise 0))
+        tmp = totp_idiv(tmp, 10)
+        i += 1
+    i = (d - 1)
+    while i >= 0 bounded 8:
+        out += (("0123456789")[((chars)[i] otherwise 0)] otherwise "0")
+        i = (i - 1)
+    return out
+
+# Integer division without a subtraction loop. Native QBE segfaults on the
+# multi-million-iteration form that a 6-digit OTP needs, and a current unix
+# timestamp divided by 30 already exceeds a 10-million loop bound.
+action totp_idiv(a: num, b: num) -> num:
+    if b <= 0:
+        return 0
+    let r = ((a % b) otherwise 0)
+    return (((a - r) / b) otherwise 0)
+
+action totp_set(xs: list, i: num, v: num) -> list:
+    let out = []
+    let k = 0
+    while k < len(xs) bounded 16:
+        if k == i:
+            list_push(out, v)
+        else:
+            list_push(out, ((xs)[k] otherwise 0))
+        k += 1
+    return out

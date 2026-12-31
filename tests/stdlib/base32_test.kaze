@@ -1,0 +1,11 @@
+use "./../../lib/base32.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq(t, "foobar", base32_encode("foobar"), "MZXW6YTBOI======")
+    t = assert_eq(t, "f", base32_encode("f"), "MY======")
+    t = assert_eq(t, "decode foobar", base32_decode("MZXW6YTBOI======"), "foobar")
+    t = assert_eq(t, "bad pad", base32_decode("MY====="), "")
+    return tally_done(t, "base32")

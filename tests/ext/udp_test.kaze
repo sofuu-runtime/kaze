@@ -1,0 +1,17 @@
+use "./../../ext/udp/udp.kaze"
+use "./../../lib/assert.kaze"
+needs log, net
+
+action main() -> num:
+    let t = tally_new()
+    let a = udp_bind("127.0.0.1", 0)
+    let b = udp_bind("127.0.0.1", 0)
+    t = assert_true(t, "bind a", a > 0)
+    t = assert_true(t, "bind b", b > 0)
+    let port = udp_port(b)
+    t = assert_true(t, "port", port > 0)
+    t = assert_true(t, "send", udp_sendto(a, "127.0.0.1", port, "ping"))
+    t = assert_eq(t, "recv", udp_recvfrom(b, 2000), "ping")
+    t = assert_true(t, "close a", udp_close(a))
+    t = assert_true(t, "close b", udp_close(b))
+    return tally_done(t, "udp")

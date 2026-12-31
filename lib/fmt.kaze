@@ -1,0 +1,56 @@
+# lib/fmt.kaze -- {name} replacement from a key/value list of pairs.
+
+action fmt_pad(t: text, width: num, fill: text) -> text:
+    let out = t
+    let f = fill
+    if f == "":
+        f = " "
+    while len(out) < width bounded 10000:
+        out = (f + out)
+    return out
+
+action fmt_hex(n: num) -> text:
+    let v = n
+    if v < 0:
+        v = 0
+    if v == 0:
+        return "0"
+    let digits = "0123456789abcdef"
+    let out = ""
+    while v > 0 bounded 16:
+        let d = (v & 15)
+        out = (((digits)[d] otherwise "0") + out)
+        v = (v >> 4)
+    return out
+
+action fmt_lookup(pairs: list, key: text) -> text:
+    let i = 0
+    while i < len(pairs) bounded 10000:
+        let row = ((pairs)[i] otherwise [])
+        if ((row)[0] otherwise "") == key:
+            return ((row)[1] otherwise "")
+        i += 1
+    return ""
+
+action fmt_apply(template: text, pairs: list) -> text:
+    let out = ""
+    let i = 0
+    let n = len(template)
+    while i < n bounded 100000:
+        let c = ((template)[i] otherwise "")
+        if (c == "{") and ((i + 1) < n):
+            let j = (i + 1)
+            let key = ""
+            while (j < n) and (((template)[j] otherwise "") != "}") bounded 256:
+                key += ((template)[j] otherwise "")
+                j += 1
+            if (j < n) and (((template)[j] otherwise "") == "}"):
+                out += fmt_lookup(pairs, key)
+                i = (j + 1)
+            else:
+                out += c
+                i += 1
+        else:
+            out += c
+            i += 1
+    return out

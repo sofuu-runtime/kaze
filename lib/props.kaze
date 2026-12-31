@@ -1,0 +1,18 @@
+# lib/props.kaze -- Java .properties subset.
+
+use "./dotenv.kaze"
+
+action props_parse(src: text) -> list:
+    let swapped = ""
+    let i = 0
+    while i < len(src) bounded 100000:
+        let c = ((src)[i] otherwise "")
+        if c == ":":
+            swapped += "="
+        else:
+            swapped += c
+        i += 1
+    return dotenv_parse(swapped)
+
+action props_get(pairs: list, key: text, fallback: text) -> text:
+    return dotenv_get(pairs, key, fallback)

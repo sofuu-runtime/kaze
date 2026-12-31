@@ -1,0 +1,54 @@
+# lib/lru.kaze -- bounded LRU cache. Newest key is last.
+
+record Lru:
+    cap: num
+    keys: list
+    vals: list
+
+action lru_new(cap: num) -> Lru:
+    let c = cap
+    if c < 1:
+        c = 1
+    if c > 1024:
+        c = 1024
+    return Lru(cap: c, keys: [], vals: [])
+
+action lru_find(c: Lru, key: text) -> num:
+    let i = 0
+    while i < len((c).keys) bounded 1024:
+        if (((c).keys)[i] otherwise "") == key:
+            return i
+        i += 1
+    return (0 - 1)
+
+action lru_get(c: Lru, key: text) -> text:
+    let i = lru_find(c, key)
+    if i < 0:
+        return ""
+    return (((c).vals)[i] otherwise "")
+
+action lru_put(c: Lru, key: text, val: text) -> Lru:
+    let keys = []
+    let vals = []
+    let i = 0
+    while i < len((c).keys) bounded 1024:
+        if (((c).keys)[i] otherwise "") != key:
+            list_push(keys, (((c).keys)[i] otherwise ""))
+            list_push(vals, (((c).vals)[i] otherwise ""))
+        i += 1
+    list_push(keys, key)
+    list_push(vals, val)
+    while len(keys) > (c).cap bounded 1024:
+        let nk = []
+        let nv = []
+        i = 1
+        while i < len(keys) bounded 1024:
+            list_push(nk, ((keys)[i] otherwise ""))
+            list_push(nv, ((vals)[i] otherwise ""))
+            i += 1
+        keys = nk
+        vals = nv
+    return Lru(cap: (c).cap, keys: keys, vals: vals)
+
+action lru_size(c: Lru) -> num:
+    return len((c).keys)

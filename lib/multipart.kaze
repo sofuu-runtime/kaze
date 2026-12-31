@@ -1,0 +1,39 @@
+# lib/multipart.kaze -- bounded multipart parts. Boundary is mandatory.
+
+action multipart_parse(body: text, boundary: text) -> list:
+    if len(boundary) == 0:
+        return []
+    if len(body) > 1048576:
+        return []
+    let mark = ("--" + boundary)
+    let out = []
+    let i = 0
+    let parts = 0
+    while (i < len(body)) and (parts < 64) bounded 100000:
+        if multipart_at(body, i, mark):
+            i = (i + len(mark))
+            if multipart_at(body, i, "--"):
+                return out
+            if multipart_at(body, i, "\r\n"):
+                i += 2
+            elif multipart_at(body, i, "\n"):
+                i += 1
+            let chunk = ""
+            while (i < len(body)) and (multipart_at(body, i, mark) == false) bounded 100000:
+                chunk += ((body)[i] otherwise "")
+                i += 1
+            list_push(out, chunk)
+            parts += 1
+        else:
+            i += 1
+    return out
+
+action multipart_at(src: text, i: num, tok: text) -> bool:
+    if (i + len(tok)) > len(src):
+        return false
+    let k = 0
+    while k < len(tok) bounded 256:
+        if ((src)[(i + k)] otherwise "") != ((tok)[k] otherwise ""):
+            return false
+        k += 1
+    return true

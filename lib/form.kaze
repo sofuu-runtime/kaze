@@ -1,0 +1,67 @@
+# lib/form.kaze -- application/x-www-form-urlencoded.
+
+use "./url.kaze"
+
+action form_plus(t: text) -> text:
+    let out = ""
+    let i = 0
+    while i < len(t) bounded 4096:
+        let c = ((t)[i] otherwise "")
+        if c == "+":
+            out += " "
+        else:
+            out += c
+        i += 1
+    return out
+
+action form_parse(body: text) -> list:
+    let out = []
+    let cur = ""
+    let i = 0
+    while i <= len(body) bounded 100000:
+        let c = ""
+        if i < len(body):
+            c = ((body)[i] otherwise "")
+        if (i == len(body)) or (c == "&"):
+            if len(cur) > 0:
+                let key = ""
+                let val = ""
+                let j = 0
+                let seen = 0
+                while j < len(cur) bounded 4096:
+                    let ch = ((cur)[j] otherwise "")
+                    if (ch == "=") and (seen == 0):
+                        seen = 1
+                    elif seen == 0:
+                        key += ch
+                    else:
+                        val += ch
+                    j += 1
+                list_push(out, url_decode(form_plus(key)))
+                list_push(out, url_decode(form_plus(val)))
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    return out
+
+action form_get(body: text, name: text) -> text:
+    let pairs = form_parse(body)
+    let i = 0
+    while (i + 1) < len(pairs) bounded 10000:
+        if ((pairs)[i] otherwise "") == name:
+            return ((pairs)[(i + 1)] otherwise "")
+        i += 2
+    return ""
+
+action form_encode(pairs: list) -> text:
+    let out = ""
+    let i = 0
+    while (i + 1) < len(pairs) bounded 10000:
+        if i > 0:
+            out += "&"
+        out += url_encode(((pairs)[i] otherwise ""))
+        out += "="
+        out += url_encode(((pairs)[(i + 1)] otherwise ""))
+        i += 2
+    return out

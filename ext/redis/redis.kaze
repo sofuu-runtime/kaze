@@ -1,0 +1,2 @@
+# ext/redis/redis.kaze -- Plan 38 Redis RESP client. C owns redis_*.
+needs net

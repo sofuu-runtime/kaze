@@ -1,0 +1,2 @@
+# ext/tls/tls.kaze -- Plan 37 wrapper. C owns tls_*.
+needs net

@@ -1,0 +1,16 @@
+use "./../../ext/tls/tls.kaze"
+use "./../../lib/assert.kaze"
+needs log, net
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_true(t, "available", tls_available())
+    t = assert_eq(t, "roundtrip", tls_roundtrip(), "ping")
+    let failed = 0
+    try:
+        let ignored = tls_connect("127.0.0.1", 1)
+        t = assert_true(t, "closed port should fail", ignored > 0)
+    otherwise:
+        failed = 1
+    t = assert_eq_num(t, "closed port refused", failed, 1)
+    return tally_done(t, "tls")

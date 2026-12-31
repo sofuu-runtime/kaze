@@ -1,0 +1,44 @@
+# lib/hkdf.kaze -- HKDF-SHA-256 (RFC 5869).
+
+use "./hmac.kaze"
+use "./sha256.kaze"
+
+action hkdf_extract(salt: list, ikm: list) -> list:
+    let s = salt
+    if len(s) == 0:
+        s = sha256_zeros(32)
+    return hmac_sha256_bytes(s, ikm)
+
+action hkdf_expand(prk: list, info: list, length: num) -> list:
+    let n = length
+    if n < 0:
+        n = 0
+    if n > 255 * 32:
+        n = (255 * 32)
+    let out = []
+    let t = []
+    let counter = 1
+    while len(out) < n bounded 255:
+        let block = []
+        let ti = 0
+        while ti < len(t) bounded 32:
+            list_push(block, ((t)[ti] otherwise 0))
+            ti += 1
+        ti = 0
+        while ti < len(info) bounded 100000:
+            list_push(block, ((info)[ti] otherwise 0))
+            ti += 1
+        list_push(block, counter)
+        t = hmac_sha256_bytes(prk, block)
+        let i = 0
+        while (i < len(t)) and (len(out) < n) bounded 32:
+            list_push(out, ((t)[i] otherwise 0))
+            i += 1
+        counter += 1
+    return out
+
+action hkdf_sha256(salt: list, ikm: list, info: list, length: num) -> list:
+    return hkdf_expand(hkdf_extract(salt, ikm), info, length)
+
+action crypto_eq(a: list, b: list) -> bool:
+    return ct_eq(a, b)

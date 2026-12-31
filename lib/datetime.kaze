@@ -92,6 +92,53 @@ action dt_parse_iso(s: text) -> Dt:
         return bad
     return Dt(year: year, month: month, day: day, hour: hour, minute: minute, second: second)
 
+action dt_with_offset(dt: Dt, offset_min: num) -> Dt:
+    ensure (result).month >= 0
+    let ts = (dt_to_unix(dt) + (offset_min * 60))
+    return dt_from_unix(ts)
+
+action dt_format_offset(dt: Dt, offset_min: num) -> text:
+    let sign = "+"
+    let m = offset_min
+    if m < 0:
+        sign = "-"
+        m = (0 - m)
+    let hh = time_idiv(m, 60)
+    let mm = (m - (hh * 60))
+    return (time_pad4((dt).year) + "-" + time_pad2((dt).month) + "-" + time_pad2((dt).day) + "T" + time_pad2((dt).hour) + ":" + time_pad2((dt).minute) + ":" + time_pad2((dt).second) + sign + time_pad2(hh) + ":" + time_pad2(mm))
+
+action dt_parse_iso_offset(s: text) -> Dt:
+    ensure (result).month >= 0
+    let bad = Dt(year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0)
+    if len(s) != 25:
+        return bad
+    let base = dt_parse_iso((text_slice_local(s, 0, 19) + "Z"))
+    if (base).month == 0:
+        return bad
+    let sign = ((s)[19] otherwise "")
+    if (sign != "+") and (sign != "-"):
+        return bad
+    if ((s)[22] otherwise "") != ":":
+        return bad
+    let hh = text_to_num_slice(s, 20, 22)
+    let mm = text_to_num_slice(s, 23, 25)
+    if (hh < 0) or (mm < 0) or (hh > 23) or (mm > 59):
+        return bad
+    let off = ((hh * 60) + mm)
+    if sign == "+":
+        off = (0 - off)
+    return dt_with_offset(base, off)
+
+action text_slice_local(s: text, start: num, count: num) -> text:
+    let out = ""
+    let i = start
+    let n = 0
+    while (i < len(s)) and (n < count) bounded 32:
+        out += ((s)[i] otherwise "")
+        i += 1
+        n += 1
+    return out
+
 action text_to_num_slice(s: text, start: num, stop: num) -> num:
     let n = 0
     let i = start

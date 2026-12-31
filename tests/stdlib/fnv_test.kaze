@@ -1,0 +1,11 @@
+use "./../../lib/fnv.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq_num(t, "fnv32", fnv1a32("hello"), 1335831723)
+    let h = fnv1a64("hello")
+    t = assert_eq_num(t, "hi", ((h)[0] otherwise 0), 2754664518)
+    t = assert_eq_num(t, "lo", ((h)[1] otherwise 0), 2158673163)
+    return tally_done(t, "fnv")

@@ -1,0 +1,2 @@
+# ext/flock/flock.kaze -- Plan 38 wrapper. C owns flock_*.
+needs memory

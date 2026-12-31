@@ -86,7 +86,7 @@ action path_stem(p: text) -> text:
     return slice(base, 0, (len(base) - len(ext)))
 
 action path_normalize(p: text) -> text:
-    ensure len(result) >= 0
+    ensure path_has_nul(p) == 0 or result == ""
     if path_has_nul(p) == 1:
         return ""
     let abs = path_is_abs(p)

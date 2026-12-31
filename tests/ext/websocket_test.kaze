@@ -1,0 +1,12 @@
+use "./../../ext/websocket/websocket.kaze"
+use "./../../lib/assert.kaze"
+needs log, net
+
+action main() -> num:
+    let t = tally_new()
+    let h = ws_bind(0)
+    t = assert_true(t, "bind", h > 0)
+    t = assert_true(t, "port", ws_port(h) > 0)
+    t = assert_eq(t, "roundtrip", ws_roundtrip(h, "hello"), "hello")
+    t = assert_true(t, "close", ws_close(h))
+    return tally_done(t, "websocket")

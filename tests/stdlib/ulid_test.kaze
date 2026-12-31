@@ -1,0 +1,12 @@
+use "./../../lib/ulid.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let id = ulid_make(1469918176385)
+    t = assert_eq_num(t, "len", len(id), 26)
+    t = assert_true(t, "valid", ulid_is_valid(id))
+    t = assert_false(t, "short", ulid_is_valid("ABC"))
+    t = assert_false(t, "bad char", ulid_is_valid("IIIIIIIIIIIIIIIIIIIIIIIIII"))
+    return tally_done(t, "ulid")

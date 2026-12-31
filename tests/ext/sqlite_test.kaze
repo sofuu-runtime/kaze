@@ -1,0 +1,65 @@
+use "./../../ext/sqlite/sqlite.kaze"
+use "./../../lib/assert.kaze"
+# tests/ext/sqlite_test.kaze -- CRUD, transactions, WAL reopen, injection, handles.
+needs log, storage, memory
+
+action main() -> num:
+    let t = tally_new()
+    let db = sqlite_open_memory()
+    t = assert_true(t, "open memory", db > 0)
+    t = assert_true(t, "ddl", sqlite_exec_ddl(db, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, blob BLOB);"))
+    t = assert_true(t, "wal helper", sqlite_enable_wal(db))
+    t = assert_true(t, "busy helper", sqlite_set_busy_timeout(db, 5000))
+    t = assert_true(t, "fk helper", sqlite_enable_foreign_keys(db))
+    let st = sqlite_prepare(db, "INSERT INTO t(name) VALUES (?1);")
+    t = assert_true(t, "prepare insert", st > 0)
+    t = assert_true(t, "bind literal injection", sqlite_bind_text(st, 1, "'; DROP TABLE t; --"))
+    t = assert_eq_num(t, "insert step", sqlite_step(st), 0)
+    t = assert_true(t, "finalize insert", sqlite_finalize(st))
+    let bst = sqlite_prepare(db, "INSERT INTO t(name, blob) VALUES (?1, ?2);")
+    t = assert_true(t, "prepare blob", bst > 0)
+    t = assert_true(t, "bind blob name", sqlite_bind_text(bst, 1, "blob-row"))
+    t = assert_true(t, "bind blob bytes", sqlite_bind_blob(bst, 2, [1, 2, 3, 4]))
+    t = assert_eq_num(t, "blob step", sqlite_step(bst), 0)
+    t = assert_true(t, "finalize blob", sqlite_finalize(bst))
+    let rows = sqlite_query_all(db, "SELECT name FROM t;", [], 10)
+    t = assert_eq_num(t, "two rows", len(rows), 2)
+    t = assert_true(t, "begin", sqlite_begin(db))
+    t = assert_true(t, "insert during tx", sqlite_exec(db, "INSERT INTO t(name) VALUES ('x');"))
+    t = assert_true(t, "rollback", sqlite_rollback(db))
+    let rows2 = sqlite_query_all(db, "SELECT name FROM t;", [], 10)
+    t = assert_eq_num(t, "rollback restored", len(rows2), 2)
+    t = assert_true(t, "close", sqlite_close(db))
+    let closed = 0
+    try:
+        let ignored = sqlite_exec(db, "SELECT 1;")
+        t = assert_true(t, "closed handle should fail", ignored)
+    otherwise:
+        closed = 1
+    t = assert_eq_num(t, "closed handle refused", closed, 1)
+
+    let path = "sqlite_wal_test.db"
+    let db2 = sqlite_open(path)
+    t = assert_true(t, "open file", db2 > 0)
+    t = assert_true(t, "file ddl", sqlite_exec(db2, "CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY, name TEXT);"))
+    t = assert_true(t, "file insert", sqlite_exec(db2, "INSERT INTO t(name) VALUES ('wal');"))
+    t = assert_true(t, "file close", sqlite_close(db2))
+    let db3 = sqlite_open(path)
+    let rows3 = sqlite_query_all(db3, "SELECT name FROM t;", [], 10)
+    t = assert_true(t, "wal reopen rows", len(rows3) >= 1)
+    t = assert_true(t, "reopen close", sqlite_close(db3))
+    let bad_sql = 0
+    try:
+        let db4 = sqlite_open_memory()
+        let ignored_sql = sqlite_exec(db4, "NOT A VALID SQL STATEMENT;")
+        t = assert_true(t, "malformed sql should fail", ignored_sql)
+    otherwise:
+        bad_sql = 1
+    t = assert_eq_num(t, "malformed sql refused", bad_sql, 1)
+    let dbm = sqlite_open_memory()
+    t = assert_true(t, "migrate", sqlite_migrate(dbm, "CREATE TABLE m (id INTEGER);"))
+    t = assert_true(t, "vacuum", sqlite_vacuum(dbm))
+    t = assert_true(t, "backup", sqlite_backup(dbm, "sqlite_backup_test.db"))
+    t = assert_eq(t, "row text", sqlite_row_text(["a", "b"], 1, ""), "b")
+    t = assert_true(t, "migrate close", sqlite_close(dbm))
+    return tally_done(t, "sqlite")

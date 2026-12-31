@@ -1,0 +1,127 @@
+# lib/msgpack.kaze -- MessagePack subset: nil, bool, int, text, bin, array, map.
+# Values are records. Binary payloads are byte lists.
+
+record MpVal:
+    kind: text
+    num: num
+    str: text
+    bytes: list
+    items: list
+    keys: list
+    vals: list
+
+action mp_nil() -> MpVal:
+    return MpVal(kind: "nil", num: 0, str: "", bytes: [], items: [], keys: [], vals: [])
+
+action mp_bool(v: bool) -> MpVal:
+    let n = 0
+    if v:
+        n = 1
+    return MpVal(kind: "bool", num: n, str: "", bytes: [], items: [], keys: [], vals: [])
+
+action mp_int(n: num) -> MpVal:
+    return MpVal(kind: "int", num: n, str: "", bytes: [], items: [], keys: [], vals: [])
+
+action mp_str(s: text) -> MpVal:
+    return MpVal(kind: "str", num: 0, str: s, bytes: [], items: [], keys: [], vals: [])
+
+action mp_bin(xs: list) -> MpVal:
+    return MpVal(kind: "bin", num: 0, str: "", bytes: xs, items: [], keys: [], vals: [])
+
+action mp_arr(items: list) -> MpVal:
+    return MpVal(kind: "arr", num: 0, str: "", bytes: [], items: items, keys: [], vals: [])
+
+action msgpack_encode(v: MpVal) -> list:
+    recursion bounded 64
+    if (v).kind == "nil":
+        return [192]
+    if (v).kind == "bool":
+        if (v).num == 0:
+            return [194]
+        return [195]
+    if (v).kind == "int":
+        let n = (v).num
+        if (n >= 0) and (n <= 127):
+            return [n]
+        return [204, (n & 255)]
+    if (v).kind == "str":
+        let out = [160 + len((v).str)]
+        if len((v).str) > 31:
+            out = [217, len((v).str)]
+        let i = 0
+        while i < len((v).str) bounded 100000:
+            list_push(out, code((((v).str)[i] otherwise "")))
+            i += 1
+        return out
+    if (v).kind == "bin":
+        let out = [196, len((v).bytes)]
+        let i = 0
+        while i < len((v).bytes) bounded 100000:
+            list_push(out, (((v).bytes)[i] otherwise 0))
+            i += 1
+        return out
+    if (v).kind == "arr":
+        let out = [144 + len((v).items)]
+        if len((v).items) > 15:
+            out = [220, 0, len((v).items)]
+        let i = 0
+        while i < len((v).items) bounded 10000:
+            let part = msgpack_encode((((v).items)[i] otherwise mp_nil()))
+            let k = 0
+            while k < len(part) bounded 100000:
+                list_push(out, ((part)[k] otherwise 0))
+                k += 1
+            i += 1
+        return out
+    return [192]
+
+action msgpack_decode(xs: list) -> MpVal:
+    let parsed = msgpack_decode_at(xs, 0)
+    return ((parsed)[0] otherwise mp_nil())
+
+action msgpack_decode_at(xs: list, start: num) -> list:
+    recursion bounded 64
+    if start >= len(xs):
+        return [mp_nil(), start]
+    let b = ((xs)[start] otherwise 0)
+    if b == 192:
+        return [mp_nil(), (start + 1)]
+    if b == 194:
+        return [mp_bool(false), (start + 1)]
+    if b == 195:
+        return [mp_bool(true), (start + 1)]
+    if b <= 127:
+        return [mp_int(b), (start + 1)]
+    if (b == 204) and ((start + 1) < len(xs)):
+        return [mp_int(((xs)[(start + 1)] otherwise 0)), (start + 2)]
+    if (b >= 160) and (b <= 191):
+        let n = (b - 160)
+        return [mp_str(mp_text_at(xs, (start + 1), n)), ((start + 1) + n)]
+    if (b == 217) and ((start + 1) < len(xs)):
+        let n = ((xs)[(start + 1)] otherwise 0)
+        return [mp_str(mp_text_at(xs, (start + 2), n)), ((start + 2) + n)]
+    if (b >= 144) and (b <= 159):
+        return mp_decode_arr(xs, (start + 1), (b - 144))
+    return [mp_nil(), (start + 1)]
+
+action mp_text_at(xs: list, start: num, n: num) -> text:
+    let out = ""
+    let i = 0
+    while i < n bounded 100000:
+        let b = ((xs)[(start + i)] otherwise 0)
+        if b != 0:
+            out += character(b)
+        i += 1
+    return out
+
+action mp_decode_arr(xs: list, start: num, n: num) -> list:
+    recursion bounded 64
+    let items = []
+    let pos = start
+    let i = 0
+    while i < n bounded 10000:
+        let parsed = msgpack_decode_at(xs, pos)
+        list_push(items, ((parsed)[0] otherwise mp_nil()))
+        pos = ((parsed)[1] otherwise pos)
+        i += 1
+    return [mp_arr(items), pos]

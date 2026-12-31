@@ -1,0 +1,94 @@
+# lib/semver.kaze -- MAJOR.MINOR.PATCH parse, compare, and simple satisfy.
+
+record SemVer:
+    ok: bool
+    major: num
+    minor: num
+    patch: num
+
+action semver_num(s: text) -> num:
+    if s == "":
+        return (0 - 1)
+    let n = 0
+    let i = 0
+    while i < len(s) bounded 16:
+        let c = ((s)[i] otherwise "")
+        if (c < "0") or (c > "9"):
+            return (0 - 1)
+        n = ((n * 10) + (code(c) - 48))
+        i += 1
+    return n
+
+action semver_parse(s: text) -> SemVer:
+    let bad = SemVer(ok: false, major: 0, minor: 0, patch: 0)
+    let a = 0
+    let b = 0
+    let part = 0
+    let cur = ""
+    let i = 0
+    while i < len(s) bounded 64:
+        let c = ((s)[i] otherwise "")
+        if c == ".":
+            let n = semver_num(cur)
+            if n < 0:
+                return bad
+            if part == 0:
+                a = n
+            elif part == 1:
+                b = n
+            else:
+                return bad
+            part += 1
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    let p = semver_num(cur)
+    if (part != 2) or (p < 0):
+        return bad
+    return SemVer(ok: true, major: a, minor: b, patch: p)
+
+action semver_compare(a: SemVer, b: SemVer) -> num:
+    if (a).major != (b).major:
+        if (a).major < (b).major:
+            return (0 - 1)
+        return 1
+    if (a).minor != (b).minor:
+        if (a).minor < (b).minor:
+            return (0 - 1)
+        return 1
+    if (a).patch != (b).patch:
+        if (a).patch < (b).patch:
+            return (0 - 1)
+        return 1
+    return 0
+
+action semver_satisfies(ver: SemVer, req: text) -> bool:
+    if text_starts_with_local(req, ">=") == 1:
+        let want = semver_parse(slice_from(req, 2))
+        if (want).ok == false:
+            return false
+        return semver_compare(ver, want) >= 0
+    if text_starts_with_local(req, "=") == 1:
+        let want = semver_parse(slice_from(req, 1))
+        return ((want).ok) and (semver_compare(ver, want) == 0)
+    let want = semver_parse(req)
+    return ((want).ok) and (semver_compare(ver, want) == 0)
+
+action text_starts_with_local(t: text, p: text) -> num:
+    if len(p) > len(t):
+        return 0
+    let i = 0
+    while i < len(p) bounded 16:
+        if ((t)[i] otherwise "") != ((p)[i] otherwise ""):
+            return 0
+        i += 1
+    return 1
+
+action slice_from(t: text, start: num) -> text:
+    let out = ""
+    let i = start
+    while i < len(t) bounded 64:
+        out += ((t)[i] otherwise "")
+        i += 1
+    return out

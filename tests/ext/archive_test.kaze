@@ -1,0 +1,23 @@
+use "./../../ext/archive/archive.kaze"
+use "./../../lib/assert.kaze"
+use "./../../lib/fs.kaze"
+needs log, memory
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_true(t, "write src", write_file("plan37_arc.txt", "hello archive"))
+    t = assert_true(t, "tar create", tar_create("plan37.tar", "plan37_arc.txt", "plan37_arc.txt"))
+    t = assert_true(t, "tar list", len(tar_list("plan37.tar")) >= 1)
+    t = assert_true(t, "tar extract", tar_extract("plan37.tar", "plan37_arc.txt", "plan37_arc_out.txt", 1024))
+    t = assert_eq(t, "tar bytes", read_file("plan37_arc_out.txt"), "hello archive")
+    t = assert_true(t, "zip create", zip_create("plan37.zip", "plan37_arc.txt", "plan37_arc.txt"))
+    t = assert_true(t, "zip extract", zip_extract("plan37.zip", "plan37_arc.txt", "plan37_zip_out.txt", 1024))
+    t = assert_eq(t, "zip bytes", read_file("plan37_zip_out.txt"), "hello archive")
+    let limited = 0
+    try:
+        let ignored = tar_extract("plan37.tar", "plan37_arc.txt", "plan37_arc_lim.txt", 1)
+        t = assert_true(t, "limit should fail", ignored)
+    otherwise:
+        limited = 1
+    t = assert_eq_num(t, "limit refused", limited, 1)
+    return tally_done(t, "archive")

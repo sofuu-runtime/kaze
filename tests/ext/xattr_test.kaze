@@ -1,0 +1,14 @@
+use "./../../ext/xattr/xattr.kaze"
+use "./../../lib/fs.kaze"
+use "./../../lib/assert.kaze"
+needs log, memory
+
+action main() -> num:
+    let t = tally_new()
+    let path = "/tmp/kaze_xattr_test.txt"
+    t = assert_true(t, "write", write_file(path, "x"))
+    t = assert_true(t, "set", xattr_set(path, "user.kaze", "ok"))
+    t = assert_eq(t, "get", xattr_get(path, "user.kaze"), "ok")
+    t = assert_true(t, "list", len(xattr_list(path)) >= 1)
+    t = assert_true(t, "cleanup", remove_file(path))
+    return tally_done(t, "xattr")

@@ -1,0 +1,13 @@
+use "./../../lib/xml.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let doc = xml_parse("<root id=\"1\">hi</root>")
+    t = assert_true(t, "ok", (doc).ok)
+    t = assert_eq(t, "text", xml_text(doc), "hi")
+    t = assert_eq(t, "attr", xml_attr(doc, "id"), "1")
+    let bad = xml_parse("<root>")
+    t = assert_false(t, "unclosed", (bad).ok)
+    return tally_done(t, "xml")

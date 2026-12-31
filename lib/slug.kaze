@@ -1,0 +1,27 @@
+# lib/slug.kaze -- ASCII slug. Separators collapse to one hyphen.
+
+use "./ascii.kaze"
+
+action slugify(t: text) -> text:
+    let lower = ascii_to_lower(t)
+    let out = ""
+    let dash = 0
+    let i = 0
+    while i < len(lower) bounded 100000:
+        let c = ((lower)[i] otherwise "")
+        if ascii_is_alnum(c):
+            out += c
+            dash = 0
+        else:
+            if (len(out) > 0) and (dash == 0):
+                out += "-"
+                dash = 1
+        i += 1
+    if (len(out) > 0) and (((out)[(len(out) - 1)] otherwise "") == "-"):
+        let trimmed = ""
+        i = 0
+        while i < (len(out) - 1) bounded 100000:
+            trimmed += ((out)[i] otherwise "")
+            i += 1
+        return trimmed
+    return out

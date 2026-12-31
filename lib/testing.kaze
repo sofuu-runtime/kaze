@@ -1,0 +1,18 @@
+# lib/testing.kaze -- fixtures on top of assert and fs.
+
+use "./assert.kaze"
+use "./fs.kaze"
+
+needs log, memory
+
+action testing_temp_dir(name: text) -> text:
+    let root = temp_dir()
+    let path = ((root + "/") + name)
+    if mkdir_p(path) == false:
+        return ""
+    return path
+
+action testing_golden(path: text, want: text) -> bool:
+    if exists(path) == false:
+        return write_file(path, want)
+    return read_file(path) == want

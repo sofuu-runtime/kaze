@@ -1,0 +1,14 @@
+use "./../../lib/counter.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let c = counter_new()
+    c = counter_add(c, "a", 1)
+    c = counter_add(c, "a", 2)
+    c = counter_add(c, "b", 4)
+    t = assert_eq_num(t, "a", counter_get(c, "a"), 3)
+    t = assert_eq_num(t, "b", counter_get(c, "b"), 4)
+    t = assert_eq_num(t, "miss", counter_get(c, "z"), 0)
+    return tally_done(t, "counter")

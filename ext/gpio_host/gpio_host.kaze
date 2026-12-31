@@ -1,0 +1,2 @@
+# ext/gpio_host/gpio_host.kaze -- Plan 37 wrapper. C owns gpio_*.
+needs regs

@@ -1,0 +1,21 @@
+use "./../../ext/signal/signal.kaze"
+use "./../../lib/assert.kaze"
+needs log, proc
+
+action main() -> num:
+    let t = tally_new()
+    let usr1 = sig_usr1()
+    let h = sig_watch(usr1)
+    t = assert_true(t, "watch", h > 0)
+    t = assert_false(t, "idle", sig_pending(h))
+    t = assert_true(t, "raise", sig_raise(usr1))
+    t = assert_true(t, "pending", sig_pending(h))
+    t = assert_true(t, "close", sig_close(h))
+    let denied = 0
+    try:
+        let ignored = sig_watch(9)
+        t = assert_true(t, "kill should fail", ignored > 0)
+    otherwise:
+        denied = 1
+    t = assert_eq_num(t, "kill refused", denied, 1)
+    return tally_done(t, "signal")

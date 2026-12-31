@@ -1,0 +1,11 @@
+use "./../../lib/markdown.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq(t, "h1", md_to_html("# Hi"), "<h1>Hi</h1>\n")
+    t = assert_eq(t, "p", md_to_html("a <b>"), "<p>a &lt;b&gt;</p>\n")
+    t = assert_eq(t, "code", md_to_html("`x`"), "<p><code>x</code></p>\n")
+    t = assert_eq(t, "link", md_to_html("[k](u)"), "<p><a href=\"u\">k</a></p>\n")
+    return tally_done(t, "markdown")

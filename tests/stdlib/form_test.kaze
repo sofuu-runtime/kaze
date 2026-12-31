@@ -1,0 +1,9 @@
+use "./../../lib/form.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq(t, "get", form_get("a=1&b=two+words", "b"), "two words")
+    t = assert_eq(t, "enc", form_encode(["a", "1", "b", "x y"]), "a=1&b=x%20y")
+    return tally_done(t, "form")

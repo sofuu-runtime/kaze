@@ -1,0 +1,2 @@
+# ext/websocket/websocket.kaze -- Plan 37 wrapper. C owns ws_*.
+needs net

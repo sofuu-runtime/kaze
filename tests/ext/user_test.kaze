@@ -1,0 +1,11 @@
+use "./../../ext/user/user.kaze"
+use "./../../lib/assert.kaze"
+needs log, memory
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_true(t, "uid", user_uid() >= 0)
+    t = assert_true(t, "gid", user_gid() >= 0)
+    t = assert_true(t, "name", len(user_name()) > 0)
+    t = assert_true(t, "home", len(user_home()) > 0)
+    return tally_done(t, "user")

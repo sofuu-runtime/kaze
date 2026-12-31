@@ -1,0 +1,12 @@
+use "./../../ext/osinfo/osinfo.kaze"
+use "./../../lib/assert.kaze"
+needs log, memory
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_true(t, "uname", len(osinfo_uname()) > 0)
+    t = assert_true(t, "arch", len(osinfo_arch()) > 0)
+    t = assert_true(t, "host", len(osinfo_hostname()) > 0)
+    t = assert_true(t, "cpus", osinfo_cpus() >= 1)
+    t = assert_true(t, "mem", osinfo_mem_bytes() > 0)
+    return tally_done(t, "osinfo")

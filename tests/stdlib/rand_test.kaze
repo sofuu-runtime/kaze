@@ -1,0 +1,13 @@
+use "./../../lib/rand.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let b = rand_bytes(8)
+    t = assert_eq_num(t, "bytes", len(b), 8)
+    let n = rand_int(3, 3)
+    t = assert_eq_num(t, "int", n, 3)
+    let s = rand_shuffle([1, 2, 3])
+    t = assert_eq_num(t, "shuffle len", len(s), 3)
+    return tally_done(t, "rand")

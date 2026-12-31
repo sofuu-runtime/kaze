@@ -1,0 +1,95 @@
+# lib/sort.kaze -- stable insertion sort, binary search, unique, reverse.
+
+action sort_nums(xs: list) -> list:
+    let out = []
+    let i = 0
+    while i < len(xs) bounded 100000:
+        let key = ((xs)[i] otherwise 0)
+        let placed = 0
+        let next = []
+        let k = 0
+        while k < len(out) bounded 100000:
+            let v = ((out)[k] otherwise 0)
+            if (placed == 0) and (key < v):
+                list_push(next, key)
+                placed = 1
+            list_push(next, v)
+            k += 1
+        if placed == 0:
+            list_push(next, key)
+        out = next
+        i += 1
+    return out
+
+action sort_texts(xs: list) -> list:
+    let out = []
+    let i = 0
+    while i < len(xs) bounded 100000:
+        let key = ((xs)[i] otherwise "")
+        let placed = 0
+        let next = []
+        let k = 0
+        while k < len(out) bounded 100000:
+            let v = ((out)[k] otherwise "")
+            if (placed == 0) and (key < v):
+                list_push(next, key)
+                placed = 1
+            list_push(next, v)
+            k += 1
+        if placed == 0:
+            list_push(next, key)
+        out = next
+        i += 1
+    return out
+
+action binary_search_num(xs: list, want: num) -> num:
+    let lo = 0
+    let hi = (len(xs) - 1)
+    while lo <= hi bounded 64:
+        let mid = ((lo + hi) >> 1)
+        let v = ((xs)[mid] otherwise 0)
+        if v == want:
+            return mid
+        if v < want:
+            lo = (mid + 1)
+        else:
+            hi = (mid - 1)
+    return (0 - 1)
+
+action binary_search_text(xs: list, want: text) -> num:
+    let lo = 0
+    let hi = (len(xs) - 1)
+    while lo <= hi bounded 64:
+        let mid = ((lo + hi) >> 1)
+        let v = ((xs)[mid] otherwise "")
+        if v == want:
+            return mid
+        if v < want:
+            lo = (mid + 1)
+        else:
+            hi = (mid - 1)
+    return (0 - 1)
+
+action unique_texts(xs: list) -> list:
+    let out = []
+    let i = 0
+    while i < len(xs) bounded 100000:
+        let v = ((xs)[i] otherwise "")
+        let seen = 0
+        let k = 0
+        while k < len(out) bounded 100000:
+            if ((out)[k] otherwise "") == v:
+                seen = 1
+            k += 1
+        if seen == 0:
+            list_push(out, v)
+        i += 1
+    return out
+
+action reverse_list(xs: list) -> list:
+    let out = []
+    let i = (len(xs) - 1)
+    while i >= 0 bounded 100000:
+        list_push(out, ((xs)[i] otherwise 0))
+        i = (i - 1)
+    return out

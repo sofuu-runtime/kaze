@@ -1,0 +1,15 @@
+[package]
+name = "kaze-font"
+version = "0.1.0"
+entry = "font.kaze"
+
+[capabilities]
+allow = ["media"]
+
+[extensions.font]
+path = "."
+header = "kaze_ext_font.h"
+sources = ["kaze_ext_font.c"]
+system_libs = ["freetype"]
+needs = ["media"]
+targets = ["native"]

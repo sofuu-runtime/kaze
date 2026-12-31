@@ -1,0 +1,32 @@
+# lib/hmac512.kaze -- HMAC-SHA-512 (RFC 2104).
+
+use "./sha512.kaze"
+
+action hmac512_pad(block: list, pad: num) -> list:
+    let out = []
+    let i = 0
+    while i < 128 bounded 128:
+        let b = 0
+        if i < len(block):
+            b = ((block)[i] otherwise 0)
+        list_push(out, (b ^ pad))
+        i += 1
+    return out
+
+action hmac512_key_block(key: text) -> list:
+    let bytes = sha512_text_bytes(key)
+    if len(bytes) > 128:
+        bytes = sha512_of_bytes(bytes)
+    return bytes
+
+action hmac_sha512(key: text, message: text) -> list:
+    let block = hmac512_key_block(key)
+    let inner = (hmac512_pad(block, 54) + sha512_text_bytes(message))
+    let digest = sha512_of_bytes(inner)
+    return sha512_of_bytes((hmac512_pad(block, 92) + digest))
+
+action hmac_sha512_hex(key: text, message: text) -> text:
+    let out = ""
+    for b in hmac_sha512(key, message):
+        out += sha512_hex_byte(b)
+    return out

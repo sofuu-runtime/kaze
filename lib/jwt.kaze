@@ -1,0 +1,81 @@
+# lib/jwt.kaze -- HS256 JWT sign/verify. Fail closed on any other alg.
+
+use "./hmac.kaze"
+use "./base64.kaze"
+use "./json.kaze"
+use "./hkdf.kaze"
+
+action jwt_sign_hs256(payload: text, key: text) -> text:
+    let header = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}"
+    let h = base64_url_encode(header)
+    let p = base64_url_encode(payload)
+    let signing = ((h + ".") + p)
+    let mac = hmac_sha256(key, signing)
+    let sig = base64_url_encode_bytes(mac)
+    return ((signing + ".") + sig)
+
+action jwt_payload(token: text) -> text:
+    let parts = jwt_split(token)
+    if len(parts) != 3:
+        return ""
+    let raw = base64_url_decode(((parts)[1] otherwise ""))
+    if (raw).ok == false:
+        return ""
+    return jwt_bytes_text((raw).bytes)
+
+action jwt_verify_hs256(token: text, key: text) -> bool:
+    let parts = jwt_split(token)
+    if len(parts) != 3:
+        return false
+    let header_raw = base64_url_decode(((parts)[0] otherwise ""))
+    if (header_raw).ok == false:
+        return false
+    let header = jwt_bytes_text((header_raw).bytes)
+    let doc = json_parse(header)
+    if (doc).ok == false:
+        return false
+    let alg = json_get((doc).val, "alg")
+    if (alg).kind != "str":
+        return false
+    if (alg).str != "HS256":
+        return false
+    let signing = ((((parts)[0] otherwise "") + ".") + ((parts)[1] otherwise ""))
+    let mac = hmac_sha256(key, signing)
+    let want = base64_url_encode_bytes(mac)
+    return jwt_eq(want, ((parts)[2] otherwise ""))
+
+action jwt_split(token: text) -> list:
+    let out = []
+    let cur = ""
+    let i = 0
+    while i < len(token) bounded 8192:
+        let c = ((token)[i] otherwise "")
+        if c == ".":
+            list_push(out, cur)
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    list_push(out, cur)
+    return out
+
+action jwt_bytes_text(bytes: list) -> text:
+    let out = ""
+    let i = 0
+    while i < len(bytes) bounded 8192:
+        let b = ((bytes)[i] otherwise 0)
+        if b != 0:
+            out += character(b)
+        i += 1
+    return out
+
+action jwt_eq(a: text, b: text) -> bool:
+    if len(a) != len(b):
+        return false
+    let i = 0
+    let diff = 0
+    while i < len(a) bounded 8192:
+        if ((a)[i] otherwise "") != ((b)[i] otherwise ""):
+            diff = 1
+        i += 1
+    return diff == 0

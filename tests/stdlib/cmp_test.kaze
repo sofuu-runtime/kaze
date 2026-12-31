@@ -1,0 +1,12 @@
+use "./../../lib/cmp.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq_num(t, "num lt", cmp_num(1, 2), (0 - 1))
+    t = assert_eq_num(t, "num eq", cmp_num(2, 2), 0)
+    t = assert_eq_num(t, "num gt", cmp_num(3, 2), 1)
+    t = assert_eq_num(t, "text lt", cmp_text("a", "b"), (0 - 1))
+    t = assert_eq_num(t, "bool", cmp_bool(true, false), 1)
+    return tally_done(t, "cmp")

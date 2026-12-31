@@ -84,7 +84,7 @@ action csv_parse_row_at(t: text, start: num) -> CsvRow:
     return csv_fail_row("E_CSV_QUOTE", n)
 
 action csv_parse_row(t: text) -> list:
-    ensure len(result) >= 0
+    ensure len(result) <= 4096
     let row = csv_parse_row_at(t, 0)
     if (row).ok == false:
         return []

@@ -1,0 +1,11 @@
+use "./../../lib/robots.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let r = robots_parse("User-agent: *\nDisallow: /secret\nAllow: /secret/ok\n")
+    t = assert_true(t, "open", robots_allowed(r, "kaze", "/"))
+    t = assert_false(t, "secret", robots_allowed(r, "kaze", "/secret/x"))
+    t = assert_true(t, "allow later", robots_allowed(r, "kaze", "/secret/ok"))
+    return tally_done(t, "robots")

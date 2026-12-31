@@ -1,0 +1,2 @@
+# ext/unix_sock/unix_sock.kaze -- Plan 37 wrapper. C owns unix_*.
+needs net

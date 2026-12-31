@@ -1,0 +1,56 @@
+# lib/rss.kaze -- RSS channel title plus item titles and links. Bounded.
+
+use "./xml.kaze"
+
+record RssItem:
+    title: text
+    link: text
+
+record RssDoc:
+    ok: bool
+    title: text
+    items: list
+
+action rss_parse(src: text) -> RssDoc:
+    let bad = RssDoc(ok: false, title: "", items: [])
+    let doc = xml_parse(src)
+    if (doc).ok == false:
+        return bad
+    let root = (doc).root
+    let channel = rss_child(root, "channel")
+    if (channel).name == "":
+        if (root).name == "channel":
+            channel = root
+        else:
+            return bad
+    let title = rss_child_text(channel, "title")
+    let items = []
+    let i = 0
+    while (i < len((channel).children)) and (len(items) < 256) bounded 256:
+        let node = (((channel).children)[i] otherwise xml_empty())
+        if (node).name == "item":
+            list_push(items, RssItem(title: rss_child_text(node, "title"), link: rss_child_text(node, "link")))
+        i += 1
+    return RssDoc(ok: true, title: title, items: items)
+
+action rss_child(node: XmlNode, name: text) -> XmlNode:
+    let i = 0
+    while i < len((node).children) bounded 256:
+        let c = (((node).children)[i] otherwise xml_empty())
+        if (c).name == name:
+            return c
+        i += 1
+    return xml_empty()
+
+action rss_child_text(node: XmlNode, name: text) -> text:
+    return (rss_child(node, name)).text
+
+action rss_item_title(doc: RssDoc, i: num) -> text:
+    if (i < 0) or (i >= len((doc).items)):
+        return ""
+    return ((((doc).items)[i] otherwise RssItem(title: "", link: ""))).title
+
+action rss_item_link(doc: RssDoc, i: num) -> text:
+    if (i < 0) or (i >= len((doc).items)):
+        return ""
+    return ((((doc).items)[i] otherwise RssItem(title: "", link: ""))).link

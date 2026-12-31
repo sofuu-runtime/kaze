@@ -1,0 +1,14 @@
+use "./../../lib/color.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let c = color_parse_hex("#1a2B3c")
+    t = assert_true(t, "ok", (c).ok)
+    t = assert_eq_num(t, "r", (c).r, 26)
+    t = assert_eq_num(t, "g", (c).g, 43)
+    t = assert_eq_num(t, "b", (c).b, 60)
+    t = assert_eq(t, "fmt", color_format_hex(c), "#1a2b3c")
+    t = assert_false(t, "bad", (color_parse_hex("red")).ok)
+    return tally_done(t, "color")

@@ -1,0 +1,13 @@
+use "./../../lib/bag.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let b = bag_new()
+    b = bag_add(b, "x")
+    b = bag_add(b, "x")
+    b = bag_add(b, "y")
+    t = assert_eq_num(t, "x", bag_count(b, "x"), 2)
+    t = assert_eq_num(t, "y", bag_count(b, "y"), 1)
+    return tally_done(t, "bag")

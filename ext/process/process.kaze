@@ -1,0 +1,2 @@
+# ext/process/process.kaze -- Plan 37 wrapper. C owns proc_*.
+needs proc

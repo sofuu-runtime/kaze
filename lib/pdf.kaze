@@ -1,0 +1,54 @@
+# lib/pdf.kaze -- extract text from uncompressed PDF streams.
+# Encrypted files and compressed streams fail closed.
+
+use "./text.kaze"
+
+record PdfDoc:
+    ok: bool
+    code: text
+    text: text
+
+action pdf_extract_text(src: text) -> PdfDoc:
+    if len(src) > 8000000:
+        return PdfDoc(ok: false, code: "E_PDF_LIMIT", text: "")
+    if text_starts_with(src, "%PDF-") == 0:
+        return PdfDoc(ok: false, code: "E_PDF_MAGIC", text: "")
+    if text_contains(src, "/Encrypt") == 1:
+        return PdfDoc(ok: false, code: "E_PDF_ENCRYPT", text: "")
+    if text_contains(src, "/FlateDecode") == 1:
+        return PdfDoc(ok: false, code: "E_PDF_COMPRESSED", text: "")
+    let out = ""
+    let i = 0
+    while i < len(src) bounded 1000000:
+        if pdf_starts(src, i, "BT") == 1:
+            i += 2
+            let going = 1
+            while (i < len(src)) and (going == 1) bounded 100000:
+                if pdf_starts(src, i, "ET") == 1:
+                    going = 0
+                    i += 2
+                elif ((src)[i] otherwise "") == "(":
+                    i += 1
+                    while (i < len(src)) and (((src)[i] otherwise "") != ")") bounded 100000:
+                        if ((src)[i] otherwise "") == "\\":
+                            i += 1
+                        out += ((src)[i] otherwise "")
+                        i += 1
+                    if ((src)[i] otherwise "") == ")":
+                        i += 1
+                    out += " "
+                else:
+                    i += 1
+        else:
+            i += 1
+    return PdfDoc(ok: true, code: "", text: text_trim(out))
+
+action pdf_starts(s: text, i: num, tok: text) -> num:
+    if (i + len(tok)) > len(s):
+        return 0
+    let k = 0
+    while k < len(tok) bounded 16:
+        if ((s)[(i + k)] otherwise "") != ((tok)[k] otherwise ""):
+            return 0
+        k += 1
+    return 1

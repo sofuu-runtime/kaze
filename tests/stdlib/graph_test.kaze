@@ -1,0 +1,15 @@
+use "./../../lib/graph.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let g = graph_new(4)
+    g = graph_add_edge(g, 0, 1)
+    g = graph_add_edge(g, 1, 2)
+    t = assert_true(t, "edge", graph_has_edge(g, 0, 1))
+    t = assert_false(t, "no edge", graph_has_edge(g, 0, 2))
+    let order = graph_bfs(g, 0)
+    t = assert_eq_num(t, "bfs", len(order), 3)
+    t = assert_eq_num(t, "start", ((order)[0] otherwise 0), 0)
+    return tally_done(t, "graph")

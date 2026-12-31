@@ -86,3 +86,76 @@ action time_format_iso8601(timestamp) -> text:
     let minute = time_idiv((secs - (hour * 3600)), 60)
     let second = (secs - (hour * 3600) - (minute * 60))
     return (time_pad4(year) + "-" + time_pad2(month) + "-" + time_pad2(day) + "T" + time_pad2(hour) + ":" + time_pad2(minute) + ":" + time_pad2(second) + "Z")
+
+action time_parse_duration(s: text) -> num:
+    recursion bounded 4
+    if s == "":
+        return (0 - 1)
+    if ((s)[0] otherwise "") == "P":
+        return time_parse_iso_duration(s)
+    let n = 0
+    let acc = 0
+    let i = 0
+    let digits = 0
+    while i < len(s) bounded 64:
+        let c = ((s)[i] otherwise "")
+        if (c >= "0") and (c <= "9"):
+            acc = ((acc * 10) + (code(c) - 48))
+            digits += 1
+        elif (c == "h") or (c == "H"):
+            if digits == 0:
+                return (0 - 1)
+            n = (n + (acc * 3600))
+            acc = 0
+            digits = 0
+        elif (c == "m") or (c == "M"):
+            if digits == 0:
+                return (0 - 1)
+            n = (n + (acc * 60))
+            acc = 0
+            digits = 0
+        elif (c == "s") or (c == "S"):
+            if digits == 0:
+                return (0 - 1)
+            n = (n + acc)
+            acc = 0
+            digits = 0
+        else:
+            return (0 - 1)
+        i += 1
+    if digits != 0:
+        return (0 - 1)
+    return n
+
+action time_parse_iso_duration(s: text) -> num:
+    recursion bounded 4
+    if text_len_local(s) < 3:
+        return (0 - 1)
+    if ((s)[1] otherwise "") != "T":
+        return (0 - 1)
+    let rest = ""
+    let i = 2
+    while i < len(s) bounded 64:
+        rest += ((s)[i] otherwise "")
+        i += 1
+    return time_parse_duration(rest)
+
+action text_len_local(s: text) -> num:
+    return len(s)
+
+action time_format_duration(secs: num) -> text:
+    let n = secs
+    if n < 0:
+        n = 0
+    let h = time_idiv(n, 3600)
+    let rem = (n - (h * 3600))
+    let m = time_idiv(rem, 60)
+    let s = (rem - (m * 60))
+    let out = ""
+    if h > 0:
+        out = ((out + h) + "h")
+    if m > 0:
+        out = ((out + m) + "m")
+    if (s > 0) or (out == ""):
+        out = ((out + s) + "s")
+    return out

@@ -1,0 +1,74 @@
+# lib/wsframe.kaze -- RFC 6455 frame codec. Size cap 65535.
+
+record WsFrame:
+    ok: bool
+    opcode: num
+    payload: list
+    err: text
+
+action wsframe_encode(opcode: num, payload: list, mask: bool) -> list:
+    if len(payload) > 65535:
+        return []
+    let out = []
+    list_push(out, (128 | (opcode & 15)))
+    let n = len(payload)
+    if n < 126:
+        if mask:
+            list_push(out, (128 | n))
+        else:
+            list_push(out, n)
+    else:
+        if mask:
+            list_push(out, (128 | 126))
+        else:
+            list_push(out, 126)
+        list_push(out, ((n >> 8) & 255))
+        list_push(out, (n & 255))
+    let key = [1, 2, 3, 4]
+    if mask:
+        let i = 0
+        while i < 4 bounded 4:
+            list_push(out, ((key)[i] otherwise 0))
+            i += 1
+    let i = 0
+    while i < n bounded 65536:
+        let b = ((payload)[i] otherwise 0)
+        if mask:
+            b = (b ^ ((key)[((i % 4) otherwise 0)] otherwise 0))
+        list_push(out, b)
+        i += 1
+    return out
+
+action wsframe_decode(frame: list) -> WsFrame:
+    if len(frame) < 2:
+        return WsFrame(ok: false, opcode: 0, payload: [], err: "E_WS_SHORT")
+    let opcode = (((frame)[0] otherwise 0) & 15)
+    let masked = ((((frame)[1] otherwise 0) & 128) != 0)
+    let n = (((frame)[1] otherwise 0) & 127)
+    let i = 2
+    if n == 126:
+        if len(frame) < 4:
+            return WsFrame(ok: false, opcode: 0, payload: [], err: "E_WS_SHORT")
+        n = ((((frame)[2] otherwise 0) * 256) + ((frame)[3] otherwise 0))
+        i = 4
+    elif n == 127:
+        return WsFrame(ok: false, opcode: 0, payload: [], err: "E_WS_LIMIT")
+    if n > 65535:
+        return WsFrame(ok: false, opcode: 0, payload: [], err: "E_WS_LIMIT")
+    let key = [0, 0, 0, 0]
+    if masked:
+        if (i + 4) > len(frame):
+            return WsFrame(ok: false, opcode: 0, payload: [], err: "E_WS_SHORT")
+        key = [((frame)[i] otherwise 0), ((frame)[(i + 1)] otherwise 0), ((frame)[(i + 2)] otherwise 0), ((frame)[(i + 3)] otherwise 0)]
+        i += 4
+    if (i + n) > len(frame):
+        return WsFrame(ok: false, opcode: 0, payload: [], err: "E_WS_SHORT")
+    let payload = []
+    let k = 0
+    while k < n bounded 65536:
+        let b = ((frame)[(i + k)] otherwise 0)
+        if masked:
+            b = (b ^ ((key)[((k % 4) otherwise 0)] otherwise 0))
+        list_push(payload, b)
+        k += 1
+    return WsFrame(ok: true, opcode: opcode, payload: payload, err: "")

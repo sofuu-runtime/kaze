@@ -1,0 +1,14 @@
+use "./../../lib/ascii.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_true(t, "digit", ascii_is_digit("7"))
+    t = assert_false(t, "not digit", ascii_is_digit("a"))
+    t = assert_true(t, "alpha", ascii_is_alpha("Q"))
+    t = assert_true(t, "alnum", ascii_is_alnum("3"))
+    t = assert_true(t, "space", ascii_is_space(" "))
+    t = assert_eq(t, "upper", ascii_to_upper("Kaze-1"), "KAZE-1")
+    t = assert_eq(t, "lower", ascii_to_lower("Kaze-1"), "kaze-1")
+    return tally_done(t, "ascii")

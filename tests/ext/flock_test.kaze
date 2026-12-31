@@ -1,0 +1,10 @@
+use "./../../ext/flock/flock.kaze"
+use "./../../lib/assert.kaze"
+needs log, memory
+
+action main() -> num:
+    let t = tally_new()
+    let h = flock_lock("/tmp/kaze_flock_test.lock")
+    t = assert_true(t, "lock", h > 0)
+    t = assert_true(t, "unlock", flock_unlock(h))
+    return tally_done(t, "flock")

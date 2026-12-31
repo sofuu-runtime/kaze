@@ -1,0 +1,12 @@
+use "./../../lib/yaml.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let doc = yaml_parse("name: kaze\ncount: 2\nflag: true\n")
+    t = assert_true(t, "ok", (doc).ok)
+    t = assert_eq(t, "name", yaml_get_str(doc, "name", ""), "kaze")
+    t = assert_eq_num(t, "count", yaml_get_num(doc, "count", 0), 2)
+    t = assert_true(t, "flag", yaml_get_bool(doc, "flag", false))
+    return tally_done(t, "yaml")

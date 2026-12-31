@@ -1,0 +1,2 @@
+# ext/rlimit/rlimit.kaze -- Plan 38 wrapper. C owns rlimit_*.
+needs memory

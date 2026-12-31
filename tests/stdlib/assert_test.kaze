@@ -1,0 +1,14 @@
+use "./../../lib/assert.kaze"
+# tests/stdlib/assert_test.kaze -- tally helpers.
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_true(t, "true holds", true)
+    t = assert_false(t, "false holds", false)
+    t = assert_eq(t, "text eq", "a", "a")
+    t = assert_eq_num(t, "num eq", 3, 3)
+    t = assert_near(t, "near", 1.0, 1.0000001, 0.001)
+    t = assert_eq_num(t, "five checks so far", (t).checks, 5)
+    t = assert_eq_num(t, "zero failures", (t).failures, 0)
+    return tally_done(t, "assert")

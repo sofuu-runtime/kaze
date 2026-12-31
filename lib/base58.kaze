@@ -1,0 +1,101 @@
+# lib/base58.kaze -- Bitcoin alphabet. Bounded input.
+
+action base58_alphabet() -> text:
+    return "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+action base58_val(c: text) -> num:
+    let a = base58_alphabet()
+    let i = 0
+    while i < 58 bounded 58:
+        if ((a)[i] otherwise "") == c:
+            return i
+        i += 1
+    return (0 - 1)
+
+action base58_idiv(a: num, b: num) -> num:
+    if b <= 0:
+        return 0
+    let q = 0
+    let r = a
+    while r >= b bounded 1000000:
+        r = (r - b)
+        q += 1
+    return q
+
+action base58_encode(data: text) -> text:
+    let digits = [0]
+    let i = 0
+    while i < len(data) bounded 4096:
+        let carry = code(((data)[i] otherwise ""))
+        let j = 0
+        while j < len(digits) bounded 4096:
+            let v = ((((digits)[j] otherwise 0) * 256) + carry)
+            digits = base58_set(digits, j, ((v % 58) otherwise 0))
+            carry = base58_idiv(v, 58)
+            j += 1
+        while carry > 0 bounded 64:
+            list_push(digits, ((carry % 58) otherwise 0))
+            carry = base58_idiv(carry, 58)
+        i += 1
+    let out = ""
+    i = 0
+    while i < len(data) bounded 4096:
+        if code(((data)[i] otherwise "")) != 0:
+            i = len(data)
+        else:
+            out += "1"
+            i += 1
+    let a = base58_alphabet()
+    i = (len(digits) - 1)
+    while i >= 0 bounded 4096:
+        out += ((a)[((digits)[i] otherwise 0)] otherwise "1")
+        i = (i - 1)
+    if (len(data) == 0):
+        return ""
+    return out
+
+action base58_set(xs: list, i: num, v: num) -> list:
+    let out = []
+    let k = 0
+    while k < len(xs) bounded 4096:
+        if k == i:
+            list_push(out, v)
+        else:
+            list_push(out, ((xs)[k] otherwise 0))
+        k += 1
+    return out
+
+action base58_decode(src: text) -> text:
+    let bytes = [0]
+    let i = 0
+    while i < len(src) bounded 4096:
+        let v = base58_val(((src)[i] otherwise ""))
+        if v < 0:
+            return ""
+        let carry = v
+        let j = 0
+        while j < len(bytes) bounded 4096:
+            let n = ((((bytes)[j] otherwise 0) * 58) + carry)
+            bytes = base58_set(bytes, j, ((n % 256) otherwise 0))
+            carry = (n >> 8)
+            j += 1
+        while carry > 0 bounded 64:
+            list_push(bytes, ((carry % 256) otherwise 0))
+            carry = (carry >> 8)
+        i += 1
+    let out = ""
+    i = 0
+    while i < len(src) bounded 4096:
+        if ((src)[i] otherwise "") != "1":
+            i = len(src)
+        else:
+            i += 1
+    i = (len(bytes) - 1)
+    while i >= 0 bounded 4096:
+        let b = ((bytes)[i] otherwise 0)
+        if b != 0:
+            out += character(b)
+        i = (i - 1)
+    if len(src) == 0:
+        return ""
+    return out

@@ -23,6 +23,9 @@ action main() -> num:
     let utc = time_utc_now()
     failures = check("UTC clock is after 2024", (utc > 1704067200), failures)
     failures = check("UTC clock is before 2100", (utc < 4102444800), failures)
+    failures = check("parse 1h30m", (time_parse_duration("1h30m") == 5400), failures)
+    failures = check("parse PT1H30M", (time_parse_duration("PT1H30M") == 5400), failures)
+    failures = check("format 5400", (time_format_duration(5400) == "1h30m"), failures)
     if failures == 0:
-        log.info("OK time: 11 checks")
+        log.info("OK time: 14 checks")
     return failures

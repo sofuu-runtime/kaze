@@ -148,14 +148,32 @@ action f_add(a, b) -> list:
         i += 1
     return f_reduce(out)
 
-# a - b mod p. Every limb of p is at least every limb of a canonical b, so the
-# unsigned form a + p - b never goes negative.
+# a - b mod p. Canonical limbs can exceed the matching limb of p (p's low limb is
+# 65517), so a + p - b can go negative. Borrow form stays non-negative, then add p
+# once when the difference underflows.
 action f_sub(a, b) -> list:
     let out = []
+    let borrow = 0
     let i = 0
     while i < 16 bounded 20:
-        out += [(((a)[i] otherwise 0) + p_limb(i) - ((b)[i] otherwise 0))]
+        let v = (((a)[i] otherwise 0) - ((b)[i] otherwise 0) - borrow)
+        if v < 0:
+            v = (v + 65536)
+            borrow = 1
+        else:
+            borrow = 0
+        out += [v]
         i += 1
+    if borrow == 1:
+        let next = []
+        let carry = 0
+        i = 0
+        while i < 16 bounded 20:
+            let v = (((out)[i] otherwise 0) + p_limb(i) + carry)
+            next += [(v & 65535)]
+            carry = (v >> 16)
+            i += 1
+        out = next
     return f_reduce(out)
 
 # Schoolbook product. Coefficient m of the product is the sum over i+j = m, computed

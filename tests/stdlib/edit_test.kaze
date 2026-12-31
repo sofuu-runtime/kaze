@@ -1,0 +1,10 @@
+use "./../../lib/edit.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq_num(t, "kitten", edit_distance("kitten", "sitting"), 3)
+    t = assert_eq_num(t, "same", edit_distance("kaze", "kaze"), 0)
+    t = assert_eq_num(t, "empty", edit_distance("", "ab"), 2)
+    return tally_done(t, "edit")

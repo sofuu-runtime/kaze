@@ -1,0 +1,27 @@
+# examples/plan38/lz4_roundtrip.kaze -- LZ4 compress/decompress.
+use "./../../ext/lz4/lz4.kaze"
+needs log
+
+action bytes_of(s: text) -> list:
+    let out = []
+    let i = 0
+    while i < len(s) bounded 100000:
+        list_push(out, byte_at(s, i))
+        i += 1
+    return out
+
+action text_of(bs: list) -> text:
+    let out = ""
+    let i = 0
+    while i < len(bs) bounded 100000:
+        out += character(((bs)[i] otherwise 0))
+        i += 1
+    return out
+
+action main() -> num:
+    if lz4_available() == false:
+        log.error("lz4 unavailable")
+        return 1
+    let packed = lz4_compress(bytes_of("plan38-lz4"))
+    log.info(text_of(lz4_decompress(packed, 1024)))
+    return 0

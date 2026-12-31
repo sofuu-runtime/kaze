@@ -1,0 +1,52 @@
+# lib/color.kaze -- #RRGGBB parse and format.
+
+record Color:
+    ok: bool
+    r: num
+    g: num
+    b: num
+
+action color_parse_hex(s: text) -> Color:
+    let bad = Color(ok: false, r: 0, g: 0, b: 0)
+    if len(s) != 7:
+        return bad
+    if ((s)[0] otherwise "") != "#":
+        return bad
+    let r = color_byte(s, 1)
+    let g = color_byte(s, 3)
+    let b = color_byte(s, 5)
+    if (r < 0) or (g < 0) or (b < 0):
+        return bad
+    return Color(ok: true, r: r, g: g, b: b)
+
+action color_byte(s: text, i: num) -> num:
+    let hi = color_nibble(((s)[i] otherwise ""))
+    let lo = color_nibble(((s)[(i + 1)] otherwise ""))
+    if (hi < 0) or (lo < 0):
+        return (0 - 1)
+    return ((hi * 16) + lo)
+
+action color_nibble(c: text) -> num:
+    let n = code(c)
+    if (n >= 48) and (n <= 57):
+        return (n - 48)
+    if (n >= 65) and (n <= 70):
+        return (n - 55)
+    if (n >= 97) and (n <= 102):
+        return (n - 87)
+    return (0 - 1)
+
+action color_format_hex(c: Color) -> text:
+    if (c).ok == false:
+        return ""
+    if ((c).r < 0) or ((c).r > 255) or ((c).g < 0) or ((c).g > 255) or ((c).b < 0) or ((c).b > 255):
+        return ""
+    return ((("#" + color_hex2((c).r)) + color_hex2((c).g)) + color_hex2((c).b))
+
+action color_hex2(n: num) -> text:
+    return (color_hex1((n >> 4)) + color_hex1(((n & 15) otherwise 0)))
+
+action color_hex1(n: num) -> text:
+    if n < 10:
+        return character((48 + n))
+    return character((87 + n))

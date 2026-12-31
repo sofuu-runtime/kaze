@@ -1,0 +1,13 @@
+use "./../../lib/decimal.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let a = decimal_parse("1.50", 2)
+    let b = decimal_parse("2.25", 2)
+    t = assert_true(t, "ok", (a).ok)
+    t = assert_eq(t, "fmt", decimal_format(a), "1.50")
+    t = assert_eq(t, "add", decimal_format(decimal_add(a, b)), "3.75")
+    t = assert_false(t, "bad", (decimal_parse("x", 2)).ok)
+    return tally_done(t, "decimal")

@@ -1,0 +1,10 @@
+use "./../../lib/slug.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq(t, "basic", slugify("Hello, Kaze!"), "hello-kaze")
+    t = assert_eq(t, "trim", slugify("  A  B  "), "a-b")
+    t = assert_eq(t, "empty", slugify("!!!"), "")
+    return tally_done(t, "slug")

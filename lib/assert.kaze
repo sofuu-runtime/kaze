@@ -20,26 +20,31 @@ action tally_pass(t: Tally) -> Tally:
     return Tally(failures: (t).failures, checks: ((t).checks + 1))
 
 action assert_true(t: Tally, label: text, ok: bool) -> Tally:
+    ensure (result).checks == ((t).checks + 1)
     if ok:
         return tally_pass(t)
     return tally_fail(t, label)
 
 action assert_false(t: Tally, label: text, ok: bool) -> Tally:
+    ensure (result).checks == ((t).checks + 1)
     if ok:
         return tally_fail(t, label)
     return tally_pass(t)
 
 action assert_eq(t: Tally, label: text, got: text, want: text) -> Tally:
+    ensure (result).checks == ((t).checks + 1)
     if got == want:
         return tally_pass(t)
     return tally_fail(t, label)
 
 action assert_eq_num(t: Tally, label: text, got: num, want: num) -> Tally:
+    ensure (result).checks == ((t).checks + 1)
     if got == want:
         return tally_pass(t)
     return tally_fail(t, label)
 
 action assert_near(t: Tally, label: text, got: num, want: num, eps: num) -> Tally:
+    ensure (result).checks == ((t).checks + 1)
     let d = (got - want)
     if d < 0:
         d = (0 - d)

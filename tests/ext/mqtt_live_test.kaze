@@ -1,0 +1,16 @@
+use "./../../ext/mqtt/mqtt.kaze"
+use "./../../lib/assert.kaze"
+use "./../../lib/env.kaze"
+use "./../../lib/text.kaze"
+needs log, net
+
+action main() -> num:
+    let t = tally_new()
+    let port = text_to_num(env_get("KAZE_MQTT_PORT", "0"))
+    t = assert_true(t, "live port is set", port > 1)
+    let h = mqtt_connect("127.0.0.1", port, "kaze39", 2000)
+    t = assert_true(t, "connect", h > 0)
+    t = assert_true(t, "publish", mqtt_publish(h, "kaze/plan39", "hello"))
+    t = assert_true(t, "ping", mqtt_ping(h))
+    t = assert_true(t, "close", mqtt_close(h))
+    return tally_done(t, "mqtt_live")

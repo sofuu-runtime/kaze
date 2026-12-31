@@ -1,0 +1,14 @@
+use "./../../lib/rss.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let src = "<rss><channel><title>Kaze</title><item><title>One</title><link>http://a</link></item></channel></rss>"
+    let doc = rss_parse(src)
+    t = assert_true(t, "ok", (doc).ok)
+    t = assert_eq(t, "title", (doc).title, "Kaze")
+    t = assert_eq(t, "item", rss_item_title(doc, 0), "One")
+    t = assert_eq(t, "link", rss_item_link(doc, 0), "http://a")
+    t = assert_false(t, "bad", (rss_parse("<rss>")).ok)
+    return tally_done(t, "rss")

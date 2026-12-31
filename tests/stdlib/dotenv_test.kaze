@@ -1,0 +1,11 @@
+use "./../../lib/dotenv.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let p = dotenv_parse("A=1\n# c\nB=\"two\"\n")
+    t = assert_eq(t, "a", dotenv_get(p, "A", ""), "1")
+    t = assert_eq(t, "b", dotenv_get(p, "B", ""), "two")
+    t = assert_eq(t, "miss", dotenv_get(p, "Z", "x"), "x")
+    return tally_done(t, "dotenv")

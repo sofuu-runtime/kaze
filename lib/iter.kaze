@@ -1,0 +1,67 @@
+# lib/iter.kaze -- bounded list combinators.
+
+action iter_take(xs: list, n: num) -> list:
+    let out = []
+    let i = 0
+    let lim = n
+    if lim < 0:
+        lim = 0
+    while (i < len(xs)) and (i < lim) bounded 100000:
+        list_push(out, ((xs)[i] otherwise 0))
+        i += 1
+    return out
+
+action iter_drop(xs: list, n: num) -> list:
+    let out = []
+    let i = n
+    if i < 0:
+        i = 0
+    while i < len(xs) bounded 100000:
+        list_push(out, ((xs)[i] otherwise 0))
+        i += 1
+    return out
+
+action iter_enumerate(xs: list) -> list:
+    let out = []
+    let i = 0
+    while i < len(xs) bounded 100000:
+        list_push(out, [i, ((xs)[i] otherwise 0)])
+        i += 1
+    return out
+
+action iter_zip(a: list, b: list) -> list:
+    let out = []
+    let n = len(a)
+    if len(b) < n:
+        n = len(b)
+    let i = 0
+    while i < n bounded 100000:
+        list_push(out, [((a)[i] otherwise 0), ((b)[i] otherwise 0)])
+        i += 1
+    return out
+
+action iter_fold_num(xs: list, start: num) -> num:
+    let acc = start
+    let i = 0
+    while i < len(xs) bounded 100000:
+        acc = (acc + ((xs)[i] otherwise 0))
+        i += 1
+    return acc
+
+action iter_filter_positive(xs: list) -> list:
+    let out = []
+    let i = 0
+    while i < len(xs) bounded 100000:
+        let v = ((xs)[i] otherwise 0)
+        if v > 0:
+            list_push(out, v)
+        i += 1
+    return out
+
+action iter_map_double(xs: list) -> list:
+    let out = []
+    let i = 0
+    while i < len(xs) bounded 100000:
+        list_push(out, (((xs)[i] otherwise 0) * 2))
+        i += 1
+    return out

@@ -1,0 +1,11 @@
+use "./../../lib/ini.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let doc = ini_parse("name=kaze\n[pkg]\nver=1\n")
+    t = assert_true(t, "ok", (doc).ok)
+    t = assert_eq(t, "name", ini_get(doc, "name", ""), "kaze")
+    t = assert_eq(t, "ver", ini_get(doc, "pkg.ver", ""), "1")
+    return tally_done(t, "ini")

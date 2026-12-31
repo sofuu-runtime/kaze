@@ -1,0 +1,65 @@
+# lib/ascii.kaze -- ASCII classify and case. No locale.
+
+action ascii_is_digit(c: text) -> bool:
+    if len(c) != 1:
+        return false
+    let n = code(c)
+    return (n >= 48) and (n <= 57)
+
+action ascii_is_upper(c: text) -> bool:
+    if len(c) != 1:
+        return false
+    let n = code(c)
+    return (n >= 65) and (n <= 90)
+
+action ascii_is_lower(c: text) -> bool:
+    if len(c) != 1:
+        return false
+    let n = code(c)
+    return (n >= 97) and (n <= 122)
+
+action ascii_is_alpha(c: text) -> bool:
+    return ascii_is_upper(c) or ascii_is_lower(c)
+
+action ascii_is_alnum(c: text) -> bool:
+    return ascii_is_alpha(c) or ascii_is_digit(c)
+
+action ascii_is_space(c: text) -> bool:
+    if len(c) != 1:
+        return false
+    let n = code(c)
+    if n == 32:
+        return true
+    if n == 9:
+        return true
+    if n == 10:
+        return true
+    if n == 13:
+        return true
+    return false
+
+action ascii_to_upper(t: text) -> text:
+    let out = ""
+    let i = 0
+    while i < len(t) bounded 1000000:
+        let c = ((t)[i] otherwise "")
+        let n = code(c)
+        if (n >= 97) and (n <= 122):
+            out += character((n - 32))
+        else:
+            out += c
+        i += 1
+    return out
+
+action ascii_to_lower(t: text) -> text:
+    let out = ""
+    let i = 0
+    while i < len(t) bounded 1000000:
+        let c = ((t)[i] otherwise "")
+        let n = code(c)
+        if (n >= 65) and (n <= 90):
+            out += character((n + 32))
+        else:
+            out += c
+        i += 1
+    return out

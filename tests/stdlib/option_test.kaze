@@ -1,0 +1,21 @@
+use "./../../lib/option.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_true(t, "some", option_is_some(option_some("a")))
+    t = assert_false(t, "none", option_is_some(option_none()))
+    t = assert_eq(t, "unwrap", option_unwrap_or(option_none(), "x"), "x")
+    t = assert_eq(t, "value", option_unwrap_or(option_some("a"), "x"), "a")
+    match option_some("a"):
+        Some(v):
+            t = assert_eq(t, "match some", v, "a")
+        None:
+            t = assert_true(t, "match some should not none", false)
+    match option_none():
+        Some(v):
+            t = assert_true(t, "match none should not some", false)
+        None:
+            t = assert_true(t, "match none", true)
+    return tally_done(t, "option")

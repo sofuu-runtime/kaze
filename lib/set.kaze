@@ -1,0 +1,59 @@
+# lib/set.kaze -- deterministic text sets over a list.
+# Insertion order is preserved. Membership is a linear scan, which is enough
+# for the small sets a Kaze program typically keeps.
+
+action set_new() -> list:
+    ensure len(result) == 0
+    return []
+
+action set_has(xs: list, key: text) -> bool:
+    let i = 0
+    while i < len(xs) bounded 100000:
+        if ((xs)[i] otherwise "") == key:
+            return true
+        i += 1
+    return false
+
+action set_add(xs: list, key: text) -> list:
+    if set_has(xs, key):
+        return xs
+    list_push(xs, key)
+    return xs
+
+action set_delete(xs: list, key: text) -> list:
+    let out = []
+    let i = 0
+    while i < len(xs) bounded 100000:
+        let v = ((xs)[i] otherwise "")
+        if v != key:
+            list_push(out, v)
+        i += 1
+    return out
+
+action set_size(xs: list) -> num:
+    return len(xs)
+
+action set_items(xs: list) -> list:
+    return xs
+
+action set_union(a: list, b: list) -> list:
+    let out = []
+    let i = 0
+    while i < len(a) bounded 100000:
+        out = set_add(out, ((a)[i] otherwise ""))
+        i += 1
+    i = 0
+    while i < len(b) bounded 100000:
+        out = set_add(out, ((b)[i] otherwise ""))
+        i += 1
+    return out
+
+action set_intersect(a: list, b: list) -> list:
+    let out = []
+    let i = 0
+    while i < len(a) bounded 100000:
+        let v = ((a)[i] otherwise "")
+        if set_has(b, v):
+            out = set_add(out, v)
+        i += 1
+    return out

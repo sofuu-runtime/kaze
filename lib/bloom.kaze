@@ -1,0 +1,24 @@
+# lib/bloom.kaze -- fixed bit count, FNV double hash.
+
+use "./fnv.kaze"
+use "./bitset.kaze"
+
+action bloom_new(bits: num) -> list:
+    return bitset_new(bits)
+
+action bloom_add(b: list, key: text) -> list:
+    let n = len(b)
+    if n == 0:
+        return b
+    let h1 = ((fnv1a32(key) % n) otherwise 0)
+    let h2 = ((fnv1a32((key + "#")) % n) otherwise 0)
+    let out = bitset_set(b, h1, true)
+    return bitset_set(out, h2, true)
+
+action bloom_has(b: list, key: text) -> bool:
+    let n = len(b)
+    if n == 0:
+        return false
+    let h1 = ((fnv1a32(key) % n) otherwise 0)
+    let h2 = ((fnv1a32((key + "#")) % n) otherwise 0)
+    return bitset_get(b, h1) and bitset_get(b, h2)

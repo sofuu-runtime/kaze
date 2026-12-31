@@ -1,0 +1,9 @@
+use "./../../lib/md5.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq(t, "abc", md5_hex("abc"), "900150983cd24fb0d6963f7d28e17f72")
+    t = assert_eq(t, "empty", md5_hex(""), "d41d8cd98f00b204e9800998ecf8427e")
+    return tally_done(t, "md5")

@@ -1,0 +1,13 @@
+# examples/plan37/compress_http.kaze -- gzip a payload, then serve it locally.
+use "./../../ext/compress/compress.kaze"
+use "./../../ext/http_server/http_server.kaze"
+needs log, net
+
+action main() -> num:
+    let packed = gzip_compress("plan37", 6)
+    let h = http_serve_bind("127.0.0.1", 0)
+    log.info(http_serve_roundtrip(h, "/health"))
+    http_serve_close(h)
+    if len(packed) == 0:
+        return 1
+    return 0

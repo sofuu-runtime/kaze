@@ -170,7 +170,7 @@ action cap_name_known(w):
     # policy can meaningfully inspect one call at a time; the declaration is the gate.
     if w == "regs":
         return 1
-    if (w == "drone") or (w == "rover") or (w == "sensor") or (w == "device") or (w == "memory") or (w == "policy") or (w == "log") or (w == "alert") or (w == "ai") or (w == "tool") or (w == "swarm"):
+    if (w == "drone") or (w == "rover") or (w == "sensor") or (w == "device") or (w == "memory") or (w == "policy") or (w == "log") or (w == "alert") or (w == "ai") or (w == "tool") or (w == "swarm") or (w == "storage") or (w == "media") or (w == "net") or (w == "proc") or (w == "fs"):
         return 1
     if (w == "tools") or (w == "agent") or (w == "model") or (w == "llm"):
         return 1
@@ -370,6 +370,14 @@ action memory_builtin(name):
         return 1
     if (name == "file_exists") or (name == "file_size") or (name == "dir_ensure") or (name == "file_error"):
         return 1
+    if (name == "file_list") or (name == "file_stat_kind") or (name == "file_mtime") or (name == "file_remove"):
+        return 1
+    if (name == "file_rename") or (name == "file_copy") or (name == "file_cwd") or (name == "file_chdir") or (name == "file_temp_dir"):
+        return 1
+    if (name == "file_mode") or (name == "file_chmod") or (name == "file_symlink") or (name == "file_readlink") or (name == "file_temp") or (name == "file_rmdir"):
+        return 1
+    if (name == "stdin_read_line") or (name == "stderr_write") or (name == "stdio_is_tty"):
+        return 1
     # Plan 23 raw categorical CSV preparation and streaming.
     if (name == "dataset_csv_named_open") or (name == "dataset_csv_set_scaler"):
         return 1
@@ -379,6 +387,65 @@ action memory_builtin(name):
     if plan24_builtin(name) == 1:
         return 1
     return 0
+
+# Plan 36 opt-in extension builtins. Capability is checked in check_expr.
+action ext_builtin(name):
+    if (name == "echo_ping") or (name == "echo_fail") or (name == "echo_shutdowns"):
+        return 1
+    if starts_with(name, "sqlite_"):
+        return 1
+    if starts_with(name, "gzip_") or starts_with(name, "deflate_") or starts_with(name, "zstd_"):
+        return 1
+    if starts_with(name, "media_"):
+        return 1
+    if starts_with(name, "ffmpeg_"):
+        return 1
+    if starts_with(name, "kv_") or starts_with(name, "tar_") or starts_with(name, "zip_") or starts_with(name, "watch_"):
+        return 1
+    if starts_with(name, "tls_") or starts_with(name, "http_serve_") or starts_with(name, "ws_") or starts_with(name, "dns_") or starts_with(name, "unix_"):
+        return 1
+    if starts_with(name, "proc_") or starts_with(name, "sig_") or starts_with(name, "term_"):
+        return 1
+    if (name == "user_uid") or (name == "user_gid") or (name == "user_name") or (name == "user_home"):
+        return 1
+    if name == "crypto_eq":
+        return 0
+    if starts_with(name, "crypto_") or starts_with(name, "cert_") or starts_with(name, "serial_") or starts_with(name, "gpio_") or starts_with(name, "font_"):
+        return 1
+    if starts_with(name, "tcp_") or starts_with(name, "udp_") or starts_with(name, "osinfo_") or starts_with(name, "flock_"):
+        return 1
+    if starts_with(name, "rlimit_") or starts_with(name, "syslog_") or starts_with(name, "netiface_") or starts_with(name, "disk_"):
+        return 1
+    if starts_with(name, "pty_") or starts_with(name, "xattr_") or starts_with(name, "lz4_") or starts_with(name, "brotli_"):
+        return 1
+    if starts_with(name, "lzma_") or starts_with(name, "bzip2_") or starts_with(name, "tiff_") or starts_with(name, "mqtt_") or starts_with(name, "redis_"):
+        return 1
+    return 0
+
+action ext_cap(name):
+    if starts_with(name, "sqlite_") or starts_with(name, "kv_"):
+        return "storage"
+    if starts_with(name, "media_") or starts_with(name, "ffmpeg_") or starts_with(name, "font_"):
+        return "media"
+    if starts_with(name, "tls_") or starts_with(name, "http_serve_") or starts_with(name, "ws_") or starts_with(name, "dns_") or starts_with(name, "unix_"):
+        return "net"
+    if starts_with(name, "tcp_") or starts_with(name, "udp_") or starts_with(name, "netiface_") or starts_with(name, "mqtt_") or starts_with(name, "redis_"):
+        return "net"
+    if starts_with(name, "proc_") or starts_with(name, "sig_"):
+        return "proc"
+    if starts_with(name, "tar_") or starts_with(name, "zip_") or starts_with(name, "watch_") or starts_with(name, "term_") or starts_with(name, "serial_") or starts_with(name, "cert_"):
+        return "memory"
+    if starts_with(name, "osinfo_") or starts_with(name, "flock_") or starts_with(name, "rlimit_") or starts_with(name, "syslog_"):
+        return "memory"
+    if starts_with(name, "disk_") or starts_with(name, "pty_") or starts_with(name, "xattr_"):
+        return "memory"
+    if starts_with(name, "tiff_"):
+        return "media"
+    if (name == "user_uid") or (name == "user_gid") or (name == "user_name") or (name == "user_home"):
+        return "memory"
+    if starts_with(name, "gpio_"):
+        return "regs"
+    return ""
 
 action pure_builtin(name):
     if mmio_builtin(name) == 1:
@@ -390,7 +457,7 @@ action pure_builtin(name):
     # vector_set costs O(n*n) allocations and does not fit the arena.
     if (name == "list_shuffle") or (name == "list_clear") or (name == "list_push"):
         return 1
-    if (name == "clock_monotonic_ns") or (name == "clock_utc_seconds"):
+    if (name == "clock_monotonic_ns") or (name == "clock_utc_seconds") or (name == "os_random_bytes"):
         return 1
     if (name == "sin") or (name == "cos") or (name == "tan") or (name == "sqrt") or (name == "atan2"):
         return 1
@@ -537,6 +604,14 @@ action pure_builtin(name):
         return 1
     if (name == "file_exists") or (name == "file_size") or (name == "dir_ensure") or (name == "file_error"):
         return 1
+    if (name == "file_list") or (name == "file_stat_kind") or (name == "file_mtime") or (name == "file_remove"):
+        return 1
+    if (name == "file_rename") or (name == "file_copy") or (name == "file_cwd") or (name == "file_chdir") or (name == "file_temp_dir"):
+        return 1
+    if (name == "file_mode") or (name == "file_chmod") or (name == "file_symlink") or (name == "file_readlink") or (name == "file_temp") or (name == "file_rmdir"):
+        return 1
+    if (name == "stdin_read_line") or (name == "stderr_write") or (name == "stdio_is_tty"):
+        return 1
     if (name == "dataset_csv_named_open") or (name == "dataset_csv_set_scaler"):
         return 1
     if (name == "dataset_prepare_csv") or (name == "csv_prepare_error"):
@@ -548,6 +623,8 @@ action pure_builtin(name):
     if (name == "save_safetensors") or (name == "load_safetensors") or (name == "safetensors_error"):
         return 1
     if (name == "save_gguf") or (name == "gguf_save_error"):
+        return 1
+    if ext_builtin(name) == 1:
         return 1
     # Phase-arena boundaries: a compiler pass lowers one routine, renders it and
     # releases the scratch before the next one starts. Pure in the language sense:
@@ -829,15 +906,34 @@ action program_needs_family(prog: AstNode, family: text) -> num:
             return 1
     return 0
 
+action tree_has_ml_builtin(n: AstNode) -> num:
+    recursion bounded 256
+    if (n).kind == "CALL":
+        let name = (n).name
+        if (starts_with(name, "tensor_") == 1) or (starts_with(name, "tape_") == 1):
+            return 1
+        if (starts_with(name, "param_") == 1) or (starts_with(name, "opt_") == 1):
+            return 1
+        if (starts_with(name, "grad_") == 1) or (starts_with(name, "dataset_") == 1):
+            return 1
+        if (name == "tensor") or (name == "zeros") or (name == "matmul") or (name == "matmul_t"):
+            return 1
+        if (name == "model_load") or (name == "model_infer") or (name == "model_free"):
+            return 1
+        if (name == "model_open") or (name == "model_forward") or (name == "model_close"):
+            return 1
+        if (name == "argmax") or (name == "softmax") or (name == "gelu") or (name == "silu"):
+            return 1
+        if (starts_with(name, "gguf_") == 1) or (name == "save_gguf") or (name == "load_safetensors"):
+            return 1
+    for c in (n).children:
+        if tree_has_ml_builtin(c) == 1:
+            return 1
+    return 0
+
 action bytecode_feasibility(prog: AstNode) -> text:
     if program_uses_leaf(prog, "http") == 1:
         return "std/http has no bytecode-VM host; use --backend=c99"
-    if program_uses_leaf(prog, "bin") == 1:
-        return "std/bin has no bytecode-VM host; use --backend=c99"
-    if program_uses_leaf(prog, "bit") == 1:
-        return "std/bit has no bytecode-VM host; use --backend=c99"
-    if program_uses_leaf(prog, "ioq") == 1:
-        return "std/ioq has no bytecode-VM host; use --backend=c99"
     if program_needs_family(prog, "regs") == 1:
         return "needs: regs has no bytecode-VM host; use --backend=c99"
     if program_needs_family(prog, "swarm") == 1:
@@ -854,17 +950,6 @@ action feasibility_error(prog: AstNode, backend: text, target: text) -> text:
             return "std/ioq needs pthreads, which wasm32 has no host for; build for the native target"
         if program_uses_leaf(prog, "http") == 1:
             return "std/http needs libcurl, which wasm32 has no host for; build for the native target"
-    if backend == "native":
-        if tree_has_kind(prog, "TRY") == 1:
-            return "try/otherwise has no native lowering yet; use --backend=c99"
-        if (tree_has_call_prefix(prog, "model_") == 1) or (tree_has_call_prefix(prog, "tensor_") == 1):
-            return "model_/tensor_ calls run only on the C99 host; use --backend=c99"
-        if program_uses_leaf(prog, "bin") == 1:
-            return "std/bin is a C99 runtime surface; use --backend=c99"
-        if program_uses_leaf(prog, "bit") == 1:
-            return "std/bit is a C99 runtime surface; use --backend=c99"
-        if program_uses_leaf(prog, "ioq") == 1:
-            return "std/ioq is a C99 runtime surface; use --backend=c99"
     if backend == "bytecode":
         if tree_has_bitwise(prog) == 1:
             return "bitwise operators have no bytecode-VM opcode; use --backend=c99"
@@ -1192,30 +1277,201 @@ action is_bare_fallback(e: AstNode) -> num:
             return 1
     return 0
 
-# Untrusted external inputs for the opt-in --strict-taint pass.
+# Untrusted external inputs for taint tracking (Plan 34 S3).
 action is_taint_source(name: text) -> num:
-    if (name == "http_fetch") or (name == "env_text") or (name == "env_num") or (name == "cli_text"):
+    if (name == "http_fetch") or (name == "env_text") or (name == "env_num") or (name == "cli_text") or (name == "stdin_read"):
         return 1
-    if (name == "swarm.wait") or (name == "memory.recall"):
+    if (name == "file_read") or (name == "bin_read_handle") or (name == "bin_pread_handle"):
+        return 1
+    if (name == "swarm.wait") or (name == "swarm.last") or (name == "memory.recall"):
+        return 1
+    if starts_with(name, "dataset_") == 1:
         return 1
     if has_dot(name) == 1:
         let head = head_words(name)
-        if (head == "http") or (head == "memory"):
+        if (head == "http") or (head == "memory") or (head == "ai") or (head == "model") or (head == "llm"):
             return 1
     return 0
 
-# Safety-critical sinks for the opt-in --strict-taint pass.
+# Sink kind classification for sink-specific validated<Sink, T> checking (Plan 34 S3).
+action taint_sink_kind(name: text) -> text:
+    if has_dot(name) == 1:
+        let head = head_words(name)
+        if (head == "drone") or (head == "rover") or (head == "device"):
+            return "Effector"
+        if head == "http":
+            return "Url"
+        if head == "fs":
+            return "Path"
+        if (head == "tool") and ((tail_words(name) == "call") or (tail_words(name) == "run")):
+            return "Cmd"
+        if (head == "policy") and (tail_words(name) == "set"):
+            return "Policy"
+    if (name == "file_read") or (name == "file_write") or (name == "file_append") or (name == "file_exists") or (name == "file_size") or (name == "dir_ensure") or (name == "bin_open_fd"):
+        return "Path"
+    if name == "http_fetch":
+        return "Url"
+    if mmio_builtin(name) == 1:
+        return "Effector"
+    if starts_with(name, "sqlite_exec") == 1:
+        return "Cmd"
+    return ""
+
+# Safety-critical sinks for taint tracking.
 action is_taint_sink(name: text) -> num:
-    if has_dot(name) == 1:
-        let head = head_words(name)
-        if (head == "drone") or (head == "device"):
-            return 1
-    if (name == "file_read") or (name == "file_write") or (name == "file_append") or (name == "file_exists") or (name == "file_size") or (name == "dir_ensure"):
+    if taint_sink_kind(name) != "":
         return 1
     return 0
 
-# Does this expression carry untrusted data? A filter call is the validation
-# barrier and clears taint; anything derived from a tainted value stays tainted.
+# Check whether an expression carries a `validated<Sink, T>` proof matching `want_sink`.
+action expr_validated_for(e: AstNode, want_sink: text, facts: list, items: list) -> num:
+    if (e).kind == "IDENT":
+        if list_has(facts, ("validated:" + want_sink + ":" + (e).name)) == 1:
+            return 1
+        if list_has(facts, ("validated:*:" + (e).name)) == 1:
+            return 1
+        return 0
+    if (e).kind == "CALL":
+        let callee = routine_named(items, (e).name)
+        if (callee).kind == "FILTER":
+            return 1
+        if (callee).kind != "NONE":
+            if starts_with((callee).val_str, ("validated<" + want_sink + ",")) == 1:
+                return 1
+    return 0
+
+# Does this routine return a tainted value either directly or by propagating a param (interprocedural)?
+action routine_propagates_taint(r: AstNode, items: list, depth: num) -> num:
+    recursion bounded 16
+    if ((r).kind == "NONE") or ((r).kind == "FILTER"):
+        return 0
+    if starts_with((r).val_str, "tainted<") == 1:
+        return 1
+    if depth >= 4:
+        return 0
+    let body = child_at(r, 2)
+    let calls = calls_in_stmts((body).children, [])
+    for cn in calls:
+        if is_taint_source(cn) == 1:
+            return 1
+    return 0
+
+# Plan 33 R1–R4 reliability helpers.
+action scalar_kind_of(e: AstNode, facts: list) -> text:
+    let k = (e).kind
+    if k == "IDENT":
+        if list_has(facts, ("ty_i64:" + (e).name)) == 1:
+            return "i64"
+        if list_has(facts, ("ty_f64:" + (e).name)) == 1:
+            return "f64"
+        if list_has(facts, ("ty_finite:" + (e).name)) == 1:
+            return "f64"
+        return ""
+    if k == "CALL":
+        let nm = (e).name
+        if (nm == "to_f64") or (nm == "f64_nan") or (nm == "f64_inf"):
+            return "f64"
+        if (nm == "floor_i64") or (nm == "round_i64") or (nm == "trunc_i64") or (nm == "i64_max") or (nm == "i64_min"):
+            return "i64"
+        if starts_with(nm, "i64_") or (nm == "add_wrap") or (nm == "sub_wrap") or (nm == "mul_wrap") or (nm == "add_sat") or (nm == "sub_sat") or (nm == "mul_sat"):
+            return "i64"
+    return ""
+
+action is_nonfinite_expr(e: AstNode) -> num:
+    if (e).kind == "CALL":
+        if ((e).name == "f64_nan") or ((e).name == "f64_inf"):
+            return 1
+    return 0
+
+action is_vacuous_contract(e: AstNode) -> num:
+    let k = (e).kind
+    if k == "BOOL":
+        if (e).val_str == "true":
+            return 1
+    if k == "BIN":
+        let op = (e).name
+        let l = child_at(e, 0)
+        let r = child_at(e, 1)
+        if (op == "==") or (op == "<=") or (op == ">="):
+            if ((l).kind == "IDENT") and ((r).kind == "IDENT") and ((l).name == (r).name):
+                return 1
+            if ((l).kind == "NUM") and ((r).kind == "NUM") and ((l).val_str == (r).val_str):
+                return 1
+        if (op == ">=") and ((l).kind == "LEN") and ((r).kind == "NUM") and (text_to_num((r).val_str) == 0):
+            return 1
+    return 0
+
+# K-EXP-3: All 5 kaze-boundary-v1 effect classes (Plan 32).
+action cap_effect_class(name: text) -> text:
+    if (name == "file_write") or (name == "file_append") or (name == "file_remove") or (name == "file_rename") or (name == "http_fetch"):
+        return "Irreversible"
+    if (starts_with(name, "mmio_write") == 1) or (starts_with(name, "sqlite_exec") == 1):
+        return "Irreversible"
+    if (name == "drone.arm") or (name == "drone.takeoff") or (name == "drone.land") or (name == "drone.rtl") or (name == "drone.stop") or (name == "drone.goto"):
+        return "Irreversible"
+    if (name == "device.set_relay") or (name == "device.pulse") or (name == "device.set_duty"):
+        return "Irreversible"
+    if (name == "tool.call") or (name == "tool.run") or (name == "alert.send"):
+        return "Irreversible"
+    if (name == "memory.save") or (name == "dir_ensure") or (name == "swarm.send") or (name == "swarm.announce"):
+        return "NonIdempotentWrite"
+    if (starts_with(name, "log.") == 1) or (name == "policy.set"):
+        return "IdempotentWrite"
+    if (name == "file_read") or (name == "file_exists") or (name == "file_size") or (name == "file_list") or (name == "memory.recall") or (starts_with(name, "sensor.") == 1) or (starts_with(name, "mmio_read") == 1) or (name == "device.read_gpio"):
+        return "ReadOnly"
+    return "Pure"
+
+action is_irreversible_op(name: text) -> num:
+    if cap_effect_class(name) == "Irreversible":
+        return 1
+    return 0
+
+action is_option_result_check(e: AstNode) -> num:
+    if (e).kind == "CALL":
+        let nm = (e).name
+        if (nm == "is_ok") or (nm == "is_err") or (nm == "is_some") or (nm == "is_none"):
+            return 1
+    return 0
+
+# Secret tracking helpers (Plan 34 S4).
+action secret_of_expr(e: AstNode, facts: list) -> num:
+    recursion bounded 128
+    let k = (e).kind
+    if (k == "NUM") or (k == "STR") or (k == "BOOL") or (k == "NONE") or (k == "HOLE"):
+        return 0
+    if k == "IDENT":
+        return list_has(facts, ("secret:" + (e).name))
+    if k == "CALL":
+        if (e).name == "declassify_for_wire":
+            return 0
+        if ((e).name == "ct_eq") or ((e).name == "ct_select"):
+            return 0
+        for c in (e).children:
+            if (c).kind == "NAMED_ARG":
+                if secret_of_expr(child_at(c, 0), facts) == 1:
+                    return 1
+            elif secret_of_expr(c, facts) == 1:
+                return 1
+        return 0
+    for c in (e).children:
+        if secret_of_expr(c, facts) == 1:
+            return 1
+    return 0
+
+action is_secret_leak_sink(name: text) -> num:
+    if (name == "print") or (name == "text_format") or (name == "float_text"):
+        return 1
+    if has_dot(name) == 1:
+        let h = head_words(name)
+        if (h == "log") or (h == "alert"):
+            return 1
+    let nl = len(name)
+    if (nl > 8) and (slice(name, (nl - 8), nl) == "_to_json"):
+        return 1
+    return 0
+
+# Does this expression carry untrusted data? A filter or matching validator clears taint;
+# interprocedural calls, records, lists, and operators propagate taint conservatively.
 action taint_of_expr(e: AstNode, facts: list, items: list) -> num:
     recursion bounded 200
     let k = (e).kind
@@ -1375,6 +1631,13 @@ action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
             elif open == 0:
                 out += [diag("E_KAZE_UNKNOWN_NAME", (e).line, ("'" + fn_name + "' is not a routine in this file"))]
         return out
+    if ext_builtin(name) == 1:
+        let cap = ext_cap(name)
+        if (cap != "") and (list_has(needs, cap) == 0):
+            out += [diag("E_CAP_UNDECLARED", (e).line, ("'" + name + "' requires capability; declare 'needs: " + cap + "' at the top of the program"))]
+        if starts_with(name, "ffmpeg_") and (list_has(needs, "memory") == 0) and (list_has(needs, "fs") == 0):
+            out += [diag("E_CAP_UNDECLARED", (e).line, ("'" + name + "' reads media files; declare 'needs: memory' or 'needs: fs' at the top of the program"))]
+        return out
     if memory_builtin(name) == 1:
         # Plan 23 builtins have fixed arity. Checking here (not only in the
         # shape-inference pass, which is not on every call's path) keeps a
@@ -1392,9 +1655,18 @@ action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
         elif (name == "file_write") or (name == "file_append"):
             if len((e).children) != 2:
                 out += [diag("E_KAZE_ARITY", (e).line, (name + " takes 2 arguments: path, data"))]
-        elif (name == "file_exists") or (name == "dir_ensure"):
+        elif (name == "file_exists") or (name == "dir_ensure") or (name == "file_list") or (name == "file_stat_kind") or (name == "file_mtime") or (name == "file_remove") or (name == "file_chdir") or (name == "file_mode") or (name == "file_readlink") or (name == "file_temp") or (name == "file_rmdir"):
             if len((e).children) != 1:
                 out += [diag("E_KAZE_ARITY", (e).line, (name + " takes 1 argument: path"))]
+        elif (name == "file_rename") or (name == "file_copy") or (name == "file_chmod") or (name == "file_symlink"):
+            if len((e).children) != 2:
+                out += [diag("E_KAZE_ARITY", (e).line, (name + " takes 2 arguments"))]
+        elif (name == "file_cwd") or (name == "file_temp_dir") or (name == "stdin_read_line") or (name == "stdio_is_tty"):
+            if len((e).children) != 0:
+                out += [diag("E_KAZE_ARITY", (e).line, (name + " takes no arguments"))]
+        elif name == "stderr_write":
+            if len((e).children) != 1:
+                out += [diag("E_KAZE_ARITY", (e).line, "stderr_write takes 1 argument: text")]
         elif name == "file_size":
             if len((e).children) != 1:
                 out += [diag("E_KAZE_ARITY", (e).line, "file_size takes 1 argument: path")]
@@ -1431,8 +1703,31 @@ action check_call(e: AstNode, names, facts, items, needs, open, diags, guarded):
         return out
     if open == 1:
         return out
-    out += [diag("E_KAZE_UNKNOWN_NAME", (e).line, ("'" + name + "' is not a routine in this file"))]
+    let hint = stdlib_hint(name)
+    if hint != "":
+        out += [diag("E_KAZE_UNKNOWN_NAME", (e).line, ("'" + name + "' is not a routine in this file; " + hint))]
+    else:
+        out += [diag("E_KAZE_UNKNOWN_NAME", (e).line, ("'" + name + "' is not a routine in this file"))]
     return out
+
+action stdlib_hint(name):
+    if starts_with(name, "json_") or starts_with(name, "jsonl_"):
+        return "import std/json or std/jsonl"
+    if starts_with(name, "csv_"):
+        return "import std/csv"
+    if starts_with(name, "toml_"):
+        return "import std/toml"
+    if starts_with(name, "uuid_"):
+        return "import std/uuid"
+    if starts_with(name, "set_") or starts_with(name, "queue_") or starts_with(name, "deque_"):
+        return "import std/set, std/queue, or std/deque"
+    if starts_with(name, "hkdf_") or starts_with(name, "pbkdf2_") or (name == "crypto_eq"):
+        return "import std/hkdf or std/pbkdf2"
+    if starts_with(name, "list_") or starts_with(name, "walk") or (name == "read_file") or (name == "write_file"):
+        return "import std/fs"
+    if starts_with(name, "semver_") or starts_with(name, "glob_") or starts_with(name, "mime_"):
+        return "import std/semver, std/glob, or std/mime"
+    return ""
 
 # ── statements ─────────────────────────────────────────────────────────
 
@@ -3184,6 +3479,16 @@ action infer_call(e: AstNode, env: list, binds: list, items: list, diags: list) 
         if len((e).children) != 0:
             return [["text"], binds, (diags + [diag("E_KAZE_ARITY", (e).line, "file_error takes no arguments")])]
         return [["text"], binds, diags]
+    if name == "file_list":
+        if len((e).children) != 1:
+            return [["list"], binds, (diags + [diag("E_KAZE_ARITY", (e).line, "file_list takes 1 argument: path")])]
+        return [["list"], binds, diags]
+    if (name == "file_stat_kind") or (name == "file_cwd") or (name == "file_temp_dir") or (name == "stdin_read_line") or (name == "file_readlink") or (name == "file_temp"):
+        return [["text"], binds, diags]
+    if (name == "file_mtime") or (name == "file_mode"):
+        return [["num"], binds, diags]
+    if (name == "file_remove") or (name == "file_rename") or (name == "file_copy") or (name == "file_chdir") or (name == "stderr_write") or (name == "stdio_is_tty") or (name == "file_chmod") or (name == "file_symlink") or (name == "file_rmdir"):
+        return [["bool"], binds, diags]
     if name == "csv_prepare_error":
         if len((e).children) != 0:
             return [["text"], binds, (diags + [diag("E_KAZE_ARITY", (e).line, "csv_prepare_error takes no arguments")])]

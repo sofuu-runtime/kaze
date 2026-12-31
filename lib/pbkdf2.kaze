@@ -1,0 +1,52 @@
+# lib/pbkdf2.kaze -- PBKDF2-HMAC-SHA-256 (RFC 8018). Iteration cap 100000.
+
+use "./hmac.kaze"
+
+action pbkdf2_hmac_sha256(password: list, salt: list, iterations: num, length: num) -> list:
+    let iters = iterations
+    if iters < 1:
+        iters = 1
+    if iters > 100000:
+        iters = 100000
+    let n = length
+    if n < 0:
+        n = 0
+    if n > 1024:
+        n = 1024
+    let out = []
+    let block = 1
+    while len(out) < n bounded 32:
+        let u = hmac_sha256_bytes(password, pbkdf2_block_salt(salt, block))
+        let t = u
+        let i = 1
+        while i < iters bounded 100000:
+            u = hmac_sha256_bytes(password, u)
+            t = pbkdf2_xor(t, u)
+            i += 1
+        let k = 0
+        while (k < len(t)) and (len(out) < n) bounded 32:
+            list_push(out, ((t)[k] otherwise 0))
+            k += 1
+        block += 1
+    return out
+
+action pbkdf2_block_salt(salt: list, block: num) -> list:
+    let out = []
+    let i = 0
+    while i < len(salt) bounded 100000:
+        list_push(out, ((salt)[i] otherwise 0))
+        i += 1
+    let b = block
+    list_push(out, ((b / 16777216) otherwise 0) & 255)
+    list_push(out, ((b / 65536) otherwise 0) & 255)
+    list_push(out, ((b / 256) otherwise 0) & 255)
+    list_push(out, (b & 255))
+    return out
+
+action pbkdf2_xor(a: list, b: list) -> list:
+    let out = []
+    let i = 0
+    while i < len(a) bounded 32:
+        list_push(out, (((a)[i] otherwise 0) ^ ((b)[i] otherwise 0)))
+        i += 1
+    return out

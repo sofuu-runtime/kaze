@@ -1,0 +1,11 @@
+use "./../../lib/stats.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_near(t, "mean", stats_mean([1, 2, 3]), 2, 0.0001)
+    t = assert_true(t, "var", stats_variance([1, 2, 3]) > 0)
+    t = assert_eq_num(t, "p0", stats_percentile([1, 2, 3, 4], 0), 1)
+    t = assert_eq_num(t, "hist", len(stats_histogram([1, 2, 3], 3)), 3)
+    return tally_done(t, "stats")

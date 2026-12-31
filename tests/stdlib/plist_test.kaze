@@ -1,0 +1,13 @@
+use "./../../lib/plist.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let src = "<plist><dict><key>name</key><string>kaze</string><key>n</key><integer>9</integer></dict></plist>"
+    let doc = plist_parse(src)
+    t = assert_true(t, "ok", (doc).ok)
+    t = assert_eq(t, "name", plist_get(doc, "name", ""), "kaze")
+    t = assert_eq_num(t, "n", plist_get_int(doc, "n", 0), 9)
+    t = assert_false(t, "bad", (plist_parse("<plist>")).ok)
+    return tally_done(t, "plist")

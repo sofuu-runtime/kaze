@@ -244,6 +244,11 @@ static const char *v_canon_family(v_text t)
     if (v_text_is(t, "ai")) return "ai";
     if (v_text_is(t, "tool")) return "tool";
     if (v_text_is(t, "swarm")) return "swarm";
+    if (v_text_is(t, "storage")) return "storage";
+    if (v_text_is(t, "media")) return "media";
+    if (v_text_is(t, "net")) return "net";
+    if (v_text_is(t, "proc")) return "proc";
+    if (v_text_is(t, "fs")) return "memory";
     if (v_text_is(t, "regs")) return "regs";
     if (v_text_is(t, "host")) return "host";
     if (v_text_is(t, "tools")) return "tool";
@@ -263,7 +268,8 @@ static int v_is_cap_family(v_text t)
         v_text_is(t, "device") || v_text_is(t, "memory") || v_text_is(t, "policy") ||
         v_text_is(t, "log") || v_text_is(t, "alert") || v_text_is(t, "ai") ||
         v_text_is(t, "tool") || v_text_is(t, "swarm") || v_text_is(t, "regs") ||
-        v_text_is(t, "host")) {
+        v_text_is(t, "storage") || v_text_is(t, "media") || v_text_is(t, "net") ||
+        v_text_is(t, "proc") || v_text_is(t, "host")) {
         return 1;
     }
     return 0;

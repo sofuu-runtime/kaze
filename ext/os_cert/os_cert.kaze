@@ -1,0 +1,2 @@
+# ext/os_cert/os_cert.kaze -- Plan 37 wrapper. C owns cert_*.
+needs memory

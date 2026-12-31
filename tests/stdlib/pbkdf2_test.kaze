@@ -1,0 +1,13 @@
+use "./../../lib/pbkdf2.kaze"
+use "./../../lib/bytes.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let pw = bytes_from_text("password")
+    let salt = bytes_from_text("salt")
+    let out = pbkdf2_hmac_sha256(pw, salt, 1, 32)
+    t = assert_eq_num(t, "len", len(out), 32)
+    t = assert_eq(t, "iter1", bytes_hex(out), "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b")
+    return tally_done(t, "pbkdf2")

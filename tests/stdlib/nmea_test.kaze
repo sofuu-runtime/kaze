@@ -1,0 +1,13 @@
+use "./../../lib/nmea.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let line = "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47"
+    t = assert_true(t, "sum", nmea_checksum_ok(line))
+    let fix = nmea_parse(line)
+    t = assert_true(t, "ok", (fix).ok)
+    t = assert_eq(t, "lat", (fix).lat, "4807.038")
+    t = assert_false(t, "bad", nmea_checksum_ok("$GPGGA,1*00"))
+    return tally_done(t, "nmea")

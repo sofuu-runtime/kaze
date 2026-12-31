@@ -1,0 +1,13 @@
+# ext/sqlite/sqlite.kaze -- Plan 36 E2 surface.
+# The C dispatcher owns sqlite_open / sqlite_prepare / sqlite_bind_* /
+# sqlite_query_all and the rest of the API. Importing this module records
+# the storage capability; callers still declare needs: storage.
+needs storage
+
+action sqlite_cosine(a: list, b: list) -> num:
+    return sqlite_cosine_blob(a, b)
+
+action sqlite_row_text(row: list, i: num, fallback: text) -> text:
+    if (i < 0) or (i >= len(row)):
+        return fallback
+    return ((row)[i] otherwise fallback)

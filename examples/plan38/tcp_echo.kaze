@@ -1,0 +1,16 @@
+# examples/plan38/tcp_echo.kaze -- loopback TCP echo.
+use "./../../ext/tcp/tcp.kaze"
+needs log, net
+
+action main() -> num:
+    let srv = tcp_listen("127.0.0.1", 0)
+    let port = tcp_port(srv)
+    let cli = tcp_connect("127.0.0.1", port, 2000)
+    let acc = tcp_accept(srv, 2000)
+    if tcp_send(cli, "echo") == false:
+        return 1
+    log.info(tcp_recv(acc, 2000))
+    tcp_close(cli)
+    tcp_close(acc)
+    tcp_close(srv)
+    return 0

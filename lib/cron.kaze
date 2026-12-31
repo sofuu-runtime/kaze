@@ -1,0 +1,185 @@
+# lib/cron.kaze -- five-field cron. No seconds. UTC via datetime.
+
+use "./datetime.kaze"
+use "./num.kaze"
+
+record Cron:
+    ok: bool
+    minute: text
+    hour: text
+    day: text
+    month: text
+    weekday: text
+
+action cron_parse(spec: text) -> Cron:
+    let bad = Cron(ok: false, minute: "", hour: "", day: "", month: "", weekday: "")
+    let fields = cron_split(spec)
+    if len(fields) != 5:
+        return bad
+    let minute = ((fields)[0] otherwise "")
+    let hour = ((fields)[1] otherwise "")
+    let day = ((fields)[2] otherwise "")
+    let month = ((fields)[3] otherwise "")
+    let weekday = ((fields)[4] otherwise "")
+    if (cron_field_ok(minute, 0, 59) == false) or (cron_field_ok(hour, 0, 23) == false):
+        return bad
+    if (cron_field_ok(day, 1, 31) == false) or (cron_field_ok(month, 1, 12) == false):
+        return bad
+    if cron_field_ok(weekday, 0, 7) == false:
+        return bad
+    return Cron(ok: true, minute: minute, hour: hour, day: day, month: month, weekday: weekday)
+
+action cron_split(spec: text) -> list:
+    let out = []
+    let cur = ""
+    let i = 0
+    while i <= len(spec) bounded 256:
+        let c = ""
+        if i < len(spec):
+            c = ((spec)[i] otherwise "")
+        if (i == len(spec)) or (c == " ") or (c == "\t"):
+            if len(cur) > 0:
+                list_push(out, cur)
+                cur = ""
+        else:
+            cur += c
+        i += 1
+    return out
+
+action cron_field_ok(field: text, lo: num, hi: num) -> bool:
+    if field == "*":
+        return true
+    if cron_starts(field, "*/"):
+        let step = num_parse_int(cron_slice(field, 2, len(field)), 0)
+        return step > 0
+    let parts = cron_commas(field)
+    let i = 0
+    while i < len(parts) bounded 64:
+        let p = ((parts)[i] otherwise "")
+        if cron_has_dash(p):
+            let ab = cron_dash(p)
+            let a = num_parse_int(((ab)[0] otherwise ""), (0 - 1))
+            let b = num_parse_int(((ab)[1] otherwise ""), (0 - 1))
+            if (a < lo) or (b > hi) or (a > b):
+                return false
+        else:
+            let n = num_parse_int(p, (0 - 1))
+            if (n < lo) or (n > hi):
+                return false
+        i += 1
+    return len(parts) > 0
+
+action cron_matches(spec: text, ts: num) -> bool:
+    let c = cron_parse(spec)
+    if (c).ok == false:
+        return false
+    let dt = dt_from_unix(ts)
+    let wd = cal_weekday_from_dt(dt)
+    if cron_hit((c).minute, (dt).minute, 0, 59) == false:
+        return false
+    if cron_hit((c).hour, (dt).hour, 0, 23) == false:
+        return false
+    if cron_hit((c).day, (dt).day, 1, 31) == false:
+        return false
+    if cron_hit((c).month, (dt).month, 1, 12) == false:
+        return false
+    if cron_hit_wd((c).weekday, wd) == false:
+        return false
+    return true
+
+action cal_weekday_from_dt(dt: Dt) -> num:
+    let days = dt_days_from_civil((dt).year, (dt).month, (dt).day)
+    let wd = (((days + 4) % 7) otherwise 0)
+    if wd < 0:
+        wd = (wd + 7)
+    return wd
+
+action cron_hit_wd(field: text, wd: num) -> bool:
+    if cron_hit(field, wd, 0, 7):
+        return true
+    if (wd == 0) and cron_hit(field, 7, 0, 7):
+        return true
+    return false
+
+action cron_hit(field: text, value: num, lo: num, hi: num) -> bool:
+    if field == "*":
+        return true
+    if cron_starts(field, "*/"):
+        let step = num_parse_int(cron_slice(field, 2, len(field)), 0)
+        if step <= 0:
+            return false
+        return ((value % step) otherwise 1) == 0
+    let parts = cron_commas(field)
+    let i = 0
+    while i < len(parts) bounded 64:
+        let p = ((parts)[i] otherwise "")
+        if cron_has_dash(p):
+            let ab = cron_dash(p)
+            let a = num_parse_int(((ab)[0] otherwise ""), (0 - 1))
+            let b = num_parse_int(((ab)[1] otherwise ""), (0 - 1))
+            if (value >= a) and (value <= b):
+                return true
+        else:
+            if num_parse_int(p, (0 - 1)) == value:
+                return true
+        i += 1
+    return false
+
+action cron_starts(t: text, tok: text) -> bool:
+    if len(t) < len(tok):
+        return false
+    let i = 0
+    while i < len(tok) bounded 8:
+        if ((t)[i] otherwise "") != ((tok)[i] otherwise ""):
+            return false
+        i += 1
+    return true
+
+action cron_slice(t: text, start: num, stop: num) -> text:
+    let out = ""
+    let i = start
+    while (i < stop) and (i < len(t)) bounded 64:
+        out += ((t)[i] otherwise "")
+        i += 1
+    return out
+
+action cron_commas(t: text) -> list:
+    let out = []
+    let cur = ""
+    let i = 0
+    while i <= len(t) bounded 64:
+        let c = ""
+        if i < len(t):
+            c = ((t)[i] otherwise "")
+        if (i == len(t)) or (c == ","):
+            if len(cur) > 0:
+                list_push(out, cur)
+                cur = ""
+        else:
+            cur += c
+        i += 1
+    return out
+
+action cron_has_dash(t: text) -> bool:
+    let i = 0
+    while i < len(t) bounded 16:
+        if ((t)[i] otherwise "") == "-":
+            return true
+        i += 1
+    return false
+
+action cron_dash(t: text) -> list:
+    let a = ""
+    let b = ""
+    let seen = 0
+    let i = 0
+    while i < len(t) bounded 16:
+        let c = ((t)[i] otherwise "")
+        if (c == "-") and (seen == 0):
+            seen = 1
+        elif seen == 0:
+            a += c
+        else:
+            b += c
+        i += 1
+    return [a, b]

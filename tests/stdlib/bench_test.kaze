@@ -1,0 +1,11 @@
+use "./../../lib/bench.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let b = bench_start(2)
+    let elapsed = bench_stop(b)
+    t = assert_true(t, "elapsed", elapsed >= 0)
+    t = assert_true(t, "report", len(bench_report("x", 10, 2)) > 0)
+    return tally_done(t, "bench")

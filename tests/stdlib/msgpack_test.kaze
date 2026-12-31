@@ -1,0 +1,15 @@
+use "./../../lib/msgpack.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let enc = msgpack_encode(mp_int(7))
+    let dec = msgpack_decode(enc)
+    t = assert_eq(t, "kind", (dec).kind, "int")
+    t = assert_eq_num(t, "val", (dec).num, 7)
+    let s = msgpack_decode(msgpack_encode(mp_str("hi")))
+    t = assert_eq(t, "str", (s).str, "hi")
+    let n = msgpack_decode(msgpack_encode(mp_nil()))
+    t = assert_eq(t, "nil", (n).kind, "nil")
+    return tally_done(t, "msgpack")

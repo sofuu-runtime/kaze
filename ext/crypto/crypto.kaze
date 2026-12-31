@@ -1,0 +1,2 @@
+# ext/crypto/crypto.kaze -- Plan 37 wrapper. C owns crypto_aead_* and crypto_sign.
+# crypto_eq stays in lib/hkdf.kaze and is not an extension builtin.

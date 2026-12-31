@@ -4,7 +4,7 @@ version = "0.1.0"
 entry = "main.kaze"
 
 [capabilities]
-allow = []
+allow = ["log"]
 
 [extensions.echo]
 path = "."
@@ -12,4 +12,4 @@ header = "kaze_ext_echo.h"
 sources = ["kaze_ext_echo.c"]
 system_libs = []
 needs = []
-targets = ["native"]
+targets = ["native", "wasm32"]

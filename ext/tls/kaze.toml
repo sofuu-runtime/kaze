@@ -1,0 +1,15 @@
+[package]
+name = "kaze-tls"
+version = "0.1.0"
+entry = "tls.kaze"
+
+[capabilities]
+allow = ["net"]
+
+[extensions.tls]
+path = "."
+header = "kaze_ext_tls.h"
+sources = ["kaze_ext_tls.c"]
+system_libs = ["ssl", "crypto"]
+needs = ["net"]
+targets = ["native"]

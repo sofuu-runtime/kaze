@@ -1,0 +1,15 @@
+[package]
+name = "kaze-compress"
+version = "0.1.0"
+entry = "compress.kaze"
+
+[capabilities]
+allow = []
+
+[extensions.compress]
+path = "."
+header = "kaze_ext_compress.h"
+sources = ["kaze_ext_compress.c"]
+system_libs = ["z", "zstd"]
+needs = []
+targets = ["native", "wasm32"]

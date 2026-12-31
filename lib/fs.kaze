@@ -45,3 +45,77 @@ action mkdir_p(path: text) -> bool:
 
 action fs_error() -> text:
     return file_error()
+
+action list_dir(path: text) -> list:
+    return file_list(path)
+
+action stat_kind(path: text) -> text:
+    return file_stat_kind(path)
+
+action mtime(path: text) -> num:
+    return file_mtime(path)
+
+action remove_file(path: text) -> bool:
+    return file_remove(path)
+
+action rename_path(src: text, dst: text) -> bool:
+    return file_rename(src, dst)
+
+action copy_file(src: text, dst: text) -> bool:
+    return file_copy(src, dst)
+
+action cwd() -> text:
+    return file_cwd()
+
+action chdir(path: text) -> bool:
+    return file_chdir(path)
+
+action temp_dir() -> text:
+    return file_temp_dir()
+
+action mode(path: text) -> num:
+    return file_mode(path)
+
+action chmod(path: text, bits: num) -> bool:
+    return file_chmod(path, bits)
+
+action symlink(target: text, path: text) -> bool:
+    return file_symlink(target, path)
+
+action readlink(path: text) -> text:
+    return file_readlink(path)
+
+action temp_file(prefix: text) -> text:
+    return file_temp(prefix)
+
+action rmdir(path: text) -> bool:
+    return file_rmdir(path)
+
+# Bounded walk: depth <= 8, entries <= 4096. Symlinks are listed, never followed.
+action walk(path: text) -> list:
+    return walk_at(path, 0)
+
+action walk_at(path: text, depth: num) -> list:
+    recursion bounded 16
+    let out = []
+    if depth > 8:
+        return out
+    let names = list_dir(path)
+    let i = 0
+    while (i < len(names)) and (len(out) < 4096) bounded 4096:
+        let name = ((names)[i] otherwise "")
+        let child = path
+        if (len(path) > 0) and (((path)[(len(path) - 1)] otherwise "") != "/"):
+            child = ((path + "/") + name)
+        else:
+            child = (path + name)
+        list_push(out, child)
+        if (stat_kind(child) == "dir") and (depth < 8):
+            let nested = walk_at(child, (depth + 1))
+            let k = 0
+            while (k < len(nested)) and (len(out) < 4096) bounded 4096:
+                list_push(out, ((nested)[k] otherwise ""))
+                k += 1
+        i += 1
+    return out
+

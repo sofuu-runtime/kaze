@@ -1,0 +1,12 @@
+use "./../../lib/jsonl.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let doc = jsonl_parse("{\"a\":1}\n{\"a\":2}\n")
+    t = assert_true(t, "ok", (doc).ok)
+    t = assert_eq_num(t, "two", len((doc).items), 2)
+    let bad = jsonl_parse("{")
+    t = assert_false(t, "bad", (bad).ok)
+    return tally_done(t, "jsonl")

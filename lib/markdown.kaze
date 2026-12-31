@@ -1,0 +1,99 @@
+# lib/markdown.kaze -- headings, paragraphs, inline code, links. Raw HTML is escaped.
+
+use "./html.kaze"
+
+action md_to_html(src: text) -> text:
+    let out = ""
+    let line = ""
+    let i = 0
+    while i <= len(src) bounded 100000:
+        let c = ""
+        if i < len(src):
+            c = ((src)[i] otherwise "")
+        if (i == len(src)) or (c == "\n"):
+            out += md_line(line)
+            line = ""
+        else:
+            line += c
+        i += 1
+    return out
+
+action md_line(line: text) -> text:
+    if len(line) == 0:
+        return ""
+    if md_starts(line, "### "):
+        return (("<h3>" + md_inline(md_slice(line, 4, len(line)))) + "</h3>\n")
+    if md_starts(line, "## "):
+        return (("<h2>" + md_inline(md_slice(line, 3, len(line)))) + "</h2>\n")
+    if md_starts(line, "# "):
+        return (("<h1>" + md_inline(md_slice(line, 2, len(line)))) + "</h1>\n")
+    return (("<p>" + md_inline(line)) + "</p>\n")
+
+action md_inline(t: text) -> text:
+    let out = ""
+    let i = 0
+    while i < len(t) bounded 100000:
+        let c = ((t)[i] otherwise "")
+        if c == "`":
+            let j = (i + 1)
+            let code = ""
+            while (j < len(t)) and (((t)[j] otherwise "") != "`") bounded 100000:
+                code += ((t)[j] otherwise "")
+                j += 1
+            if (j < len(t)) and (((t)[j] otherwise "") == "`"):
+                out += (("<code>" + html_escape(code)) + "</code>")
+                i = (j + 1)
+            else:
+                out += html_escape("`")
+                i += 1
+        elif c == "[":
+            let parsed = md_link(t, i)
+            if ((parsed)[0] otherwise "") != "":
+                out += ((parsed)[0] otherwise "")
+                i = ((parsed)[1] otherwise (i + 1))
+            else:
+                out += html_escape("[")
+                i += 1
+        else:
+            out += html_escape(c)
+            i += 1
+    return out
+
+action md_link(t: text, start: num) -> list:
+    let i = (start + 1)
+    let label = ""
+    while (i < len(t)) and (((t)[i] otherwise "") != "]") bounded 100000:
+        label += ((t)[i] otherwise "")
+        i += 1
+    if (i >= len(t)) or (((t)[i] otherwise "") != "]"):
+        return ["", start]
+    i += 1
+    if (i >= len(t)) or (((t)[i] otherwise "") != "("):
+        return ["", start]
+    i += 1
+    let href = ""
+    while (i < len(t)) and (((t)[i] otherwise "") != ")") bounded 100000:
+        href += ((t)[i] otherwise "")
+        i += 1
+    if (i >= len(t)) or (((t)[i] otherwise "") != ")"):
+        return ["", start]
+    let html = ((("<a href=\"" + html_escape(href)) + "\">") + html_escape(label)) + "</a>"
+    return [html, (i + 1)]
+
+action md_starts(t: text, tok: text) -> bool:
+    if len(t) < len(tok):
+        return false
+    let i = 0
+    while i < len(tok) bounded 8:
+        if ((t)[i] otherwise "") != ((tok)[i] otherwise ""):
+            return false
+        i += 1
+    return true
+
+action md_slice(t: text, start: num, stop: num) -> text:
+    let out = ""
+    let i = start
+    while (i < stop) and (i < len(t)) bounded 100000:
+        out += ((t)[i] otherwise "")
+        i += 1
+    return out

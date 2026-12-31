@@ -1,0 +1,13 @@
+use "./../../lib/num.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq_num(t, "gcd", num_gcd(54, 24), 6)
+    t = assert_eq_num(t, "lcm", num_lcm(4, 6), 12)
+    t = assert_eq_num(t, "clamp", num_clamp(15, 0, 10), 10)
+    t = assert_eq_num(t, "parse", num_parse_int("-42", 0), (0 - 42))
+    t = assert_eq_num(t, "bad", num_parse_int("x", 7), 7)
+    t = assert_eq_num(t, "mod", num_mod(10, 3), 1)
+    return tally_done(t, "num")

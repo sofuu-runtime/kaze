@@ -1,0 +1,16 @@
+use "./../../lib/queue.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let q = queue_new(2)
+    t = assert_true(t, "empty", queue_empty(q))
+    q = queue_push(q, 1)
+    q = queue_push(q, 2)
+    q = queue_push(q, 3)
+    t = assert_eq_num(t, "cap", queue_size(q), 2)
+    t = assert_eq_num(t, "peek", queue_peek(q, 0), 1)
+    q = queue_pop(q)
+    t = assert_eq_num(t, "after pop", queue_peek(q, 0), 2)
+    return tally_done(t, "queue")

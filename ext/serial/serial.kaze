@@ -1,0 +1,2 @@
+# ext/serial/serial.kaze -- Plan 37 wrapper. C owns serial_*.
+needs memory

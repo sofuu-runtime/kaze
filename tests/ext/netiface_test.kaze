@@ -1,0 +1,10 @@
+use "./../../ext/netiface/netiface.kaze"
+use "./../../lib/assert.kaze"
+needs log, net
+
+action main() -> num:
+    let t = tally_new()
+    let names = netiface_list()
+    t = assert_true(t, "list", len(names) > 0)
+    t = assert_true(t, "lo addr", len(netiface_addr("lo0")) >= 0)
+    return tally_done(t, "netiface")

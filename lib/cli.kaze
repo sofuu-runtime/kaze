@@ -71,7 +71,7 @@ action text_parse_num_local(t: text, fallback: num) -> num:
         i += 1
     if seen == 0:
         return fallback
-    return ((sign * acc) / div)
+    return ((sign * acc) / div otherwise 0)
 
 action cli_subcommand() -> text:
     return cli_text("subcommand", env_text("AGENT_SUBCOMMAND", ""))

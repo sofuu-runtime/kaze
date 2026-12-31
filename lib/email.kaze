@@ -1,0 +1,71 @@
+# lib/email.kaze -- local@domain. No SMTPUTF8.
+
+record Email:
+    ok: bool
+    local: text
+    domain: text
+
+action email_parse(s: text) -> Email:
+    let bad = Email(ok: false, local: "", domain: "")
+    if (len(s) < 3) or (len(s) > 254):
+        return bad
+    let local = ""
+    let domain = ""
+    let seen = 0
+    let i = 0
+    while i < len(s) bounded 254:
+        let c = ((s)[i] otherwise "")
+        if c == "@":
+            if seen == 1:
+                return bad
+            seen = 1
+        elif seen == 0:
+            if email_local_ok(c) == false:
+                return bad
+            local += c
+        else:
+            if email_domain_ok(c) == false:
+                return bad
+            domain += c
+        i += 1
+    if (seen == 0) or (len(local) == 0) or (len(domain) == 0):
+        return bad
+    if ((domain)[0] otherwise "") == ".":
+        return bad
+    if ((domain)[(len(domain) - 1)] otherwise "") == ".":
+        return bad
+    if email_has_dot(domain) == false:
+        return bad
+    return Email(ok: true, local: local, domain: domain)
+
+action email_local_ok(c: text) -> bool:
+    let n = code(c)
+    if (n >= 48) and (n <= 57):
+        return true
+    if (n >= 65) and (n <= 90):
+        return true
+    if (n >= 97) and (n <= 122):
+        return true
+    if (c == ".") or (c == "_") or (c == "-") or (c == "+"):
+        return true
+    return false
+
+action email_domain_ok(c: text) -> bool:
+    let n = code(c)
+    if (n >= 48) and (n <= 57):
+        return true
+    if (n >= 65) and (n <= 90):
+        return true
+    if (n >= 97) and (n <= 122):
+        return true
+    if (c == ".") or (c == "-"):
+        return true
+    return false
+
+action email_has_dot(t: text) -> bool:
+    let i = 0
+    while i < len(t) bounded 254:
+        if ((t)[i] otherwise "") == ".":
+            return true
+        i += 1
+    return false

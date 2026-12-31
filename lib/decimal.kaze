@@ -1,0 +1,110 @@
+# lib/decimal.kaze -- fixed-scale decimal. No binary float money.
+
+record Dec:
+    ok: bool
+    units: num
+    scale: num
+
+action decimal_parse(s: text, scale: num) -> Dec:
+    let sc = scale
+    if sc < 0:
+        sc = 0
+    if sc > 6:
+        sc = 6
+    let neg = 0
+    let i = 0
+    if ((s)[0] otherwise "") == "-":
+        neg = 1
+        i = 1
+    let whole = 0
+    let frac = 0
+    let fd = 0
+    let seen_dot = 0
+    while i < len(s) bounded 32:
+        let c = ((s)[i] otherwise "")
+        if c == ".":
+            if seen_dot == 1:
+                return Dec(ok: false, units: 0, scale: sc)
+            seen_dot = 1
+        else:
+            let d = code(c)
+            if (d < 48) or (d > 57):
+                return Dec(ok: false, units: 0, scale: sc)
+            if seen_dot == 0:
+                whole = ((whole * 10) + (d - 48))
+            elif fd < sc:
+                frac = ((frac * 10) + (d - 48))
+                fd += 1
+        i += 1
+    while fd < sc bounded 6:
+        frac = (frac * 10)
+        fd += 1
+    let units = ((whole * decimal_pow10(sc)) + frac)
+    if neg == 1:
+        units = (0 - units)
+    return Dec(ok: true, units: units, scale: sc)
+
+action decimal_pow10(n: num) -> num:
+    let v = 1
+    let i = 0
+    while i < n bounded 6:
+        v = (v * 10)
+        i += 1
+    return v
+
+action decimal_add(a: Dec, b: Dec) -> Dec:
+    if ((a).ok == false) or ((b).ok == false) or ((a).scale != (b).scale):
+        return Dec(ok: false, units: 0, scale: (a).scale)
+    return Dec(ok: true, units: ((a).units + (b).units), scale: (a).scale)
+
+action decimal_format(d: Dec) -> text:
+    if (d).ok == false:
+        return ""
+    let units = (d).units
+    let neg = 0
+    if units < 0:
+        neg = 1
+        units = (0 - units)
+    let scale = (d).scale
+    let pow = decimal_pow10(scale)
+    let whole = decimal_idiv(units, pow)
+    let frac = ((units % pow) otherwise 0)
+    let out = ""
+    if neg == 1:
+        out = "-"
+    out += decimal_int_text(whole)
+    if scale > 0:
+        out += "."
+        let ftxt = decimal_int_text(frac)
+        let pad = (scale - len(ftxt))
+        let i = 0
+        while i < pad bounded 6:
+            out += "0"
+            i += 1
+        out += ftxt
+    return out
+
+action decimal_idiv(a: num, b: num) -> num:
+    if b <= 0:
+        return 0
+    let q = 0
+    let r = a
+    while r >= b bounded 10000000:
+        r = (r - b)
+        q += 1
+    return q
+
+action decimal_int_text(n: num) -> text:
+    if n == 0:
+        return "0"
+    let digits = []
+    let v = n
+    while v > 0 bounded 20:
+        list_push(digits, ((v % 10) otherwise 0))
+        v = decimal_idiv(v, 10)
+    let out = ""
+    let i = (len(digits) - 1)
+    while i >= 0 bounded 20:
+        out += character((48 + ((digits)[i] otherwise 0)))
+        i = (i - 1)
+    return out

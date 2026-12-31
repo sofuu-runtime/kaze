@@ -1,0 +1,17 @@
+# lib/geo.kaze -- haversine distance in metres. Finite lat/lon only.
+
+action geo_haversine_m(lat1: num, lon1: num, lat2: num, lon2: num) -> num:
+    if (lat1 < (0 - 90)) or (lat1 > 90) or (lat2 < (0 - 90)) or (lat2 > 90):
+        return (0 - 1)
+    if (lon1 < (0 - 180)) or (lon1 > 180) or (lon2 < (0 - 180)) or (lon2 > 180):
+        return (0 - 1)
+    let r = 6371000
+    let p1 = ((lat1 * 3.141592653589793) / 180)
+    let p2 = ((lat2 * 3.141592653589793) / 180)
+    let dp = (((lat2 - lat1) * 3.141592653589793) / 180)
+    let dl = (((lon2 - lon1) * 3.141592653589793) / 180)
+    let sdp = sin((dp / 2))
+    let sdl = sin((dl / 2))
+    let a = (((sdp * sdp) + ((cos(p1) * cos(p2)) * (sdl * sdl))))
+    let c = (2 * atan2(sqrt(a), sqrt((1 - a))))
+    return (r * c)

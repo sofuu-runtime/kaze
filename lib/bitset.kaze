@@ -1,0 +1,42 @@
+# lib/bitset.kaze -- pure bit list. No memory capability.
+
+action bitset_new(n: num) -> list:
+    let out = []
+    let i = 0
+    let cap = n
+    if cap < 0:
+        cap = 0
+    if cap > 4096:
+        cap = 4096
+    while i < cap bounded 4096:
+        list_push(out, 0)
+        i += 1
+    return out
+
+action bitset_set(bs: list, i: num, on: bool) -> list:
+    let out = []
+    let k = 0
+    while k < len(bs) bounded 4096:
+        if k == i:
+            if on:
+                list_push(out, 1)
+            else:
+                list_push(out, 0)
+        else:
+            list_push(out, ((bs)[k] otherwise 0))
+        k += 1
+    return out
+
+action bitset_get(bs: list, i: num) -> bool:
+    if (i < 0) or (i >= len(bs)):
+        return false
+    return ((bs)[i] otherwise 0) == 1
+
+action bitset_popcount(bs: list) -> num:
+    let n = 0
+    let i = 0
+    while i < len(bs) bounded 4096:
+        if ((bs)[i] otherwise 0) == 1:
+            n += 1
+        i += 1
+    return n

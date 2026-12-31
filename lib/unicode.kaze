@@ -1,0 +1,157 @@
+# lib/unicode.kaze -- bounded Unicode helpers. No locale tables.
+# NFC here composes Latin letters with the common combining marks
+# (grave, acute, circumflex, tilde, diaeresis, cedilla). Other sequences
+# are left unchanged. Case fold is ASCII plus Latin-1.
+
+use "./text.kaze"
+
+action unicode_is_letter(cp: num) -> bool:
+    if (cp >= 65) and (cp <= 90):
+        return true
+    if (cp >= 97) and (cp <= 122):
+        return true
+    if (cp >= 192) and (cp <= 214):
+        return true
+    if (cp >= 216) and (cp <= 246):
+        return true
+    if (cp >= 248) and (cp <= 255):
+        return true
+    return false
+
+action unicode_casefold(t: text) -> text:
+    let out = ""
+    let i = 0
+    while i < len(t) bounded 1000000:
+        let cp = text_codepoint_at(t, i)
+        if cp < 0:
+            i += 1
+        else:
+            if (cp >= 65) and (cp <= 90):
+                cp = (cp + 32)
+            elif (cp >= 192) and (cp <= 214):
+                cp = (cp + 32)
+            elif (cp >= 216) and (cp <= 222):
+                cp = (cp + 32)
+            out += text_from_codepoint(cp)
+            if cp < 128:
+                i += 1
+            elif cp < 2048:
+                i += 2
+            elif cp < 65536:
+                i += 3
+            else:
+                i += 4
+    return out
+
+action unicode_compose(base: num, mark: num) -> num:
+    if mark == 768:
+        if base == 65:
+            return 192
+        if base == 97:
+            return 224
+        if base == 69:
+            return 200
+        if base == 101:
+            return 232
+    if mark == 769:
+        if base == 65:
+            return 193
+        if base == 97:
+            return 225
+        if base == 69:
+            return 201
+        if base == 101:
+            return 233
+    if mark == 770:
+        if base == 65:
+            return 194
+        if base == 97:
+            return 226
+    if mark == 771:
+        if base == 65:
+            return 195
+        if base == 97:
+            return 227
+        if base == 78:
+            return 209
+        if base == 110:
+            return 241
+    if mark == 776:
+        if base == 65:
+            return 196
+        if base == 97:
+            return 228
+        if base == 79:
+            return 214
+        if base == 111:
+            return 246
+        if base == 85:
+            return 220
+        if base == 117:
+            return 252
+    if mark == 807:
+        if base == 67:
+            return 199
+        if base == 99:
+            return 231
+    return (0 - 1)
+
+action unicode_nfc(t: text) -> text:
+    let out = ""
+    let i = 0
+    while i < len(t) bounded 1000000:
+        let cp = text_codepoint_at(t, i)
+        if cp < 0:
+            i += 1
+        else:
+            let step = 1
+            if cp >= 128:
+                if cp < 2048:
+                    step = 2
+                elif cp < 65536:
+                    step = 3
+                else:
+                    step = 4
+            let next_i = (i + step)
+            if next_i < len(t):
+                let mark = text_codepoint_at(t, next_i)
+                let composed = unicode_compose(cp, mark)
+                if composed >= 0:
+                    out += text_from_codepoint(composed)
+                    i = next_i
+                    if mark < 128:
+                        i += 1
+                    elif mark < 2048:
+                        i += 2
+                    else:
+                        i += 3
+                else:
+                    out += text_from_codepoint(cp)
+                    i = next_i
+            else:
+                out += text_from_codepoint(cp)
+                i = next_i
+    return out
+
+action unicode_grapheme_count(t: text) -> num:
+    let n = 0
+    let i = 0
+    while i < len(t) bounded 1000000:
+        let cp = text_codepoint_at(t, i)
+        if cp < 0:
+            i += 1
+        else:
+            let combining = 0
+            if (cp >= 768) and (cp <= 879):
+                combining = 1
+            if combining == 0:
+                n += 1
+            if cp < 128:
+                i += 1
+            elif cp < 2048:
+                i += 2
+            elif cp < 65536:
+                i += 3
+            else:
+                i += 4
+    return n

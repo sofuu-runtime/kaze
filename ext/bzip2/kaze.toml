@@ -1,0 +1,15 @@
+[package]
+name = "kaze-bzip2"
+version = "0.1.0"
+entry = "bzip2.kaze"
+
+[capabilities]
+allow = []
+
+[extensions.bzip2]
+path = "."
+header = "kaze_ext_bzip2.h"
+sources = ["kaze_ext_bzip2.c"]
+system_libs = ["bz2"]
+needs = []
+targets = ["native"]

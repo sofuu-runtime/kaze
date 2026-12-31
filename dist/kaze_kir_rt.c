@@ -14,6 +14,23 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <dirent.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <ctype.h>
+
+#if defined(__EMSCRIPTEN__)
+/* Emscripten hides mkstemp under -std=c99 even though libc provides it. */
+extern int mkstemp(char *);
+#endif
+
+/* Hosted bin/bit/ioq bridge. A weak empty default lets KAZE_NO_HEAP and
+ * bare-metal links of kaze_kir_rt.c succeed; kaze_kir_ext.c overrides it. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((weak)) void kz_kir_ext_register(void) {}
+#else
+void kz_kir_ext_register(void);
+#endif
 
 #define KZ_KIR_CALL_MAX   256
 #define KZ_KIR_ARENA_DEF  (16u * 1024u * 1024u)
@@ -231,6 +248,7 @@ void kz_kir_rt_init(void)
     g_kir_err_val = KZ_KIR_TAG_UNIT;
     g_kir_source_path[0] = '\0';
     g_kir_file_err[0] = '\0';
+    kz_kir_ext_register();
 }
 
 void kz_kir_rt_set_args(int argc, char **argv)
@@ -634,7 +652,7 @@ KzKirVal kz_kir_imul_checked(KzKirVal a, KzKirVal b, int64_t line)
         if (x < 0 && y > 0 && x < INT64_MIN / y) { kz_kir_trap("Invalid", "E_KAZE_OVERFLOW", line); return KZ_KIR_TAG_UNIT; }
         if (x < 0 && y < 0 && x < INT64_MAX / y) { kz_kir_trap("Invalid", "E_KAZE_OVERFLOW", line); return KZ_KIR_TAG_UNIT; }
     }
-    if ((x == 0 && y < 0) || (y == 0 && x < 0)) return kz_kir_f64(-0.0);
+    if ((x == 0 && y < 0) || (y == 0 && x < 0)) return kz_kir_i64(0);
     return kz_kir_i64(x * y);
 }
 
@@ -650,7 +668,7 @@ KzKirVal kz_kir_imod_checked(KzKirVal a, KzKirVal b, int64_t line)
 {
     int64_t x = kz_kir_as_i64(a), y = kz_kir_as_i64(b);
     if (y == 0) { kz_kir_trap("Invalid", "E_KAZE_DIV0", line); return KZ_KIR_TAG_UNIT; }
-    if (x == INT64_MIN && y == -1) return kz_kir_i64(0);
+    if (x == INT64_MIN && y == -1) { kz_kir_trap("Invalid", "E_KAZE_OVERFLOW", line); return KZ_KIR_TAG_UNIT; }
     return kz_kir_i64(x % y);
 }
 
@@ -677,10 +695,13 @@ KzKirVal kz_kir_isub_sat(KzKirVal a, KzKirVal b)
 KzKirVal kz_kir_imul_sat(KzKirVal a, KzKirVal b)
 {
     int64_t x = kz_kir_as_i64(a), y = kz_kir_as_i64(b);
-    double p = (double)x * (double)y;
-    if (p >= (double)INT64_MAX) return kz_kir_i64(INT64_MAX);
-    if (p <= (double)INT64_MIN) return kz_kir_i64(INT64_MIN);
-    if ((x == 0 && y < 0) || (y == 0 && x < 0)) return kz_kir_f64(-0.0);
+    if (x != 0 && y != 0) {
+        if ((x == -1 && y == INT64_MIN) || (y == -1 && x == INT64_MIN)) return kz_kir_i64(INT64_MAX);
+        if (x > 0 && y > 0 && x > INT64_MAX / y) return kz_kir_i64(INT64_MAX);
+        if (x > 0 && y < 0 && y < INT64_MIN / x) return kz_kir_i64(INT64_MIN);
+        if (x < 0 && y > 0 && x < INT64_MIN / y) return kz_kir_i64(INT64_MIN);
+        if (x < 0 && y < 0 && x < INT64_MAX / y) return kz_kir_i64(INT64_MAX);
+    }
     return kz_kir_i64(x * y);
 }
 
@@ -2598,6 +2619,207 @@ KzKirVal kz_kir_builtin(const char *name, int64_t nargs, KzKirVal *args)
     if (strcmp(name, "file_size") == 0 && nargs >= 1) { struct stat st; return stat(kz_kir_as_cstr(args[0]), &st) == 0 ? kz_kir_i64((int64_t)st.st_size) : kz_kir_i64(-1); }
     if (strcmp(name, "file_error") == 0) return kz_kir_str(g_kir_file_err);
     if (strcmp(name, "dir_ensure") == 0 && nargs >= 1) return kz_kir_bool(kz_kir_mkdir_p(kz_kir_as_cstr(args[0])));
+    if (strcmp(name, "file_list") == 0 && nargs >= 1) {
+        const char *path = kz_kir_as_cstr(args[0]);
+        DIR *d = opendir(path);
+        KzKirVal vec;
+        struct dirent *ent;
+        int n = 0;
+        if (d == NULL) {
+            snprintf(g_kir_file_err, sizeof g_kir_file_err, "%s", strerror(errno));
+            return kz_kir_vec_new(0);
+        }
+        g_kir_file_err[0] = '\0';
+        vec = kz_kir_vec_new(0);
+        while ((ent = readdir(d)) != NULL && n < 4096) {
+            if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+            kz_kir_vec_push(vec, kz_kir_str(ent->d_name));
+            n++;
+        }
+        closedir(d);
+        return vec;
+    }
+    if (strcmp(name, "file_stat_kind") == 0 && nargs >= 1) {
+        struct stat st;
+        if (lstat(kz_kir_as_cstr(args[0]), &st) != 0) {
+            snprintf(g_kir_file_err, sizeof g_kir_file_err, "%s", strerror(errno));
+            return kz_kir_str("missing");
+        }
+        g_kir_file_err[0] = '\0';
+        if (S_ISLNK(st.st_mode)) return kz_kir_str("link");
+        if (S_ISDIR(st.st_mode)) return kz_kir_str("dir");
+        if (S_ISREG(st.st_mode)) return kz_kir_str("file");
+        return kz_kir_str("other");
+    }
+    if (strcmp(name, "file_mtime") == 0 && nargs >= 1) {
+        struct stat st;
+        if (stat(kz_kir_as_cstr(args[0]), &st) != 0) {
+            snprintf(g_kir_file_err, sizeof g_kir_file_err, "%s", strerror(errno));
+            return kz_kir_i64(-1);
+        }
+        g_kir_file_err[0] = '\0';
+        return kz_kir_i64((int64_t)st.st_mtime);
+    }
+    if (strcmp(name, "file_remove") == 0 && nargs >= 1) {
+        const char *path = kz_kir_as_cstr(args[0]);
+        struct stat st;
+        int rc;
+        if (lstat(path, &st) != 0) {
+            snprintf(g_kir_file_err, sizeof g_kir_file_err, "%s", strerror(errno));
+            return kz_kir_bool(0);
+        }
+        rc = S_ISDIR(st.st_mode) ? rmdir(path) : unlink(path);
+        if (rc != 0) {
+            snprintf(g_kir_file_err, sizeof g_kir_file_err, "%s", strerror(errno));
+            return kz_kir_bool(0);
+        }
+        g_kir_file_err[0] = '\0';
+        return kz_kir_bool(1);
+    }
+    if (strcmp(name, "file_rename") == 0 && nargs >= 2) {
+        if (rename(kz_kir_as_cstr(args[0]), kz_kir_as_cstr(args[1])) != 0) {
+            snprintf(g_kir_file_err, sizeof g_kir_file_err, "%s", strerror(errno));
+            return kz_kir_bool(0);
+        }
+        g_kir_file_err[0] = '\0';
+        return kz_kir_bool(1);
+    }
+    if (strcmp(name, "file_copy") == 0 && nargs >= 2) {
+        FILE *in = fopen(kz_kir_as_cstr(args[0]), "rb");
+        FILE *out;
+        char buf[8192];
+        size_t n;
+        if (in == NULL) {
+            snprintf(g_kir_file_err, sizeof g_kir_file_err, "%s", strerror(errno));
+            return kz_kir_bool(0);
+        }
+        out = fopen(kz_kir_as_cstr(args[1]), "wb");
+        if (out == NULL) {
+            fclose(in);
+            snprintf(g_kir_file_err, sizeof g_kir_file_err, "%s", strerror(errno));
+            return kz_kir_bool(0);
+        }
+        while ((n = fread(buf, 1, sizeof buf, in)) > 0) {
+            if (fwrite(buf, 1, n, out) != n) {
+                fclose(in); fclose(out);
+                snprintf(g_kir_file_err, sizeof g_kir_file_err, "short write");
+                return kz_kir_bool(0);
+            }
+        }
+        fclose(in); fclose(out);
+        g_kir_file_err[0] = '\0';
+        return kz_kir_bool(1);
+    }
+    if (strcmp(name, "file_cwd") == 0) {
+        char buf[4096];
+        if (getcwd(buf, sizeof buf) == NULL) {
+            snprintf(g_kir_file_err, sizeof g_kir_file_err, "%s", strerror(errno));
+            return kz_kir_str("");
+        }
+        g_kir_file_err[0] = '\0';
+        return kz_kir_str(buf);
+    }
+    if (strcmp(name, "file_chdir") == 0 && nargs >= 1) {
+        if (chdir(kz_kir_as_cstr(args[0])) != 0) {
+            snprintf(g_kir_file_err, sizeof g_kir_file_err, "%s", strerror(errno));
+            return kz_kir_bool(0);
+        }
+        g_kir_file_err[0] = '\0';
+        return kz_kir_bool(1);
+    }
+    if (strcmp(name, "file_temp_dir") == 0) {
+        const char *tmp = getenv("TMPDIR");
+        if (tmp == NULL || tmp[0] == 0) tmp = "/tmp";
+        return kz_kir_str(tmp);
+    }
+    if (strcmp(name, "file_mode") == 0 && nargs >= 1) {
+        struct stat st;
+        if (lstat(kz_kir_as_cstr(args[0]), &st) != 0) {
+            snprintf(g_kir_file_err, sizeof g_kir_file_err, "%s", strerror(errno));
+            return kz_kir_i64(-1);
+        }
+        g_kir_file_err[0] = '\0';
+        return kz_kir_i64((int64_t)(st.st_mode & 07777));
+    }
+    if (strcmp(name, "file_chmod") == 0 && nargs >= 2) {
+        int64_t mode = kz_kir_as_i64(args[1]);
+        if (mode < 0 || mode > 07777) {
+            snprintf(g_kir_file_err, sizeof g_kir_file_err, "mode out of range");
+            return kz_kir_bool(0);
+        }
+        if (chmod(kz_kir_as_cstr(args[0]), (mode_t)mode) != 0) {
+            snprintf(g_kir_file_err, sizeof g_kir_file_err, "%s", strerror(errno));
+            return kz_kir_bool(0);
+        }
+        g_kir_file_err[0] = '\0';
+        return kz_kir_bool(1);
+    }
+    if (strcmp(name, "file_symlink") == 0 && nargs >= 2) {
+        if (symlink(kz_kir_as_cstr(args[0]), kz_kir_as_cstr(args[1])) != 0) {
+            snprintf(g_kir_file_err, sizeof g_kir_file_err, "%s", strerror(errno));
+            return kz_kir_bool(0);
+        }
+        g_kir_file_err[0] = '\0';
+        return kz_kir_bool(1);
+    }
+    if (strcmp(name, "file_readlink") == 0 && nargs >= 1) {
+        char buf[4096];
+        ssize_t n = readlink(kz_kir_as_cstr(args[0]), buf, sizeof buf - 1u);
+        if (n < 0) {
+            snprintf(g_kir_file_err, sizeof g_kir_file_err, "%s", strerror(errno));
+            return kz_kir_str("");
+        }
+        buf[n] = '\0';
+        g_kir_file_err[0] = '\0';
+        return kz_kir_str(buf);
+    }
+    if (strcmp(name, "file_temp") == 0 && nargs >= 1) {
+        const char *prefix = kz_kir_as_cstr(args[0]);
+        const char *tmp = getenv("TMPDIR");
+        char tmpl[4096];
+        int fd;
+        size_t i;
+        if (tmp == NULL || tmp[0] == 0) tmp = "/tmp";
+        if (prefix == NULL || prefix[0] == 0) prefix = "kaze";
+        for (i = 0; prefix[i]; i++) {
+            unsigned char c = (unsigned char)prefix[i];
+            if (!(isalnum(c) || c == '_' || c == '-')) {
+                snprintf(g_kir_file_err, sizeof g_kir_file_err, "bad temp prefix");
+                return kz_kir_str("");
+            }
+        }
+        snprintf(tmpl, sizeof tmpl, "%s/%sXXXXXX", tmp, prefix);
+        fd = mkstemp(tmpl);
+        if (fd < 0) {
+            snprintf(g_kir_file_err, sizeof g_kir_file_err, "%s", strerror(errno));
+            return kz_kir_str("");
+        }
+        close(fd);
+        g_kir_file_err[0] = '\0';
+        return kz_kir_str(tmpl);
+    }
+    if (strcmp(name, "file_rmdir") == 0 && nargs >= 1) {
+        if (rmdir(kz_kir_as_cstr(args[0])) != 0) {
+            snprintf(g_kir_file_err, sizeof g_kir_file_err, "%s", strerror(errno));
+            return kz_kir_bool(0);
+        }
+        g_kir_file_err[0] = '\0';
+        return kz_kir_bool(1);
+    }
+    if (strcmp(name, "stdin_read_line") == 0) {
+        char buf[4096];
+        if (fgets(buf, sizeof buf, stdin) == NULL) return kz_kir_str("");
+        {
+            size_t n = strlen(buf);
+            if (n > 0 && buf[n - 1] == '\n') buf[n - 1] = 0;
+        }
+        return kz_kir_str(buf);
+    }
+    if (strcmp(name, "stderr_write") == 0 && nargs >= 1) {
+        const char *s = kz_kir_as_cstr(args[0]);
+        return kz_kir_bool(fputs(s, stderr) >= 0);
+    }
+    if (strcmp(name, "stdio_is_tty") == 0) return kz_kir_bool(isatty(STDIN_FILENO));
     if (strcmp(name, "os_random_bytes") == 0 && nargs >= 1) {
         int64_t want = kz_kir_as_i64(args[0]);
         unsigned char buf[256];

@@ -1,0 +1,55 @@
+# lib/qp.kaze -- quoted-printable encode/decode.
+
+action qp_hex(n: num) -> text:
+    let d = "0123456789ABCDEF"
+    let hi = ((n >> 4) & 15)
+    let lo = (n & 15)
+    return (((d)[hi] otherwise "0") + ((d)[lo] otherwise "0"))
+
+action qp_val(c: text) -> num:
+    let n = code(c)
+    if (n >= 48) and (n <= 57):
+        return (n - 48)
+    if (n >= 65) and (n <= 70):
+        return (n - 55)
+    if (n >= 97) and (n <= 102):
+        return (n - 87)
+    return (0 - 1)
+
+action qp_encode(t: text) -> text:
+    let out = ""
+    let i = 0
+    while i < len(t) bounded 100000:
+        let c = ((t)[i] otherwise "")
+        let n = code(c)
+        if (n == 9) or ((n >= 32) and (n <= 126) and (n != 61)):
+            out += c
+        else:
+            out += "="
+            out += qp_hex(n)
+        i += 1
+    return out
+
+action qp_decode(t: text) -> text:
+    let out = ""
+    let i = 0
+    while i < len(t) bounded 100000:
+        let c = ((t)[i] otherwise "")
+        if c == "=":
+            if (i + 1) < len(t) and ((t)[(i + 1)] otherwise "") == "\n":
+                i += 2
+            elif (i + 2) < len(t):
+                let hi = qp_val(((t)[(i + 1)] otherwise ""))
+                let lo = qp_val(((t)[(i + 2)] otherwise ""))
+                if (hi < 0) or (lo < 0):
+                    return ""
+                let b = ((hi * 16) + lo)
+                if b != 0:
+                    out += character(b)
+                i += 3
+            else:
+                return ""
+        else:
+            out += c
+            i += 1
+    return out

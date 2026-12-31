@@ -1,0 +1,15 @@
+use "./../../ext/dns/dns.kaze"
+use "./../../lib/assert.kaze"
+needs log, net
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_true(t, "localhost", len(dns_resolve("localhost", 2000)) > 0)
+    let failed = 0
+    try:
+        let ignored = dns_resolve("no-such-host.invalid", 2000)
+        t = assert_true(t, "missing host should fail", len(ignored) > 0)
+    otherwise:
+        failed = 1
+    t = assert_eq_num(t, "missing host refused", failed, 1)
+    return tally_done(t, "dns")

@@ -1,0 +1,27 @@
+# lib/schema.kaze -- validate a JSON object against required keys and types.
+
+use "./json.kaze"
+
+record SchemaResult:
+    ok: bool
+    code: text
+    key: text
+
+action schema_check_json(doc: JDoc, keys: list, types: list) -> SchemaResult:
+    if (doc).ok == false:
+        return SchemaResult(ok: false, code: "E_SCHEMA_JSON", key: "")
+    if json_type((doc).val) != "obj":
+        return SchemaResult(ok: false, code: "E_SCHEMA_OBJECT", key: "")
+    if len(keys) != len(types):
+        return SchemaResult(ok: false, code: "E_SCHEMA_ARITY", key: "")
+    let i = 0
+    while i < len(keys) bounded 256:
+        let k = ((keys)[i] otherwise "")
+        let want = ((types)[i] otherwise "")
+        if json_has((doc).val, k) == false:
+            return SchemaResult(ok: false, code: "E_SCHEMA_MISSING", key: k)
+        let got = json_type(json_get((doc).val, k))
+        if got != want:
+            return SchemaResult(ok: false, code: "E_SCHEMA_TYPE", key: k)
+        i += 1
+    return SchemaResult(ok: true, code: "", key: "")

@@ -122,3 +122,39 @@ action uuid_v4() -> text:
     if len(raw) != 16:
         return ""
     return uuid_format(uuid_apply_v4(raw))
+
+action uuid_apply_v7(bytes: list, unix_ms: num) -> list:
+    ensure len(result) == 16
+    let out = []
+    let ts = unix_ms
+    if ts < 0:
+        ts = 0
+    let i = 0
+    while i < 16 bounded 16:
+        let b = ((bytes)[i] otherwise 0)
+        if i == 0:
+            b = ((ts / 1099511627776) otherwise 0) & 255
+        elif i == 1:
+            b = ((ts / 4294967296) otherwise 0) & 255
+        elif i == 2:
+            b = ((ts / 16777216) otherwise 0) & 255
+        elif i == 3:
+            b = ((ts / 65536) otherwise 0) & 255
+        elif i == 4:
+            b = ((ts / 256) otherwise 0) & 255
+        elif i == 5:
+            b = (ts & 255)
+        elif i == 6:
+            b = ((b & 15) | 112)
+        elif i == 8:
+            b = ((b & 63) | 128)
+        out += [b]
+        i += 1
+    return out
+
+action uuid_v7() -> text:
+    let raw = os_random_bytes(16)
+    if len(raw) != 16:
+        return ""
+    let ms = (clock_utc_seconds() * 1000)
+    return uuid_format(uuid_apply_v7(raw, ms))

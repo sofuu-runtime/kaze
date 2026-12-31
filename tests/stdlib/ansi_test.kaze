@@ -1,0 +1,11 @@
+use "./../../lib/ansi.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let painted = ((ansi_fg("red") + "err") + ansi_reset())
+    t = assert_eq(t, "strip", ansi_strip(painted), "err")
+    t = assert_eq(t, "plain", ansi_strip("ok"), "ok")
+    t = assert_true(t, "fg", len(ansi_fg("green")) > 3)
+    return tally_done(t, "ansi")

@@ -1,0 +1,55 @@
+# lib/cookie.kaze -- Cookie / Set-Cookie subset.
+
+action cookie_parse(header: text) -> list:
+    let out = []
+    let cur = ""
+    let i = 0
+    while i <= len(header) bounded 4096:
+        let c = ""
+        if i < len(header):
+            c = ((header)[i] otherwise "")
+        if (i == len(header)) or (c == ";"):
+            let pair = cookie_trim(cur)
+            if len(pair) > 0:
+                list_push(out, pair)
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    return out
+
+action cookie_trim(t: text) -> text:
+    let i = 0
+    while (i < len(t)) and (((t)[i] otherwise "") == " ") bounded 256:
+        i += 1
+    let j = (len(t) - 1)
+    while (j >= i) and (((t)[j] otherwise "") == " ") bounded 256:
+        j = (j - 1)
+    let out = ""
+    while i <= j bounded 4096:
+        out += ((t)[i] otherwise "")
+        i += 1
+    return out
+
+action cookie_get(header: text, name: text) -> text:
+    let pairs = cookie_parse(header)
+    let i = 0
+    while i < len(pairs) bounded 256:
+        let pair = ((pairs)[i] otherwise "")
+        let key = ""
+        let j = 0
+        while (j < len(pair)) and (((pair)[j] otherwise "") != "=") bounded 256:
+            key += ((pair)[j] otherwise "")
+            j += 1
+        if key == name:
+            let val = ""
+            j += 1
+            while j < len(pair) bounded 4096:
+                val += ((pair)[j] otherwise "")
+                j += 1
+            return val
+        i += 1
+    return ""
+
+action cookie_format(name: text, value: text) -> text:
+    return ((name + "=") + value)

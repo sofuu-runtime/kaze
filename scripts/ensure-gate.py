@@ -86,6 +86,11 @@ def read_baseline():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
+        path = line.split("::", 1)[0]
+        # Archived Plan 35 units are no longer in compiler/; ignore those
+        # dated keys so --check reports the live tree only.
+        if path.startswith("archive/") or not os.path.isfile(os.path.join(ROOT, path)):
+            continue
         out.add(line)
     return out
 

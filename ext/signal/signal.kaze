@@ -1,0 +1,2 @@
+# ext/signal/signal.kaze -- Plan 37 wrapper. C owns sig_*.
+needs proc

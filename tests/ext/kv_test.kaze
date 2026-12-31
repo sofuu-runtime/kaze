@@ -1,0 +1,14 @@
+use "./../../ext/kv/kv.kaze"
+use "./../../lib/assert.kaze"
+needs log, storage, memory
+
+action main() -> num:
+    let t = tally_new()
+    let db = kv_open("plan37_kv.db")
+    t = assert_true(t, "open", db > 0)
+    t = assert_true(t, "set", kv_set(db, "a", "1"))
+    t = assert_eq(t, "get", kv_get(db, "a"), "1")
+    t = assert_true(t, "delete", kv_delete(db, "a"))
+    t = assert_eq(t, "gone", kv_get(db, "a"), "")
+    t = assert_true(t, "close", kv_close(db))
+    return tally_done(t, "kv")

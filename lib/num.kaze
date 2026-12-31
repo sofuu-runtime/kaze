@@ -1,0 +1,73 @@
+# lib/num.kaze -- integer helpers. Division uses subtraction, not `/`.
+
+action num_idiv(a: num, b: num) -> num:
+    if b == 0:
+        return 0
+    let neg = 0
+    let x = a
+    let y = b
+    if x < 0:
+        x = (0 - x)
+        neg = (1 - neg)
+    if y < 0:
+        y = (0 - y)
+        neg = (1 - neg)
+    let q = 0
+    while x >= y bounded 10000000:
+        x = (x - y)
+        q += 1
+    if neg == 1:
+        return (0 - q)
+    return q
+
+action num_mod(a: num, b: num) -> num:
+    if b == 0:
+        return 0
+    return ((a % b) otherwise 0)
+
+action num_gcd(a: num, b: num) -> num:
+    let x = a
+    let y = b
+    if x < 0:
+        x = (0 - x)
+    if y < 0:
+        y = (0 - y)
+    while y != 0 bounded 128:
+        let r = ((x % y) otherwise 0)
+        x = y
+        y = r
+    return x
+
+action num_lcm(a: num, b: num) -> num:
+    let g = num_gcd(a, b)
+    if g == 0:
+        return 0
+    return num_idiv((a * b), g)
+
+action num_clamp(x: num, lo: num, hi: num) -> num:
+    if x < lo:
+        return lo
+    if x > hi:
+        return hi
+    return x
+
+action num_parse_int(t: text, fallback: num) -> num:
+    if len(t) == 0:
+        return fallback
+    let i = 0
+    let neg = 0
+    if ((t)[0] otherwise "") == "-":
+        neg = 1
+        i = 1
+    if i >= len(t):
+        return fallback
+    let n = 0
+    while i < len(t) bounded 32:
+        let d = code(((t)[i] otherwise ""))
+        if (d < 48) or (d > 57):
+            return fallback
+        n = ((n * 10) + (d - 48))
+        i += 1
+    if neg == 1:
+        return (0 - n)
+    return n

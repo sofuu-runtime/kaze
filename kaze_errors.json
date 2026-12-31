@@ -378,7 +378,45 @@
         "compiler/main.kaze"
       ]
     },
+    "E_KAZE_HOSTILE_CHAR": {
+      "outcome": "Invalid",
+      "outcome_code": 2,
+      "recoverable": false,
+      "retryable": false,
+      "side_effect": "Pure",
+      "phase": "compile",
+      "emitted_by": [
+        "compiler/checker.kaze",
+        "compiler/kaze_self.kaze",
+        "compiler/parser.kaze"
+      ]
+    },
     "E_KAZE_IMPURE_PARALLEL": {
+      "outcome": "Invalid",
+      "outcome_code": 2,
+      "recoverable": false,
+      "retryable": false,
+      "side_effect": "Pure",
+      "phase": "compile",
+      "emitted_by": [
+        "compiler/checker.kaze",
+        "compiler/kaze_self.kaze"
+      ]
+    },
+    "E_KAZE_INDENT_MIX": {
+      "outcome": "Invalid",
+      "outcome_code": 2,
+      "recoverable": false,
+      "retryable": false,
+      "side_effect": "Pure",
+      "phase": "compile",
+      "emitted_by": [
+        "compiler/checker.kaze",
+        "compiler/kaze_self.kaze",
+        "compiler/parser.kaze"
+      ]
+    },
+    "E_KAZE_IRREVERSIBLE_GATE": {
       "outcome": "Invalid",
       "outcome_code": 2,
       "recoverable": false,
@@ -400,6 +438,19 @@
       "emitted_by": [
         "compiler/kaze_self.kaze",
         "compiler/kir.kaze"
+      ]
+    },
+    "E_KAZE_LIMIT": {
+      "outcome": "Invalid",
+      "outcome_code": 2,
+      "recoverable": false,
+      "retryable": false,
+      "side_effect": "Pure",
+      "phase": "compile",
+      "emitted_by": [
+        "compiler/checker.kaze",
+        "compiler/kaze_self.kaze",
+        "compiler/parser.kaze"
       ]
     },
     "E_KAZE_LOOP_BOUND": {
@@ -524,6 +575,30 @@
         "compiler/main.kaze"
       ]
     },
+    "E_KAZE_NONFINITE": {
+      "outcome": "Invalid",
+      "outcome_code": 2,
+      "recoverable": false,
+      "retryable": false,
+      "side_effect": "Pure",
+      "phase": "compile",
+      "emitted_by": [
+        "compiler/checker.kaze",
+        "compiler/kaze_self.kaze"
+      ]
+    },
+    "E_KAZE_NON_EXHAUSTIVE": {
+      "outcome": "Invalid",
+      "outcome_code": 2,
+      "recoverable": false,
+      "retryable": false,
+      "side_effect": "Pure",
+      "phase": "compile",
+      "emitted_by": [
+        "compiler/checker.kaze",
+        "compiler/kaze_self.kaze"
+      ]
+    },
     "E_KAZE_PARSE": {
       "outcome": "Invalid",
       "outcome_code": 2,
@@ -534,7 +609,6 @@
       "emitted_by": [
         "compiler/checker.kaze",
         "compiler/kaze_self.kaze",
-        "compiler/lexer.kaze",
         "compiler/machine.kaze",
         "compiler/main.kaze",
         "compiler/parser.kaze"
@@ -589,6 +663,18 @@
         "compiler/parser.kaze"
       ]
     },
+    "E_KAZE_RANGE": {
+      "outcome": "Invalid",
+      "outcome_code": 2,
+      "recoverable": false,
+      "retryable": false,
+      "side_effect": "Pure",
+      "phase": "compile",
+      "emitted_by": [
+        "compiler/checker.kaze",
+        "compiler/kaze_self.kaze"
+      ]
+    },
     "E_KAZE_RECORD_NO_FIELDS": {
       "outcome": "Invalid",
       "outcome_code": 2,
@@ -602,6 +688,18 @@
       ]
     },
     "E_KAZE_RECURSION_UNBOUNDED": {
+      "outcome": "Invalid",
+      "outcome_code": 2,
+      "recoverable": false,
+      "retryable": false,
+      "side_effect": "Pure",
+      "phase": "compile",
+      "emitted_by": [
+        "compiler/checker.kaze",
+        "compiler/kaze_self.kaze"
+      ]
+    },
+    "E_KAZE_REGION_ESCAPE": {
       "outcome": "Invalid",
       "outcome_code": 2,
       "recoverable": false,
@@ -637,6 +735,30 @@
         "compiler/kaze_self.kaze"
       ]
     },
+    "E_KAZE_SECRET_BRANCH": {
+      "outcome": "Invalid",
+      "outcome_code": 2,
+      "recoverable": false,
+      "retryable": false,
+      "side_effect": "Pure",
+      "phase": "compile",
+      "emitted_by": [
+        "compiler/checker.kaze",
+        "compiler/kaze_self.kaze"
+      ]
+    },
+    "E_KAZE_SECRET_LEAK": {
+      "outcome": "Invalid",
+      "outcome_code": 2,
+      "recoverable": false,
+      "retryable": false,
+      "side_effect": "Pure",
+      "phase": "compile",
+      "emitted_by": [
+        "compiler/checker.kaze",
+        "compiler/kaze_self.kaze"
+      ]
+    },
     "E_KAZE_SHAPE_MISMATCH": {
       "outcome": "Invalid",
       "outcome_code": 2,
@@ -648,6 +770,18 @@
         "compiler/checker.kaze",
         "compiler/kaze_self.kaze",
         "compiler/module.kaze"
+      ]
+    },
+    "E_KAZE_SHIFT_RANGE": {
+      "outcome": "Invalid",
+      "outcome_code": 2,
+      "recoverable": false,
+      "retryable": false,
+      "side_effect": "Pure",
+      "phase": "compile",
+      "emitted_by": [
+        "compiler/checker.kaze",
+        "compiler/kaze_self.kaze"
       ]
     },
     "E_KAZE_STATIC_GRAD": {
@@ -700,6 +834,18 @@
         "compiler/kir_to_qbe.kaze"
       ]
     },
+    "E_KAZE_TYPE": {
+      "outcome": "Invalid",
+      "outcome_code": 2,
+      "recoverable": false,
+      "retryable": false,
+      "side_effect": "Pure",
+      "phase": "compile",
+      "emitted_by": [
+        "compiler/checker.kaze",
+        "compiler/kaze_self.kaze"
+      ]
+    },
     "E_KAZE_UNHANDLED_FAIL": {
       "outcome": "Invalid",
       "outcome_code": 2,
@@ -748,6 +894,18 @@
       "emitted_by": [
         "compiler/kaze_self.kaze",
         "compiler/machine.kaze"
+      ]
+    },
+    "E_KAZE_VACUOUS_CONTRACT": {
+      "outcome": "Invalid",
+      "outcome_code": 2,
+      "recoverable": false,
+      "retryable": false,
+      "side_effect": "Pure",
+      "phase": "compile",
+      "emitted_by": [
+        "compiler/checker.kaze",
+        "compiler/kaze_self.kaze"
       ]
     },
     "E_KAZE_YIELD": {

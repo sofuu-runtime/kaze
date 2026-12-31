@@ -1,0 +1,43 @@
+# lib/queue.kaze -- bounded FIFO over a list.
+
+record Queue:
+    items: list
+    cap: num
+
+action queue_new(cap: num) -> Queue:
+    ensure (result).cap >= 0
+    let c = cap
+    if c < 0:
+        c = 0
+    return Queue(items: [], cap: c)
+
+action queue_size(q: Queue) -> num:
+    return len((q).items)
+
+action queue_empty(q: Queue) -> bool:
+    return len((q).items) == 0
+
+action queue_full(q: Queue) -> bool:
+    return len((q).items) >= (q).cap
+
+action queue_push(q: Queue, x) -> Queue:
+    if queue_full(q):
+        return q
+    let xs = (q).items
+    list_push(xs, x)
+    return Queue(items: xs, cap: (q).cap)
+
+action queue_peek(q: Queue, fallback):
+    if queue_empty(q):
+        return fallback
+    return (((q).items)[0] otherwise fallback)
+
+action queue_pop(q: Queue) -> Queue:
+    if queue_empty(q):
+        return q
+    let out = []
+    let i = 1
+    while i < len((q).items) bounded 100000:
+        list_push(out, (((q).items)[i] otherwise 0))
+        i += 1
+    return Queue(items: out, cap: (q).cap)

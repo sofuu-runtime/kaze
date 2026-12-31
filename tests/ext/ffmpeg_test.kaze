@@ -1,0 +1,25 @@
+use "./../../ext/ffmpeg/ffmpeg.kaze"
+use "./../../lib/assert.kaze"
+# tests/ext/ffmpeg_test.kaze -- optional system ffmpeg fails closed or probes.
+needs log, media, memory
+
+action main() -> num:
+    let t = tally_new()
+    if ffmpeg_ready():
+        t = assert_true(t, "ffmpeg present", true)
+        let failed = 0
+        try:
+            let ignored = ffmpeg_probe("missing-file-for-ffmpeg-probe")
+            t = assert_true(t, "probe should fail", (ignored).ok)
+        otherwise:
+            failed = 1
+        t = assert_eq_num(t, "missing file refused", failed, 1)
+    else:
+        let failed = 0
+        try:
+            let ignored = ffmpeg_probe("missing-file-for-ffmpeg-probe")
+            t = assert_true(t, "probe should fail", (ignored).ok)
+        otherwise:
+            failed = 1
+        t = assert_eq_num(t, "unavailable fail closed", failed, 1)
+    return tally_done(t, "ffmpeg")

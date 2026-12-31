@@ -1,0 +1,11 @@
+use "./../../lib/bloom.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let b = bloom_new(64)
+    t = assert_false(t, "empty", bloom_has(b, "kaze"))
+    b = bloom_add(b, "kaze")
+    t = assert_true(t, "present", bloom_has(b, "kaze"))
+    return tally_done(t, "bloom")

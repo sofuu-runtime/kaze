@@ -1,0 +1,6 @@
+# ext/compress/compress.kaze -- Plan 36 E3 surface.
+# gzip_compress / gzip_decompress / deflate_* / zstd_* are extension builtins.
+# Every decompress requires an explicit max_out_bytes cap.
+
+action compress_zstd_ready() -> bool:
+    return zstd_available()

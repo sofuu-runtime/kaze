@@ -1,0 +1,66 @@
+# lib/bits.kaze -- popcount, rotate, and endian pack/unpack for pure values.
+
+action bits_popcount(x: num) -> num:
+    let v = x
+    if v < 0:
+        v = 0
+    let n = 0
+    while v > 0 bounded 64:
+        n = (n + ((v % 2) otherwise 0))
+        v = (v >> 1)
+    return n
+
+action bits_rotl(x: num, n: num, width: num) -> num:
+    let w = width
+    if w < 1:
+        w = 1
+    if w > 32:
+        w = 32
+    let mask = 1
+    let i = 0
+    while i < w bounded 32:
+        mask = (mask * 2)
+        i += 1
+    mask = (mask - 1)
+    let v = (x & mask)
+    let s = ((n % w) otherwise 0)
+    if s < 0:
+        s = (s + w)
+    let left = ((v * bits_pow2(s)) & mask)
+    let right = ((v / bits_pow2((w - s))) otherwise 0)
+    return ((left | right) & mask)
+
+action bits_rotr(x: num, n: num, width: num) -> num:
+    return bits_rotl(x, (width - n), width)
+
+action bits_pow2(n: num) -> num:
+    let v = 1
+    let i = 0
+    while i < n bounded 32:
+        v = (v * 2)
+        i += 1
+    return v
+
+action bits_pack_u16(hi: num, lo: num) -> num:
+    return (((hi & 255) * 256) + (lo & 255))
+
+action bits_pack_u32(b0: num, b1: num, b2: num, b3: num) -> num:
+    return (((((b0 & 255) * 16777216) + ((b1 & 255) * 65536)) + ((b2 & 255) * 256)) + (b3 & 255))
+
+action bits_unpack_u16(v: num) -> list:
+    let x = (v & 65535)
+    let hi = (x >> 8)
+    let lo = (x & 255)
+    return [hi, lo]
+
+action bits_unpack_u32(v: num) -> list:
+    let x = v
+    if x < 0:
+        x = 0
+    let b0 = ((x / 16777216) otherwise 0)
+    let r1 = (x - (b0 * 16777216))
+    let b1 = ((r1 / 65536) otherwise 0)
+    let r2 = (r1 - (b1 * 65536))
+    let b2 = ((r2 / 256) otherwise 0)
+    let b3 = (r2 - (b2 * 256))
+    return [b0, b1, b2, b3]

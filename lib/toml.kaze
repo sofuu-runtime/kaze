@@ -1,6 +1,6 @@
 # lib/toml.kaze -- practical TOML subset: tables, inline tables, strings,
-# numbers, bools, arrays, and # comments. Enough for kaze.toml-shaped files
-# and ordinary config, without datetime or multiline strings.
+# multiline strings, datetime text, arrays of tables, numbers, bools,
+# arrays, and # comments. Enough for kaze.toml-shaped files and ordinary config.
 
 record TomlVal:
     kind: text
@@ -50,7 +50,7 @@ action toml_st(src: text, pos: num, err: text) -> TomlSt:
     return TomlSt(src: src, pos: pos, err: err)
 
 action toml_skip(st: TomlSt) -> TomlSt:
-    recursion bounded 100000
+    ensure (result).pos >= 0
     let s = (st).src
     let i = (st).pos
     let n = len(s)
@@ -182,7 +182,7 @@ action toml_num_of(raw: text) -> num:
         else:
             i = n
         i += 1
-    return ((sign * acc) / div)
+    return ((sign * acc) / div otherwise 0)
 
 action toml_parse_value(st: TomlSt) -> list:
     ensure len(result) == 2
@@ -192,6 +192,8 @@ action toml_parse_value(st: TomlSt) -> list:
         return [toml_nil(), cur]
     let c = toml_peek(cur)
     if c == "\"":
+        if toml_is_multiline(cur) == 1:
+            return toml_parse_multiline(cur)
         return toml_parse_string(cur)
     if c == "[":
         return toml_parse_array(cur)
@@ -207,6 +209,8 @@ action toml_parse_value(st: TomlSt) -> list:
             return [toml_bool(false), nxt]
         return [toml_nil(), toml_st((cur).src, (cur).pos, "E_TOML_VALUE")]
     if (c == "-") or (c == "+") or ((c >= "0") and (c <= "9")):
+        if toml_looks_datetime(cur) == 1:
+            return toml_parse_datetime(cur)
         return toml_parse_number(cur)
     return [toml_nil(), toml_st((cur).src, (cur).pos, "E_TOML_VALUE")]
 
@@ -322,6 +326,7 @@ action toml_ensure_table(root: TomlVal, path: list) -> TomlVal:
     return toml_tbl_set(root, head, child)
 
 action toml_tbl_get(tbl: TomlVal, key: text) -> TomlVal:
+    ensure (result).kind != ""
     let i = 0
     while i < len((tbl).keys) bounded 100000:
         if (((tbl).keys)[i] otherwise "") == key:
@@ -341,10 +346,92 @@ action toml_set_path(root: TomlVal, path: list, key: text, val: TomlVal) -> Toml
         rest += [((path)[i] otherwise "")]
         i += 1
     let child = toml_tbl_get(root, head)
+    if (child).kind == "arr":
+        if len((child).items) == 0:
+            return root
+        let last = (((child).items)[(len((child).items) - 1)] otherwise toml_nil())
+        last = toml_set_path(last, rest, key, val)
+        let items = []
+        let k = 0
+        while k < (len((child).items) - 1) bounded 100000:
+            items += [(((child).items)[k] otherwise toml_nil())]
+            k += 1
+        items += [last]
+        return toml_tbl_set(root, head, toml_arr(items))
     if (child).kind != "tbl":
         child = toml_tbl([], [])
     child = toml_set_path(child, rest, key, val)
     return toml_tbl_set(root, head, child)
+
+action toml_append_array_table(root: TomlVal, path: list) -> TomlVal:
+    ensure (result).kind == "tbl"
+    recursion bounded 32
+    if len(path) == 0:
+        return root
+    let head = ((path)[0] otherwise "")
+    if len(path) == 1:
+        let child = toml_tbl_get(root, head)
+        let items = []
+        if (child).kind == "arr":
+            items = (child).items
+        items += [toml_tbl([], [])]
+        return toml_tbl_set(root, head, toml_arr(items))
+    let rest = []
+    let i = 1
+    while i < len(path) bounded 32:
+        rest += [((path)[i] otherwise "")]
+        i += 1
+    let child = toml_tbl_get(root, head)
+    if (child).kind != "tbl":
+        child = toml_tbl([], [])
+    child = toml_append_array_table(child, rest)
+    return toml_tbl_set(root, head, child)
+
+action toml_is_multiline(st: TomlSt) -> num:
+    let s = (st).src
+    let i = (st).pos
+    if (i + 2) >= len(s):
+        return 0
+    if (((s)[i] otherwise "") == "\"") and (((s)[(i + 1)] otherwise "") == "\"") and (((s)[(i + 2)] otherwise "") == "\""):
+        return 1
+    return 0
+
+action toml_parse_multiline(st: TomlSt) -> list:
+    ensure len(result) == 2
+    let s = (st).src
+    let i = ((st).pos + 3)
+    let out = ""
+    while i < len(s) bounded 1000000:
+        if (i + 2) < len(s):
+            if (((s)[i] otherwise "") == "\"") and (((s)[(i + 1)] otherwise "") == "\"") and (((s)[(i + 2)] otherwise "") == "\""):
+                return [toml_str(out), toml_st(s, (i + 3), "")]
+        out += ((s)[i] otherwise "")
+        i += 1
+    return [toml_nil(), toml_st(s, i, "E_TOML_STRING")]
+
+action toml_looks_datetime(st: TomlSt) -> num:
+    let s = (st).src
+    let i = (st).pos
+    if (i + 9) >= len(s):
+        return 0
+    if (((s)[(i + 4)] otherwise "") == "-") and (((s)[(i + 7)] otherwise "") == "-"):
+        return 1
+    return 0
+
+action toml_parse_datetime(st: TomlSt) -> list:
+    ensure len(result) == 2
+    let s = (st).src
+    let i = (st).pos
+    let raw = ""
+    while i < len(s) bounded 64:
+        let c = ((s)[i] otherwise "")
+        if (c == " ") or (c == "\t") or (c == "\n") or (c == ",") or (c == "]") or (c == "}") or (c == "#") or (c == character(13)):
+            break
+        raw += c
+        i += 1
+    if len(raw) < 10:
+        return [toml_nil(), toml_st(s, i, "E_TOML_VALUE")]
+    return [toml_str(raw), toml_st(s, i, "")]
 
 action toml_parse(src: text) -> TomlDoc:
     ensure (result).ok == true or (result).ok == false
@@ -386,7 +473,10 @@ action toml_parse(src: text) -> TomlDoc:
                     return TomlDoc(ok: false, code: "E_TOML_TABLE", root: toml_nil())
                 cur = toml_st(src, ((cur).pos + 1), "")
             st = cur
-            root = toml_ensure_table(root, path)
+            if arr == 1:
+                root = toml_append_array_table(root, path)
+            else:
+                root = toml_ensure_table(root, path)
         else:
             let kp = toml_parse_key(st)
             let key = ((kp)[0] otherwise "")
@@ -403,6 +493,7 @@ action toml_parse(src: text) -> TomlDoc:
     return TomlDoc(ok: true, code: "", root: root)
 
 action toml_walk(root: TomlVal, dotted: text) -> TomlVal:
+    ensure (result).kind != ""
     let cur = root
     let part = ""
     let i = 0
@@ -445,7 +536,7 @@ action toml_get_bool(doc: TomlDoc, dotted: text, fallback: bool) -> bool:
     return fallback
 
 action toml_get_list(doc: TomlDoc, dotted: text) -> list:
-    ensure len(result) >= 0
+    ensure (doc).ok == true or len(result) == 0
     if (doc).ok == false:
         return []
     let v = toml_walk((doc).root, dotted)

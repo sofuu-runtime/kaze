@@ -1,0 +1,35 @@
+# lib/template.kaze -- {{name}} replacement from a key/value list.
+
+action template_apply(src: text, pairs: list) -> text:
+    let out = ""
+    let i = 0
+    while i < len(src) bounded 100000:
+        if ((i + 1) < len(src)) and (((src)[i] otherwise "") == "{") and (((src)[(i + 1)] otherwise "") == "{"):
+            let j = (i + 2)
+            let key = ""
+            let closed = 0
+            while (j + 1) < len(src) bounded 100000:
+                if (((src)[j] otherwise "") == "}") and (((src)[(j + 1)] otherwise "") == "}"):
+                    closed = 1
+                    j = len(src)
+                else:
+                    key += ((src)[j] otherwise "")
+                    j += 1
+            if closed == 1:
+                out += template_lookup(pairs, key)
+                i = (i + 4 + len(key))
+            else:
+                out += ((src)[i] otherwise "")
+                i += 1
+        else:
+            out += ((src)[i] otherwise "")
+            i += 1
+    return out
+
+action template_lookup(pairs: list, key: text) -> text:
+    let i = 0
+    while (i + 1) < len(pairs) bounded 10000:
+        if ((pairs)[i] otherwise "") == key:
+            return ((pairs)[(i + 1)] otherwise "")
+        i += 2
+    return ""

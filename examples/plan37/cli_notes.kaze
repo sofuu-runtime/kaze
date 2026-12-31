@@ -1,0 +1,11 @@
+# examples/plan37/cli_notes.kaze -- Plan 37 CLI notes helper.
+use "std/cli"
+use "std/semver"
+needs log
+
+action main() -> num:
+    let v = semver_parse("1.2.3")
+    if (v).ok:
+        log.info("1.2.3")
+        return 0
+    return 1

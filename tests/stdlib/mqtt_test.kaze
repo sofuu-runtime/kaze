@@ -1,0 +1,12 @@
+use "./../../lib/mqtt.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let c = mqttpkt_encode_connect("kaze")
+    t = assert_eq(t, "connect", mqttpkt_decode(c), "connect")
+    let p = mqttpkt_encode_publish("notes", "hi")
+    t = assert_eq(t, "publish", mqttpkt_decode(p), "publish")
+    t = assert_eq(t, "short", mqttpkt_decode([1]), "")
+    return tally_done(t, "mqtt")

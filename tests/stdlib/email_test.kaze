@@ -1,0 +1,13 @@
+use "./../../lib/email.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let e = email_parse("dev@kaze.dev")
+    t = assert_true(t, "ok", (e).ok)
+    t = assert_eq(t, "local", (e).local, "dev")
+    t = assert_eq(t, "domain", (e).domain, "kaze.dev")
+    t = assert_false(t, "no at", (email_parse("nope")).ok)
+    t = assert_false(t, "no dot", (email_parse("a@b")).ok)
+    return tally_done(t, "email")

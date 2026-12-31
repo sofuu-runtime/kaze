@@ -1,0 +1,17 @@
+use "./../../lib/cron.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let c = cron_parse("0 12 * * *")
+    t = assert_true(t, "parse", (c).ok)
+    t = assert_false(t, "bad", (cron_parse("nope")).ok)
+    # 2023-11-14T22:13:20Z is a Tuesday
+    t = assert_false(t, "noon miss", cron_matches("0 12 * * *", 1700000000))
+    t = assert_true(t, "every min", cron_matches("* * * * *", 1700000000))
+    t = assert_true(t, "minute 13", cron_matches("13 22 14 11 *", 1700000000))
+    t = assert_true(t, "tuesday", cron_matches("13 22 * * 2", 1700000000))
+    t = assert_false(t, "monday", cron_matches("13 22 * * 1", 1700000000))
+    t = assert_true(t, "step", cron_matches("*/13 * * * *", 1700000000))
+    return tally_done(t, "cron")

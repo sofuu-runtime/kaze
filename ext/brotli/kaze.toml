@@ -1,0 +1,15 @@
+[package]
+name = "kaze-brotli"
+version = "0.1.0"
+entry = "brotli.kaze"
+
+[capabilities]
+allow = []
+
+[extensions.brotli]
+path = "."
+header = "kaze_ext_brotli.h"
+sources = ["kaze_ext_brotli.c"]
+system_libs = ["brotlidec", "brotlienc"]
+needs = []
+targets = ["native"]

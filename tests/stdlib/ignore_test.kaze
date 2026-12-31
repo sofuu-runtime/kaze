@@ -1,0 +1,14 @@
+use "./../../lib/ignore.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_true(t, "star ext", ignore_match("*.o", "foo.o"))
+    t = assert_true(t, "star nested", ignore_match("*.o", "src/foo.o"))
+    t = assert_false(t, "star miss", ignore_match("*.o", "foo.c"))
+    t = assert_true(t, "q", ignore_match("a?c", "abc"))
+    t = assert_true(t, "anchored", ignore_match("/build", "build"))
+    t = assert_false(t, "anchored nested", ignore_match("/build", "src/build"))
+    t = assert_true(t, "dir", ignore_match("tmp/", "tmp"))
+    return tally_done(t, "ignore")

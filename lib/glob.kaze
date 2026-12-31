@@ -1,0 +1,22 @@
+# lib/glob.kaze -- path glob matching with * and ?. No filesystem walk.
+
+action glob_match(pattern: text, text: text) -> bool:
+    return glob_match_at(pattern, 0, text, 0)
+
+action glob_match_at(pattern: text, pi: num, text: text, ti: num) -> bool:
+    recursion bounded 256
+    if pi >= len(pattern):
+        return ti >= len(text)
+    let pc = ((pattern)[pi] otherwise "")
+    if pc == "*":
+        if glob_match_at(pattern, (pi + 1), text, ti):
+            return true
+        if ti < len(text):
+            return glob_match_at(pattern, pi, text, (ti + 1))
+        return false
+    if ti >= len(text):
+        return false
+    let tc = ((text)[ti] otherwise "")
+    if (pc == "?") or (pc == tc):
+        return glob_match_at(pattern, (pi + 1), text, (ti + 1))
+    return false

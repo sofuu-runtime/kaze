@@ -1,0 +1,15 @@
+[package]
+name = "kaze-user"
+version = "0.1.0"
+entry = "user.kaze"
+
+[capabilities]
+allow = ["memory"]
+
+[extensions.user]
+path = "."
+header = "kaze_ext_user.h"
+sources = ["kaze_ext_user.c"]
+system_libs = []
+needs = ["memory"]
+targets = ["native"]

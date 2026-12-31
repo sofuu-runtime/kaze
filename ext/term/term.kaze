@@ -1,0 +1,2 @@
+# ext/term/term.kaze -- Plan 37 wrapper. C owns term_*.
+needs memory

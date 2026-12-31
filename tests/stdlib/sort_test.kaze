@@ -1,0 +1,19 @@
+use "./../../lib/sort.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let n = sort_nums([3, 1, 2, 2])
+    t = assert_eq_num(t, "n0", ((n)[0] otherwise 0), 1)
+    t = assert_eq_num(t, "n3", ((n)[3] otherwise 0), 3)
+    t = assert_eq_num(t, "search", binary_search_num(n, 2), 1)
+    t = assert_eq_num(t, "missing", binary_search_num(n, 9), (0 - 1))
+    let s = sort_texts(["b", "a", "c"])
+    t = assert_eq(t, "text0", ((s)[0] otherwise ""), "a")
+    t = assert_eq_num(t, "text search", binary_search_text(s, "c"), 2)
+    let u = unique_texts(["a", "b", "a"])
+    t = assert_eq_num(t, "unique", len(u), 2)
+    let r = reverse_list([1, 2, 3])
+    t = assert_eq_num(t, "rev", ((r)[0] otherwise 0), 3)
+    return tally_done(t, "sort")

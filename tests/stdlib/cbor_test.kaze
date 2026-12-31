@@ -1,0 +1,13 @@
+use "./../../lib/cbor.kaze"
+use "./../../lib/msgpack.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let dec = cbor_decode(cbor_encode(mp_int(7)))
+    t = assert_eq(t, "kind", (dec).kind, "int")
+    t = assert_eq_num(t, "val", (dec).num, 7)
+    let s = cbor_decode(cbor_encode(mp_str("hi")))
+    t = assert_eq(t, "str", (s).str, "hi")
+    return tally_done(t, "cbor")

@@ -1,0 +1,14 @@
+use "./../../lib/cli.kaze"
+use "./../../lib/assert.kaze"
+# tests/stdlib/cli_test.kaze -- --arg / AGENT_ helpers.
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq(t, "missing flag fallback", cli_flag_text("no_such_flag_zz", "fb"), "fb")
+    t = assert_eq_num(t, "missing num fallback", cli_flag_num("no_such_flag_zz", 7), 7)
+    t = assert_false(t, "missing has_flag", cli_has_flag("no_such_flag_zz"))
+    t = assert_eq(t, "env name", cli_env_name("max-speed"), "AGENT_MAX_SPEED")
+    t = assert_eq(t, "usage", cli_usage("agent", ["port", "host"]), "usage: agent [--arg port=...] [--arg host=...]")
+    t = assert_eq(t, "empty subcommand", cli_subcommand(), "")
+    return tally_done(t, "cli")

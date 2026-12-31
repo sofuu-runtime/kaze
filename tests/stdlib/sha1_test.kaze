@@ -1,0 +1,9 @@
+use "./../../lib/sha1.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq(t, "abc", sha1_hex("abc"), "a9993e364706816aba3e25717850c26c9cd0d89d")
+    t = assert_eq(t, "empty", sha1_hex(""), "da39a3ee5e6b4b0d3255bfef95601890afd80709")
+    return tally_done(t, "sha1")

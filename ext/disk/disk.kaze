@@ -1,0 +1,2 @@
+# ext/disk/disk.kaze -- Plan 38 wrapper. C owns disk_*.
+needs memory

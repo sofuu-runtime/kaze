@@ -1,0 +1,11 @@
+use "./../../ext/pty/pty.kaze"
+use "./../../lib/assert.kaze"
+needs log, memory
+
+action main() -> num:
+    let t = tally_new()
+    let h = pty_open()
+    t = assert_true(t, "open", h > 0)
+    t = assert_true(t, "name", len(pty_name(h)) > 0)
+    t = assert_true(t, "close", pty_close(h))
+    return tally_done(t, "pty")

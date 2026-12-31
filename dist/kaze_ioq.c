@@ -568,13 +568,18 @@ kaze_ioq_t *kaze_ioq_handle_get(int handle)
 
 bool kaze_ioq_handle_free(int handle)
 {
+    kaze_ioq_t *q;
+
     if (handle <= 0 || handle >= KAZE_IOQ_MAX_HANDLES ||
         g_ioq_handles[handle] == NULL) {
         return false;
     }
+    q = g_ioq_handles[handle];
     g_ioq_handles[handle] = NULL;
     g_ioq_handle_live -= 1;
-    return true;
+    /* Dropping the handle must drain and join. Leaving workers alive lets a
+     * later bin_buf_free race with an in-flight pread and abort. */
+    return kaze_ioq_close(q);
 }
 
 int64_t kaze_ioq_handle_count(void)

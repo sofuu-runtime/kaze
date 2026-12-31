@@ -1,0 +1,25 @@
+use "./../../lib/result.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let ok = result_ok("yes")
+    let err = result_err("no")
+    t = assert_true(t, "ok", result_is_ok(ok))
+    t = assert_false(t, "err", result_is_ok(err))
+    t = assert_eq(t, "unwrap", result_unwrap_or(ok, "x"), "yes")
+    t = assert_eq(t, "fallback", result_unwrap_or(err, "x"), "x")
+    t = assert_eq(t, "error", result_error(err), "no")
+    t = assert_eq(t, "ok error empty", result_error(ok), "")
+    match ok:
+        Ok(v):
+            t = assert_eq(t, "match ok", v, "yes")
+        Err(e):
+            t = assert_true(t, "match ok should not err", false)
+    match err:
+        Ok(v):
+            t = assert_true(t, "match err should not ok", false)
+        Err(e):
+            t = assert_eq(t, "match err", e, "no")
+    return tally_done(t, "result")

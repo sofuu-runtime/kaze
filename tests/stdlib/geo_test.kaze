@@ -1,0 +1,11 @@
+use "./../../lib/geo.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_near(t, "same", geo_haversine_m(0, 0, 0, 0), 0, 0.001)
+    let d = geo_haversine_m(0, 0, 0, 1)
+    t = assert_true(t, "one deg", (d > 110000) and (d < 112000))
+    t = assert_eq_num(t, "bad", geo_haversine_m(100, 0, 0, 0), (0 - 1))
+    return tally_done(t, "geo")

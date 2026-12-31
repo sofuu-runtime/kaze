@@ -1,0 +1,10 @@
+use "./../../lib/props.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let p = props_parse("name: kaze\nport=9\n")
+    t = assert_eq(t, "name", props_get(p, "name", ""), "kaze")
+    t = assert_eq(t, "port", props_get(p, "port", ""), "9")
+    return tally_done(t, "props")

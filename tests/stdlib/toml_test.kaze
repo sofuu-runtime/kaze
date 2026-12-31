@@ -1,0 +1,32 @@
+use "./../../lib/toml.kaze"
+use "./../../lib/assert.kaze"
+# tests/stdlib/toml_test.kaze -- practical TOML subset.
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let src = "name = \"kaze\"\nversion = 1\nflag = true\n# comment\n[package]\nentry = \"main.kaze\"\nnums = [1, 2, 3]\n"
+    let doc = toml_parse(src)
+    t = assert_true(t, "parse ok", (doc).ok)
+    t = assert_eq(t, "name", toml_get_str(doc, "name", ""), "kaze")
+    t = assert_eq_num(t, "version", toml_get_num(doc, "version", 0), 1)
+    t = assert_true(t, "flag", toml_get_bool(doc, "flag", false))
+    t = assert_eq(t, "table entry", toml_get_str(doc, "package.entry", ""), "main.kaze")
+    let nums = toml_get_list(doc, "package.nums")
+    t = assert_eq_num(t, "array len", len(nums), 3)
+    let inline = toml_parse("dep = { path = \"vendor/kit\" }\n")
+    t = assert_true(t, "inline ok", (inline).ok)
+    t = assert_eq(t, "inline path", toml_get_str(inline, "dep.path", ""), "vendor/kit")
+    let bad = toml_parse("name = ")
+    t = assert_false(t, "truncated value", (bad).ok)
+    t = assert_eq(t, "missing fallback", toml_get_str(doc, "nope", "x"), "x")
+    let multi = toml_parse("body = \"\"\"hello\nworld\"\"\"\n")
+    t = assert_true(t, "multiline ok", (multi).ok)
+    t = assert_eq(t, "multiline", toml_get_str(multi, "body", ""), "hello\nworld")
+    let dt = toml_parse("when = 1979-05-27T07:32:00Z\n")
+    t = assert_true(t, "datetime ok", (dt).ok)
+    t = assert_eq(t, "datetime", toml_get_str(dt, "when", ""), "1979-05-27T07:32:00Z")
+    let arr = toml_parse("[[products]]\nname = \"hammer\"\n[[products]]\nname = \"nail\"\n")
+    t = assert_true(t, "array table ok", (arr).ok)
+    t = assert_eq_num(t, "array table len", len(toml_get_list(arr, "products")), 2)
+    return tally_done(t, "toml")

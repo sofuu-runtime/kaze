@@ -1,0 +1,12 @@
+use "./../../lib/jwt.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let tok = jwt_sign_hs256("{\"sub\":\"kaze\"}", "secret")
+    t = assert_true(t, "verify", jwt_verify_hs256(tok, "secret"))
+    t = assert_false(t, "bad key", jwt_verify_hs256(tok, "other"))
+    t = assert_eq(t, "payload", jwt_payload(tok), "{\"sub\":\"kaze\"}")
+    t = assert_false(t, "none alg", jwt_verify_hs256("eyJhbGciOiJub25lIn0.e30.", "secret"))
+    return tally_done(t, "jwt")

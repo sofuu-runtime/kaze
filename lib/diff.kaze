@@ -1,0 +1,50 @@
+# lib/diff.kaze -- unified-style line diff. Bounded.
+
+action diff_split(t: text) -> list:
+    let out = []
+    let cur = ""
+    let i = 0
+    while i < len(t) bounded 100000:
+        let c = ((t)[i] otherwise "")
+        if c == "\n":
+            list_push(out, cur)
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    if (len(cur) > 0) or (len(t) == 0):
+        list_push(out, cur)
+    return out
+
+action diff_lines(a: text, b: text) -> text:
+    let la = diff_split(a)
+    let lb = diff_split(b)
+    let out = ""
+    let i = 0
+    let n = len(la)
+    if len(lb) > n:
+        n = len(lb)
+    while i < n bounded 4096:
+        let left = ""
+        let right = ""
+        let has_l = i < len(la)
+        let has_r = i < len(lb)
+        if has_l:
+            left = ((la)[i] otherwise "")
+        if has_r:
+            right = ((lb)[i] otherwise "")
+        if has_l and has_r and (left == right):
+            out += "  "
+            out += left
+            out += "\n"
+        else:
+            if has_l:
+                out += "- "
+                out += left
+                out += "\n"
+            if has_r:
+                out += "+ "
+                out += right
+                out += "\n"
+        i += 1
+    return out

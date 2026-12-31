@@ -1,0 +1,15 @@
+[package]
+name = "kaze-rlimit"
+version = "0.1.0"
+entry = "rlimit.kaze"
+
+[capabilities]
+allow = ["memory"]
+
+[extensions.rlimit]
+path = "."
+header = "kaze_ext_rlimit.h"
+sources = ["kaze_ext_rlimit.c"]
+system_libs = []
+needs = ["memory"]
+targets = ["native"]

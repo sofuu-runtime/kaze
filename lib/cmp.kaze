@@ -1,0 +1,22 @@
+# lib/cmp.kaze -- three-way comparison helpers.
+
+action cmp_num(a: num, b: num) -> num:
+    if a < b:
+        return (0 - 1)
+    if a > b:
+        return 1
+    return 0
+
+action cmp_text(a: text, b: text) -> num:
+    if a < b:
+        return (0 - 1)
+    if a > b:
+        return 1
+    return 0
+
+action cmp_bool(a: bool, b: bool) -> num:
+    if a == b:
+        return 0
+    if a:
+        return 1
+    return (0 - 1)

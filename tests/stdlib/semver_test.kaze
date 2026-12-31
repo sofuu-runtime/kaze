@@ -1,0 +1,13 @@
+use "./../../lib/semver.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let a = semver_parse("1.2.3")
+    let b = semver_parse("1.2.4")
+    t = assert_true(t, "ok", (a).ok)
+    t = assert_eq_num(t, "cmp", semver_compare(a, b), (0 - 1))
+    t = assert_true(t, "sat", semver_satisfies(b, ">=1.2.3"))
+    t = assert_false(t, "bad", (semver_parse("1.2")).ok)
+    return tally_done(t, "semver")

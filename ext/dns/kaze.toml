@@ -1,0 +1,15 @@
+[package]
+name = "kaze-dns"
+version = "0.1.0"
+entry = "dns.kaze"
+
+[capabilities]
+allow = ["net"]
+
+[extensions.dns]
+path = "."
+header = "kaze_ext_dns.h"
+sources = ["kaze_ext_dns.c"]
+system_libs = []
+needs = ["net"]
+targets = ["native"]

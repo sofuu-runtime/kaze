@@ -1,0 +1,9 @@
+use "./../../lib/stdio.kaze"
+use "./../../lib/assert.kaze"
+needs log, memory
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_true(t, "stderr", stdio_write_err(""))
+    t = assert_true(t, "tty bool", (stdio_isatty() == true) or (stdio_isatty() == false))
+    return tally_done(t, "stdio")

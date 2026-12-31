@@ -1,0 +1,66 @@
+# lib/graph.kaze -- unweighted directed graph. Nodes are 0..n-1.
+
+record Graph:
+    n: num
+    edges: list
+
+action graph_new(n: num) -> Graph:
+    let cap = n
+    if cap < 0:
+        cap = 0
+    if cap > 256:
+        cap = 256
+    return Graph(n: cap, edges: [])
+
+action graph_add_edge(g: Graph, a: num, b: num) -> Graph:
+    if (a < 0) or (b < 0) or (a >= (g).n) or (b >= (g).n):
+        return g
+    let edges = (g).edges
+    list_push(edges, a)
+    list_push(edges, b)
+    return Graph(n: (g).n, edges: edges)
+
+action graph_has_edge(g: Graph, a: num, b: num) -> bool:
+    let i = 0
+    while (i + 1) < len((g).edges) bounded 4096:
+        if ((((g).edges)[i] otherwise 0) == a) and ((((g).edges)[(i + 1)] otherwise 0) == b):
+            return true
+        i += 2
+    return false
+
+action graph_bfs(g: Graph, start: num) -> list:
+    let seen = []
+    let q = [start]
+    let i = 0
+    while i < (g).n bounded 256:
+        list_push(seen, 0)
+        i += 1
+    if (start < 0) or (start >= (g).n):
+        return []
+    seen = graph_mark(seen, start)
+    let out = []
+    let qi = 0
+    while qi < len(q) bounded 256:
+        let u = ((q)[qi] otherwise 0)
+        list_push(out, u)
+        i = 0
+        while (i + 1) < len((g).edges) bounded 4096:
+            if (((g).edges)[i] otherwise 0) == u:
+                let v = (((g).edges)[(i + 1)] otherwise 0)
+                if ((seen)[v] otherwise 0) == 0:
+                    seen = graph_mark(seen, v)
+                    list_push(q, v)
+            i += 2
+        qi += 1
+    return out
+
+action graph_mark(seen: list, i: num) -> list:
+    let out = []
+    let k = 0
+    while k < len(seen) bounded 256:
+        if k == i:
+            list_push(out, 1)
+        else:
+            list_push(out, ((seen)[k] otherwise 0))
+        k += 1
+    return out

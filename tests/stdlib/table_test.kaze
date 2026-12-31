@@ -1,0 +1,10 @@
+use "./../../lib/table.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    let rows = [["a", "bb"], ["ccc", "d"]]
+    t = assert_eq(t, "table", table_render(rows), "a   | bb\nccc | d ")
+    t = assert_eq(t, "empty", table_render([]), "")
+    return tally_done(t, "table")

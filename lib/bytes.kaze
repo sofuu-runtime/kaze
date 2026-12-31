@@ -1,0 +1,82 @@
+# lib/bytes.kaze -- NUL-safe byte lists. Kaze text cannot carry a 0 byte.
+
+action bytes_from_text(t: text) -> list:
+    let out = []
+    let i = 0
+    while i < len(t) bounded 1000000:
+        list_push(out, code(((t)[i] otherwise "")))
+        i += 1
+    return out
+
+action bytes_to_text(xs: list) -> text:
+    let out = ""
+    let i = 0
+    while i < len(xs) bounded 1000000:
+        let b = ((xs)[i] otherwise 0)
+        if b != 0:
+            out += character(b)
+        i += 1
+    return out
+
+action bytes_concat(a: list, b: list) -> list:
+    let out = []
+    let i = 0
+    while i < len(a) bounded 1000000:
+        list_push(out, ((a)[i] otherwise 0))
+        i += 1
+    i = 0
+    while i < len(b) bounded 1000000:
+        list_push(out, ((b)[i] otherwise 0))
+        i += 1
+    return out
+
+action bytes_slice(xs: list, start: num, count: num) -> list:
+    let out = []
+    let i = start
+    let n = 0
+    if i < 0:
+        i = 0
+    while (i < len(xs)) and (n < count) bounded 1000000:
+        list_push(out, ((xs)[i] otherwise 0))
+        i += 1
+        n += 1
+    return out
+
+action bytes_eq(a: list, b: list) -> bool:
+    if len(a) != len(b):
+        return false
+    let i = 0
+    while i < len(a) bounded 1000000:
+        if ((a)[i] otherwise 0) != ((b)[i] otherwise 0):
+            return false
+        i += 1
+    return true
+
+action bytes_hex_digit(n: num) -> text:
+    if n < 10:
+        return character((48 + n))
+    return character((87 + n))
+
+action bytes_hex(xs: list) -> text:
+    let out = ""
+    let i = 0
+    while i < len(xs) bounded 1000000:
+        let b = ((xs)[i] otherwise 0)
+        if b < 0:
+            b = 0
+        if b > 255:
+            b = 255
+        let hi = (b >> 4)
+        let lo = (b & 15)
+        out += bytes_hex_digit(hi)
+        out += bytes_hex_digit(lo)
+        i += 1
+    return out
+
+action bytes_has_nul(xs: list) -> bool:
+    let i = 0
+    while i < len(xs) bounded 1000000:
+        if ((xs)[i] otherwise 0) == 0:
+            return true
+        i += 1
+    return false

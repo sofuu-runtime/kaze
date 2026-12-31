@@ -467,7 +467,8 @@ action kir_to_c99_emit(kir_src: text, with_main: num) -> text:
     buf_add(out_b, "#include \"kaze_kir_rt.h\"\n")
     buf_add(out_b, "#ifdef KAZE_KIR_HAVE_EXT\n#include \"kaze_kir_ext.h\"\n#endif\n")
     buf_add(out_b, "#ifdef KAZE_KIR_HAVE_ML\n#include \"kaze_kir_ml.h\"\n#endif\n")
-    buf_add(out_b, "#ifdef KAZE_KIR_HAVE_HTTP\n#include \"kaze_kir_http.h\"\n#endif\n\n")
+    buf_add(out_b, "#ifdef KAZE_KIR_HAVE_HTTP\n#include \"kaze_kir_http.h\"\n#endif\n")
+    buf_add(out_b, "#ifdef KAZE_EXT_BOOT\nvoid kz_ext_boot(void);\n#endif\n\n")
     # Forward declarations
     for row in pcounts:
         let fnm = ((row)[0] otherwise "")
@@ -516,6 +517,7 @@ action kir_to_c99_emit(kir_src: text, with_main: num) -> text:
         buf_add(out_b, "#ifdef KAZE_KIR_HAVE_EXT\n    kz_kir_ext_register();\n#endif\n")
         buf_add(out_b, "#ifdef KAZE_KIR_HAVE_ML\n    kz_kir_ml_register();\n#endif\n")
         buf_add(out_b, "#ifdef KAZE_KIR_HAVE_HTTP\n    kz_kir_http_register();\n#endif\n")
+        buf_add(out_b, "#ifdef KAZE_EXT_BOOT\n    kz_ext_boot();\n#endif\n")
         if entry_fn != "":
             let pspecs = kenc_func_param_specs(lines, entry_fn)
             let call_args = ""

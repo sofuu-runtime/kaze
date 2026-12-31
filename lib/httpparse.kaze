@@ -1,0 +1,119 @@
+# lib/httpparse.kaze -- parse an HTTP/1.1 request or response. No sockets.
+
+record HttpMsg:
+    ok: bool
+    start: text
+    headers: list
+    body: text
+    err: text
+
+action http_parse_fail(err: text) -> HttpMsg:
+    return HttpMsg(ok: false, start: "", headers: [], body: "", err: err)
+
+action http_find_headers_end(src: text) -> num:
+    let i = 0
+    while (i + 3) < len(src) bounded 100000:
+        if (((src)[i] otherwise "") == "\r") and (((src)[(i + 1)] otherwise "") == "\n") and (((src)[(i + 2)] otherwise "") == "\r") and (((src)[(i + 3)] otherwise "") == "\n"):
+            return i
+        i += 1
+    i = 0
+    while (i + 1) < len(src) bounded 100000:
+        if (((src)[i] otherwise "") == "\n") and (((src)[(i + 1)] otherwise "") == "\n"):
+            return i
+        i += 1
+    return (0 - 1)
+
+action http_split_lines(src: text) -> list:
+    let out = []
+    let cur = ""
+    let i = 0
+    while i < len(src) bounded 100000:
+        let c = ((src)[i] otherwise "")
+        if c == "\n":
+            if (len(cur) > 0) and (((cur)[(len(cur) - 1)] otherwise "") == "\r"):
+                let trimmed = ""
+                let k = 0
+                while k < (len(cur) - 1) bounded 100000:
+                    trimmed += ((cur)[k] otherwise "")
+                    k += 1
+                cur = trimmed
+            list_push(out, cur)
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    if len(cur) > 0:
+        list_push(out, cur)
+    return out
+
+action http_parse_common(src: text) -> HttpMsg:
+    if len(src) > 1048576:
+        return http_parse_fail("E_HTTP_PARSE_LIMIT")
+    let end = http_find_headers_end(src)
+    if end < 0:
+        return http_parse_fail("E_HTTP_PARSE_HEADERS")
+    let head = ""
+    let i = 0
+    while i < end bounded 100000:
+        head += ((src)[i] otherwise "")
+        i += 1
+    let body_at = (end + 2)
+    if ((src)[end] otherwise "") == "\r":
+        body_at = (end + 4)
+    let body = ""
+    i = body_at
+    while i < len(src) bounded 100000:
+        body += ((src)[i] otherwise "")
+        i += 1
+    let lines = http_split_lines(head)
+    if len(lines) == 0:
+        return http_parse_fail("E_HTTP_PARSE_START")
+    let headers = []
+    i = 1
+    while i < len(lines) bounded 256:
+        list_push(headers, ((lines)[i] otherwise ""))
+        i += 1
+    return HttpMsg(ok: true, start: ((lines)[0] otherwise ""), headers: headers, body: body, err: "")
+
+action http_parse_request(src: text) -> HttpMsg:
+    return http_parse_common(src)
+
+action http_parse_response(src: text) -> HttpMsg:
+    return http_parse_common(src)
+
+action http_header_value(msg: HttpMsg, name: text) -> text:
+    let i = 0
+    while i < len((msg).headers) bounded 256:
+        let line = (((msg).headers)[i] otherwise "")
+        let key = ""
+        let j = 0
+        while (j < len(line)) and (((line)[j] otherwise "") != ":") bounded 256:
+            key += ((line)[j] otherwise "")
+            j += 1
+        if http_ieq(key, name):
+            j += 1
+            if (j < len(line)) and (((line)[j] otherwise "") == " "):
+                j += 1
+            let val = ""
+            while j < len(line) bounded 1024:
+                val += ((line)[j] otherwise "")
+                j += 1
+            return val
+        i += 1
+    return ""
+
+action http_ieq(a: text, b: text) -> bool:
+    if len(a) != len(b):
+        return false
+    let i = 0
+    while i < len(a) bounded 256:
+        let ca = code(((a)[i] otherwise ""))
+        let cb = code(((b)[i] otherwise ""))
+        if (ca >= 65) and (ca <= 90):
+            ca = (ca + 32)
+        if (cb >= 65) and (cb <= 90):
+            cb = (cb + 32)
+        if ca != cb:
+            return false
+        i += 1
+    return true

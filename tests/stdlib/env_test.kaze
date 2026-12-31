@@ -1,0 +1,10 @@
+use "./../../lib/env.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq(t, "secret refused", env_get("MY_SECRET", "fallback"), "fallback")
+    t = assert_false(t, "secret missing", env_has("MY_SECRET"))
+    t = assert_eq(t, "empty", env_get("", "x"), "x")
+    return tally_done(t, "env")

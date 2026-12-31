@@ -1,0 +1,26 @@
+use "./../../ext/process/process.kaze"
+use "./../../lib/assert.kaze"
+needs log, proc
+
+action main() -> num:
+    let t = tally_new()
+    let h = proc_spawn("/usr/bin/true")
+    t = assert_true(t, "spawn", h > 0)
+    t = assert_eq_num(t, "wait", proc_wait(h, 5000), 0)
+    t = assert_true(t, "close", proc_close(h))
+    let denied = 0
+    try:
+        let ignored = proc_spawn_shell("echo hi")
+        t = assert_true(t, "shell should fail", ignored > 0)
+    otherwise:
+        denied = 1
+    t = assert_eq_num(t, "shell refused", denied, 1)
+    let timed = 0
+    try:
+        let h2 = proc_spawn("/usr/bin/true")
+        let ignored2 = proc_wait(h2, 0)
+        t = assert_true(t, "zero timeout should fail", ignored2 == 0)
+    otherwise:
+        timed = 1
+    t = assert_eq_num(t, "timeout required", timed, 1)
+    return tally_done(t, "process")

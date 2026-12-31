@@ -1,0 +1,11 @@
+use "./../../lib/cookie.kaze"
+use "./../../lib/assert.kaze"
+needs log
+
+action main() -> num:
+    let t = tally_new()
+    t = assert_eq(t, "sid", cookie_get("sid=abc; theme=dark", "sid"), "abc")
+    t = assert_eq(t, "theme", cookie_get("sid=abc; theme=dark", "theme"), "dark")
+    t = assert_eq(t, "miss", cookie_get("sid=abc", "x"), "")
+    t = assert_eq(t, "fmt", cookie_format("sid", "abc"), "sid=abc")
+    return tally_done(t, "cookie")
